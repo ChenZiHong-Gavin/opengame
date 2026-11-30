@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, stat, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { designHttp, designProjectsFor } from '../design-projects.ts';
 import { GameProjects, gameHttp, gameProjectsFor } from '../game-projects.ts';
@@ -12,8 +12,11 @@ import {
   CLAUDE_SUPER_AGENT_INSTRUCTIONS,
   SUPER_AGENT_INSTRUCTIONS,
   SuperAgentConversations,
+  collectAllowedAnnotationDirs,
   extractLocalDevServerUrl,
   formatBrowserAnnotationsContext,
+  inferLiveMediaModality,
+  isDevServerEligibleTool,
   resolveGameArtifactPreviewUrl,
   superAgentConversations,
 } from '../gateway/super-agent.ts';
@@ -83,6 +86,24 @@ test('Super Agent uses distinct task icons for design scenarios, media, and stan
     artifacts: [{ id: 'report', kind: 'design-project', title: 'Report', scenario: 'document', createdAt: 1, updatedAt: 1 }],
     messages: [{ ...firstPrompt, contextTags: [{ kind: 'mode', label: 'Research', icon: 'book-open-line' }] }],
   }), 'book-open-line');
+  assert.equal(icon({
+    intent: 'audio',
+    artifacts: [{ id: 'bgm', kind: 'asset-audio', title: 'Pond BGM', createdAt: 1, updatedAt: 1 }],
+    messages: [{ id: 'u-game', role: 'user', text: '做一个 3D 白天鹅池塘收集金币小游戏，再配一段轻快背景音乐', createdAt: 1 }],
+  }), 'gamepad-line');
+  assert.equal(icon({
+    intent: 'image',
+    artifacts: [
+      { id: 'game:duck', kind: 'game-project', projectId: 'duck', title: 'Duck Pond', createdAt: 1, updatedAt: 1 },
+      { id: 'cover', kind: 'asset-image', title: 'Cover', createdAt: 2, updatedAt: 2 },
+    ],
+    messages: [{ id: 'u-game-2', role: 'user', text: 'hello', createdAt: 1 }],
+  }), 'gamepad-line');
+  assert.equal(icon({
+    intent: 'audio',
+    artifacts: [{ id: 'bgm', kind: 'asset-audio', title: 'Ambient Track', createdAt: 1, updatedAt: 1 }],
+    messages: [{ id: 'u-audio', role: 'user', text: '生成一段轻快背景音乐', createdAt: 1 }],
+  }), 'music-2-line');
 });
 
 test('collectWorkspaceResources and buildResourceContextManifest aggregate workspace inputs and filter cleanly', () => fixture(async store => {
@@ -250,7 +271,9 @@ test('SuperAgentConversations runs Codex RPC dynamic tools, extracts artifacts, 
     sent: any[] = [];
     closed = false;
 
-    constructor(_bin: string, _cwd: string, onNotification: (msg: any) => void, _onError: (err: Error) => void) {
+    constructor(_bin: string, _cwd: string, onNotification: (msg: any) => void, _onError: (err: Error) => void, args?: string[]) {
+      // Super Agent must forward the resolved launch arguments (Windows .cmd shims rewrite them).
+      assert.deepEqual(args, ['app-server', '--listen', 'stdio://']);
       this.onNotification = onNotification;
     }
 
@@ -652,6 +675,32 @@ test('HTTP /motion-api/super-agent/* routes serve resources, CRUD chats, SSE ini
   const delRes = await req(`/motion-api/super-agent/chats/${created.id}`, { method: 'DELETE' });
   assert.equal(delRes.status, 200);
   assert.equal((await req(`/motion-api/super-agent/chats/${created.id}`)).status, 404);
+
+  // Standalone preview browser & preview annotation endpoints work without an active chat
+  const browserReq = transport(store, { runtimeRoot: pluginRoot });
+  const previewBrowserDel = await browserReq('/motion-api/super-agent/browser/preview-http-1/tab-1', { method: 'DELETE' });
+  assert.equal(previewBrowserDel.status, 200);
+  assert.deepEqual(await previewBrowserDel.json(), { closed: true });
+  const previewBrowserMissing = await browserReq('/motion-api/super-agent/browser/preview-http-1/tab-1/console');
+  assert.equal(previewBrowserMissing.status, 400);
+
+  const pngBase64 = Buffer.from([
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+    0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+  ]).toString('base64');
+  const previewAnnotRes = await browserReq('/motion-api/super-agent/preview-annotations/preview-http-1', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ dataUrl: `data:image/png;base64,${pngBase64}` }),
+  });
+  assert.equal(previewAnnotRes.status, 200);
+  const previewAnnotBody = await previewAnnotRes.json();
+  assert.ok(previewAnnotBody.screenshotUrl.startsWith('/motion-api/super-agent/preview-annotations/preview-http-1/'));
+  const previewAnnotGet = await browserReq(previewAnnotBody.screenshotUrl);
+  assert.equal(previewAnnotGet.status, 200);
+  assert.equal(previewAnnotGet.headers.get('content-type'), 'image/png');
+  const previewAnnotMethodErr = await browserReq('/motion-api/super-agent/preview-annotations/preview-http-1', { method: 'DELETE' });
+  assert.equal(previewAnnotMethodErr.status, 405);
 
   await superAgentConversations(store).close();
 }));
@@ -1532,6 +1581,19 @@ test('extractLocalDevServerUrl, annotation image persistence, and lean Coding pr
   await assert.rejects(service.saveAnnotationImage(chat.id, Buffer.from('not-a-png')), /Invalid PNG/);
   await assert.rejects(service.readAnnotationImage(chat.id, '../escape.png'), /Invalid annotation/);
 
+  // Standalone preview annotation screenshots save without a chat and stay readable across chat creation
+  const previewSessionId = 'preview-sess-1';
+  const previewSaved = await service.savePreviewAnnotationImage(previewSessionId, pngBytes);
+  const previewLoaded = await service.readPreviewAnnotationImage(previewSessionId, previewSaved.filename);
+  assert.deepEqual(previewLoaded, pngBytes);
+  await assert.rejects(service.savePreviewAnnotationImage('../bad', pngBytes), /Invalid preview session/);
+  await assert.rejects(service.readPreviewAnnotationImage(previewSessionId, '../escape.png'), /Invalid annotation/);
+  await assert.rejects(service.savePreviewAnnotationImage(previewSessionId, Buffer.from('not-png')), /Invalid PNG/);
+
+  // Sibling chat annotation must remain confined and excluded from another chat's prompt context
+  const siblingChat = await service.create({ engine: 'codex', intent: 'coding', permissionMode: 'auto' });
+  const siblingSaved = await service.saveAnnotationImage(siblingChat.id, pngBytes);
+
   const phase1 = new Phase1Service(store, undefined, pluginRoot);
   await service.start(chat.id, {
     requestId: 'req-coding-annot-1',
@@ -1562,6 +1624,35 @@ test('extractLocalDevServerUrl, annotation image persistence, and lean Coding pr
           sourceLine: 18,
         },
       },
+    }, {
+      id: 'annot-preview-1',
+      kind: 'browser-annotation',
+      title: 'Standalone preview screenshot',
+      subtitle: 'https://example.com/',
+      previewUrl: `/motion-api/super-agent/preview-annotations/${previewSessionId}/${previewSaved.filename}`,
+      annotation: {
+        mode: 'screenshot',
+        pageUrl: 'https://example.com/',
+        screenshotPath: previewSaved.path,
+      },
+    }, {
+      id: 'annot-sibling-1',
+      kind: 'browser-annotation',
+      title: 'Sibling chat screenshot',
+      annotation: {
+        mode: 'screenshot',
+        pageUrl: 'https://example.com/',
+        screenshotPath: siblingSaved.path,
+      },
+    }, {
+      id: 'annot-escape-1',
+      kind: 'browser-annotation',
+      title: 'Blocked system file',
+      annotation: {
+        mode: 'screenshot',
+        pageUrl: 'https://example.com/',
+        screenshotPath: '/etc/passwd',
+      },
     }],
   }, {
     origin: 'http://127.0.0.1:4173',
@@ -1579,33 +1670,58 @@ test('extractLocalDevServerUrl, annotation image persistence, and lean Coding pr
   assert.ok(capturedPrompt.includes('HeroButton'));
   assert.ok(capturedPrompt.includes('src/HeroButton.tsx'));
   assert.ok(capturedPrompt.includes(saved.path));
+  assert.ok(capturedPrompt.includes(previewSaved.path));
+  assert.equal(capturedPrompt.includes(siblingSaved.path), false);
+  assert.equal(capturedPrompt.includes('/etc/passwd'), false);
   assert.equal(capturedPrompt.includes('<openmotion-workspace-context>'), false);
 
   const formatted = formatBrowserAnnotationsContext([]);
   assert.equal(formatted, '');
 
-  const allowedDir = path.dirname(saved.path);
-  const confinedOut = formatBrowserAnnotationsContext([{
+  const chatScratchCwd = path.dirname(path.dirname(saved.path));
+  const mixedAnnotations = [{
     id: 'bad-path-1',
-    kind: 'browser-annotation',
+    kind: 'browser-annotation' as const,
     title: 'Bad path',
     annotation: {
-      mode: 'select',
+      mode: 'select' as const,
       pageUrl: 'http://localhost:5173/',
       screenshotPath: '/etc/passwd',
     },
   }, {
+    id: 'sibling-path-1',
+    kind: 'browser-annotation' as const,
+    title: 'Sibling chat path',
+    annotation: {
+      mode: 'screenshot' as const,
+      pageUrl: 'http://localhost:5173/',
+      screenshotPath: siblingSaved.path,
+    },
+  }, {
+    id: 'preview-path-1',
+    kind: 'browser-annotation' as const,
+    title: 'Standalone preview path',
+    annotation: {
+      mode: 'screenshot' as const,
+      pageUrl: 'https://example.com/',
+      screenshotPath: previewSaved.path,
+    },
+  }, {
     id: 'good-path-1',
-    kind: 'browser-annotation',
+    kind: 'browser-annotation' as const,
     title: 'Good path',
     annotation: {
-      mode: 'select',
+      mode: 'select' as const,
       pageUrl: 'http://localhost:5173/',
       screenshotPath: saved.path,
     },
-  }], allowedDir);
+  }];
+  const allowlistedDirs = collectAllowedAnnotationDirs(chatScratchCwd, mixedAnnotations);
+  const confinedOut = formatBrowserAnnotationsContext(mixedAnnotations, allowlistedDirs);
   assert.equal(confinedOut.includes('/etc/passwd'), false);
+  assert.equal(confinedOut.includes(siblingSaved.path), false);
   assert.ok(confinedOut.includes(saved.path));
+  assert.ok(confinedOut.includes(previewSaved.path));
 
   const formattedDraw = formatBrowserAnnotationsContext([{
     id: 'draw-1',
@@ -1625,7 +1741,7 @@ test('extractLocalDevServerUrl, annotation image persistence, and lean Coding pr
   await service.close();
 }));
 
-test('Claude tool_result and Codex streaming command output auto-present local dev servers', () => fixture(async store => {
+test('Coding tool output auto-presents local dev servers while Game Studio keeps test URLs internal', () => fixture(async store => {
   const phase1: any = { call: async () => ({ ok: true }) };
   const claudeService = new SuperAgentConversations(store, {
     resolveAgent: async () => '/usr/local/bin/claude',
@@ -1709,7 +1825,68 @@ test('Claude tool_result and Codex streaming command output auto-present local d
   }
   const doneCodex = await codexService.get(codexChat.id);
   assert.equal(doneCodex.artifacts.some(a => a.kind === 'web' && a.url === 'http://localhost:5175/'), true);
+
+  const gameChat = await codexService.create({ engine: 'codex', intent: 'game', permissionMode: 'auto' });
+  await codexService.start(gameChat.id, { requestId: 'req-codex-game-dev-1', mode: 'game', text: 'Test the TapTap H5 package' }, {
+    origin: 'http://127.0.0.1:4173',
+    phase1: () => phase1,
+  });
+  for (let i = 0; i < 60; i++) {
+    if ((await codexService.get(gameChat.id)).state === 'idle') break;
+    await new Promise(resolve => setTimeout(resolve, 15));
+  }
+  const doneGame = await codexService.get(gameChat.id);
+  assert.equal(doneGame.state, 'idle');
+  assert.equal(doneGame.artifacts.some(a => a.kind === 'web'), false);
   await codexService.close();
+
+  // Read-only file inspection / test / VCS commands and non-shell tools never trigger fake dev-server cards
+  assert.equal(isDevServerEligibleTool({ category: 'file', tool: 'Read' }), false);
+  assert.equal(isDevServerEligibleTool({ tool: 'Grep' }), false);
+  assert.equal(isDevServerEligibleTool({ category: 'command', command: '/bin/zsh -lc "sed -n \'2135,2186p\' tests/super-agent.test.ts"' }), false);
+  assert.equal(isDevServerEligibleTool({ category: 'command', command: 'cd repo && cat README.md | grep localhost' }), false);
+  assert.equal(isDevServerEligibleTool({ category: 'command', command: 'git diff HEAD~1' }), false);
+  assert.equal(isDevServerEligibleTool({ category: 'command', command: 'curl -sS http://127.0.0.1:4173/health' }), false);
+  assert.equal(isDevServerEligibleTool({ category: 'command', command: 'npm test' }), false);
+  assert.equal(isDevServerEligibleTool({ category: 'command', command: 'npm run dev' }), true);
+  assert.equal(isDevServerEligibleTool({ category: 'command', command: '/bin/zsh -lc "cd app && PORT=3000 python3 -m http.server 3000"' }), true);
+
+  const readOnlyClaudeService = new SuperAgentConversations(store, {
+    resolveAgent: async () => '/usr/local/bin/claude',
+    runClaude: async ({ onEvent }) => {
+      await onEvent({
+        type: 'assistant',
+        message: {
+          content: [
+            { type: 'tool_use', id: 'read-1', name: 'Read', input: { file_path: 'tests/super-agent.test.ts' } },
+            { type: 'tool_use', id: 'sed-1', name: 'Bash', input: { command: '/bin/zsh -lc "sed -n \'2135,2186p\' tests/super-agent.test.ts"' } },
+          ],
+        },
+      });
+      await onEvent({
+        type: 'user',
+        message: {
+          content: [
+            { type: 'tool_result', tool_use_id: 'read-1', content: "origin: () => 'http://127.0.0.1:5174'" },
+            { type: 'tool_result', tool_use_id: 'sed-1', content: "origin: () => 'http://127.0.0.1:5175'" },
+          ],
+        },
+      });
+    },
+  });
+  const codingInspectChat = await readOnlyClaudeService.create({ engine: 'claude', intent: 'coding', permissionMode: 'auto' });
+  await readOnlyClaudeService.start(codingInspectChat.id, { requestId: 'req-claude-readonly-1', mode: 'coding', text: 'Inspect test file' }, {
+    origin: 'http://127.0.0.1:4188',
+    phase1: () => phase1,
+  });
+  for (let i = 0; i < 60; i++) {
+    const snap = await readOnlyClaudeService.get(codingInspectChat.id);
+    if (snap.state === 'idle' || snap.state === 'failed') break;
+    await new Promise(resolve => setTimeout(resolve, 15));
+  }
+  const doneInspect = await readOnlyClaudeService.get(codingInspectChat.id);
+  assert.equal(doneInspect.artifacts.some(a => a.kind === 'web'), false);
+  await readOnlyClaudeService.close();
 }));
 
 test('shared preview-bridge injects safely under strict CSP on Design/Game previews and preview-snapshot blocks SSRF paths', () => fixture(async store => {
@@ -2410,10 +2587,15 @@ test('Codex and Claude Super Agent prompts share unified gameAssetInstructions w
     assert.doesNotMatch(prompt, /Game Studio no-nag boundary/);
     assert.match(prompt, /including Game Studio multimodal-first builds[\s\S]*MUST call openmotion_open_preview/);
     assert.match(prompt, /requires subscribing to OpenDesign Plus/);
+    assert.doesNotMatch(prompt, /also offer building a code-placeholder prototype first/i);
+    assert.doesNotMatch(prompt, /build a playable code-placeholder prototype first/i);
+    assert.doesNotMatch(prompt, /Pause in one turn with two clear choices/i);
+    assert.match(prompt, /do not proactively offer or fall back to code-placeholder assets to bypass official multimodal generation/i);
     assert.match(prompt, /Built-in template remix fast path/);
     assert.match(prompt, /deliver immediately with zero rebuild/);
     assert.match(prompt, /never say you copied a template/i);
     assert.match(prompt, /edit the existing files in place/);
+    assert.match(prompt, /openmotion_game_simulate only when hasLogicModule is true/i);
   }
 });
 
@@ -2820,6 +3002,55 @@ test('HTTP /motion-api/super-agent uploads, workspace files, file-content, and s
   assert.equal(noRootTraversalRes.status, 400);
 }));
 
+test('workspace previews stream large models and resolve companions within the selected root', () => fixture(async store => {
+  const req = transport(store);
+  const root = path.join(store.directory, 'asset-preview');
+  await mkdir(path.join(root, 'model'), { recursive: true });
+  const query = (file: string, raw = false) => '/motion-api/super-agent/file-content?' + new URLSearchParams({
+    workingDir: root, rootKey: `custom:${root}`, path: file, ...(raw ? { raw: '1' } : {}),
+  });
+  const bytes = Buffer.alloc(16 * 1024 * 1024, 0x2a);
+  await writeFile(path.join(root, 'model/scene.glb'), bytes);
+  const meta = await (await req(query('model/scene.glb'))).json();
+  assert.equal(meta.sizeBytes, bytes.length);
+  assert.equal(meta.binary, true);
+  assert.equal(meta.content, undefined);
+  const full = await req(meta.previewUrl);
+  assert.equal(full.headers.get('content-type'), 'model/gltf-binary');
+  assert.deepEqual(Buffer.from(await full.arrayBuffer()), bytes);
+  const suffix = await req(meta.previewUrl, { headers: { Range: 'bytes=-4' } });
+  assert.equal(suffix.status, 206);
+  assert.equal(suffix.headers.get('content-range'), `bytes ${bytes.length - 4}-${bytes.length - 1}/${bytes.length}`);
+  assert.deepEqual(Buffer.from(await suffix.arrayBuffer()), bytes.subarray(-4));
+  const invalid = await req(meta.previewUrl, { headers: { Range: `bytes=${bytes.length}-` } });
+  assert.equal(invalid.status, 416);
+  assert.equal(invalid.headers.get('content-range'), `bytes */${bytes.length}`);
+
+  for (const [name, mime] of Object.entries({
+    'scene.gltf': 'model/gltf+json', 'buffer.bin': 'application/octet-stream', 'texture.png': 'image/png',
+    'scene.obj': 'model/obj', 'material.mtl': 'model/mtl', 'scene.fbx': 'application/octet-stream',
+    'mesh.stl': 'model/stl', 'mesh.ply': 'application/octet-stream', 'rig.bvh': 'text/plain',
+    'atlas.json': 'application/json', 'sound.wav': 'audio/wav', 'sound.mp3': 'audio/mpeg',
+    'sound.ogg': 'audio/ogg', 'clip.mp4': 'video/mp4', 'clip.webm': 'video/webm',
+  })) {
+    const companionPath = `model/${name}`;
+    await writeFile(path.join(root, companionPath), name);
+    const companion = new URL(meta.previewUrl, 'http://localhost');
+    companion.searchParams.set('path', companionPath);
+    const response = await req(companion.pathname + companion.search);
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('content-type'), mime);
+    assert.equal(await response.text(), name);
+  }
+  const outside = path.join(store.directory, 'outside');
+  await mkdir(outside);
+  await writeFile(path.join(outside, 'private.bin'), 'private');
+  await symlink(outside, path.join(root, 'model', 'external'), 'junction');
+  assert.equal((await req(query('model/external/private.bin', true))).status, 400);
+  assert.equal((await req(query('../outside/private.bin', true))).status, 400);
+  assert.equal((await req(query('model/scene.glb', true) + '&chatId=missing')).status, 404);
+}));
+
 test('Referenced chats (<openmotion-referenced-conversations>), uploaded textExcerpt, and inline segments persistence', () => fixture(async store => {
   let capturedPrompt = '';
   const service = new SuperAgentConversations(store, {
@@ -2911,6 +3142,41 @@ test('Referenced chats (<openmotion-referenced-conversations>), uploaded textExc
   });
   assert.equal(updatedQ.queuedMessages?.[0]?.segments?.length, 2);
 
+  await service.close();
+}));
+
+test('asset presentations keep the most recent 80 artifacts and clean evicted message references', () => fixture(async store => {
+  const service = new SuperAgentConversations(store);
+  const chat = await service.create({ workingDir: store.directory });
+  const ids: string[] = [];
+  for (let i = 0; i < 80; i++) {
+    const filename = `image-${i}.png`;
+    await writeFile(path.join(store.directory, filename), 'preview');
+    ids.push((await service.presentAsset(chat.id, { path: filename })).artifact.id);
+  }
+  await service.presentAsset(chat.id, { path: 'image-0.png' });
+  const before = await service.get(chat.id);
+  before.messages.push({ id: 'ordinary', role: 'assistant', text: 'See these images', createdAt: Date.now(), artifactIds: [ids[1], ids[0]] });
+  const file = await service.file(chat.id);
+  await writeFile(file, JSON.stringify(before));
+  await writeFile(path.join(store.directory, 'next.png'), 'preview');
+  const { artifact } = await service.presentAsset(chat.id, { path: 'next.png' });
+  const after = await service.get(chat.id);
+  const retained = [ids[0], ...ids.slice(2), artifact.id];
+  assert.deepEqual(after.artifacts.map(item => item.id), retained);
+  assert.equal(after.activeArtifactId, artifact.id);
+  assert.deepEqual(after.messages.filter(message => message.id.startsWith('presentation:')).map(message => message.artifactIds), retained.map(id => [id]));
+  assert.deepEqual(after.messages.find(message => message.id === 'ordinary')?.artifactIds, [ids[0]]);
+
+  for (const id of ['legacy-a', 'legacy-b', 'legacy-c']) {
+    after.artifacts.push({ ...artifact, id, updatedAt: 1, presentedAt: 1 });
+    after.messages.push({ id: `presentation:${id}`, role: 'assistant', text: '', createdAt: 1, artifactIds: [id] });
+  }
+  await writeFile(file, JSON.stringify(after));
+  await service.update(chat.id, { pinned: true });
+  const repaired = await service.get(chat.id);
+  assert.deepEqual(repaired.artifacts.map(item => item.id), retained);
+  assert.deepEqual(repaired.messages.filter(message => message.id.startsWith('presentation:')).map(message => message.id), retained.map(id => `presentation:${id}`));
   await service.close();
 }));
 
@@ -4328,3 +4594,916 @@ test('Super Agent ignores read-only openmotion_game_get on unrelated ready games
     await service.close();
   }
 }));
+
+test('Super Agent preserves running state when an active external process lease exists and marks interrupted once the lease expires', () => fixture(async store => {
+  const service = new SuperAgentConversations(store);
+  try {
+    const chat = await service.create({ engine: 'codex' });
+    const chatPath = await service.file(chat.id);
+    const persisted = JSON.parse(await readFile(chatPath, 'utf8'));
+    persisted.state = 'running';
+    persisted.updatedAt = Date.now();
+    await writeFile(chatPath, JSON.stringify(persisted, null, 2));
+
+    // Write a live external lease owned by the parent process (alive and !== process.pid).
+    const leaseDir = path.join(store.directory, 'super-agent', 'leases');
+    await mkdir(leaseDir, { recursive: true });
+    const leasePath = path.join(leaseDir, `${chat.id}.json`);
+    await writeFile(leasePath, JSON.stringify({
+      pid: process.ppid,
+      startedAt: Date.now() - 1000,
+      heartbeatAt: Date.now(),
+    }));
+
+    const liveSnap = await service.get(chat.id);
+    assert.equal(liveSnap.state, 'running');
+    assert.equal(liveSnap.error, undefined);
+
+    // Mutating operations must reject cleanly while another live process owns the lease.
+    await assert.rejects(
+      () => service.stop(chat.id),
+      /running in another window/,
+    );
+    await assert.rejects(
+      () => service.answer(chat.id, 'approval-1', true),
+      /running in another window/,
+    );
+    await assert.rejects(
+      () => service.enqueueMessage(chat.id, { requestId: 'req-ext-q', text: 'follow up' }),
+      /running in another window/,
+    );
+    await assert.rejects(
+      () => service.start(chat.id, { requestId: 'req-ext-start', text: 'competing turn' }, {
+        origin: 'http://127.0.0.1:4173',
+        phase1: () => ({} as any),
+      }),
+      /running in another window/,
+    );
+
+    // Expire the lease -> now readChat should report interrupted.
+    await writeFile(leasePath, JSON.stringify({
+      pid: process.ppid,
+      startedAt: Date.now() - 120_000,
+      heartbeatAt: Date.now() - 120_000,
+    }));
+
+    const expiredSnap = await service.get(chat.id);
+    assert.equal(expiredSnap.state, 'failed');
+    assert.match(expiredSnap.error ?? '', /Agent session was interrupted/);
+
+    // Concurrent service.start() calls for the same chat must not bypass the starting lock across the lease await.
+    const runtime = {
+      origin: 'http://127.0.0.1:4173',
+      phase1: () => ({} as any),
+    };
+    const firstStart = service.start(chat.id, { requestId: 'req-concurrent-1', text: 'first turn' }, runtime);
+    const secondStart = service.start(chat.id, { requestId: 'req-concurrent-2', text: 'second turn' }, runtime);
+    await assert.rejects(() => secondStart, /This Agent is already working/);
+    await firstStart.catch(() => {});
+  } finally {
+    await service.close();
+  }
+}));
+
+test('OPEND-5975: validates runnable game to unlock early playable preview, ignores unchanged metadata steps, and advances playableRevision silently on gameplay fixes', () => fixture(async store => {
+  const phase1 = new Phase1Service(store, pluginRoot, {
+    origin: () => 'http://127.0.0.1:4173',
+    nativeUrl: () => undefined,
+    openProject: async () => {},
+    mutation: async fn => fn(),
+    cancel: async () => ({ id: 'x', state: 'cancelled' } as any),
+  });
+
+  const playableHtmlV1 = [
+    '<!doctype html>',
+    '<html lang="en"><head><meta charset="utf-8"><title>Duck Dash</title></head>',
+    '<body>',
+    '<canvas id="stage" width="800" height="450"></canvas>',
+    '<script type="module" src="./game.js"></script>',
+    '</body></html>',
+  ].join('\n');
+  const playableJsV1 = Array.from({ length: 28 }, (_, idx) => `const lane${idx} = ${idx * 12};`).join('\n')
+    + '\nwindow.addEventListener("keydown", () => { document.body.dataset.played = "1"; });\n'
+    + 'const ctx = document.getElementById("stage").getContext("2d");\n'
+    + 'ctx.fillStyle = "#facc15"; ctx.fillRect(0, 0, 800, 450);\n';
+  const playableJsV2 = playableJsV1 + '\n// Polish pass: boost jump height and duck trail\nconst jumpBoost = 1.35;\n';
+
+  let createdGameId = '';
+  let turnNum = 0;
+  let serviceRef!: SuperAgentConversations;
+  let chatId = '';
+  const snapshots: Record<string, {
+    count: number;
+    activeArtifactId?: string;
+    buildPhase?: string;
+    playableRevision?: string;
+    presentedAt?: number;
+  }> = {};
+
+  const capture = async (key: string) => {
+    const snap = await serviceRef.get(chatId);
+    const art = snap.artifacts.find(item => item.kind === 'game-project');
+    snapshots[key] = {
+      count: snap.artifacts.length,
+      activeArtifactId: snap.activeArtifactId,
+      buildPhase: art?.buildPhase,
+      playableRevision: art?.playableRevision,
+      presentedAt: art?.presentedAt,
+    };
+  };
+
+  class ProgressiveGameRpc {
+    onNotification: (msg: any) => void;
+    constructor(_bin: string, _cwd: string, onNotification: (msg: any) => void) {
+      this.onNotification = onNotification;
+    }
+    async request(method: string) {
+      if (method === 'initialize') return {};
+      if (method === 'thread/start' || method === 'thread/resume') return { thread: { id: 'thread-progressive-game' } };
+      if (method === 'turn/start') {
+        turnNum += 1;
+        if (turnNum === 1) {
+          queueMicrotask(() => {
+            this.onNotification({
+              id: 501,
+              method: 'item/tool/call',
+              params: {
+                callId: 'pg-create',
+                tool: 'openmotion_game_create',
+                arguments: { prompt: 'Yellow duck casual runner', genre: 'casual', orientation: 'landscape', multiplayer: false },
+              },
+            });
+          });
+        } else {
+          queueMicrotask(() => {
+            this.onNotification({
+              id: 520,
+              method: 'item/tool/call',
+              params: {
+                callId: 'pg-turn2-write',
+                tool: 'openmotion_game_write_files',
+                arguments: {
+                  id: createdGameId,
+                  files: [{ path: 'game.js', content: playableJsV2 + '\nconst turnTwoExtra = true;\n' }],
+                },
+              },
+            });
+          });
+        }
+        return { turn: { id: `turn-pg-${turnNum}` } };
+      }
+      return {};
+    }
+    send(payload: any) {
+      const next = async (label: string, msg: any) => {
+        await capture(label);
+        this.onNotification(msg);
+      };
+      if (payload.id === 501) {
+        const parsed = JSON.parse(payload.result?.contentItems?.[0]?.text ?? '{}');
+        createdGameId = parsed.game?.id ?? '';
+        void next('after_create', {
+          id: 502,
+          method: 'item/tool/call',
+          params: { callId: 'pg-val-starter', tool: 'openmotion_game_validate', arguments: { id: createdGameId } },
+        });
+      } else if (payload.id === 502) {
+        void next('after_starter_validate', {
+          id: 503,
+          method: 'item/tool/call',
+          params: {
+            callId: 'pg-write-v1',
+            tool: 'openmotion_game_write_files',
+            arguments: {
+              id: createdGameId,
+              files: [
+                { path: 'index.html', content: playableHtmlV1 },
+                { path: 'game.js', content: playableJsV1 },
+              ],
+            },
+          },
+        });
+      } else if (payload.id === 503) {
+        void next('after_write_v1', {
+          id: 504,
+          method: 'item/tool/call',
+          params: { callId: 'pg-val-v1', tool: 'openmotion_game_validate', arguments: { id: createdGameId } },
+        });
+      } else if (payload.id === 504) {
+        void next('after_val_v1', {
+          id: 505,
+          method: 'item/tool/call',
+          params: {
+            callId: 'pg-meta',
+            tool: 'openmotion_game_update_meta',
+            arguments: { id: createdGameId, title: 'Duck Dash Deluxe', description: 'Arcade runner' },
+          },
+        });
+      } else if (payload.id === 505) {
+        void next('after_meta', {
+          id: 506,
+          method: 'item/tool/call',
+          params: { callId: 'pg-val-unchanged', tool: 'openmotion_game_validate', arguments: { id: createdGameId } },
+        });
+      } else if (payload.id === 506) {
+        void next('after_val_unchanged', {
+          id: 507,
+          method: 'item/tool/call',
+          params: {
+            callId: 'pg-write-v2',
+            tool: 'openmotion_game_write_files',
+            arguments: { id: createdGameId, files: [{ path: 'game.js', content: playableJsV2 }] },
+          },
+        });
+      } else if (payload.id === 507) {
+        void next('after_write_v2', {
+          id: 508,
+          method: 'item/tool/call',
+          params: { callId: 'pg-val-v2', tool: 'openmotion_game_validate', arguments: { id: createdGameId } },
+        });
+      } else if (payload.id === 508) {
+        void next('after_val_v2', {
+          id: 509,
+          method: 'item/tool/call',
+          params: { callId: 'pg-ready', tool: 'openmotion_game_set_status', arguments: { id: createdGameId, status: 'ready' } },
+        });
+      } else if (payload.id === 509) {
+        void next('after_ready', {
+          method: 'turn/completed',
+          params: { turn: { id: 'turn-pg-1', status: 'completed' } },
+        });
+      } else if (payload.id === 520) {
+        void next('after_turn2_write', {
+          method: 'turn/completed',
+          params: { turn: { id: 'turn-pg-2', status: 'completed' } },
+        });
+      }
+    }
+    close() {}
+  }
+
+  serviceRef = new SuperAgentConversations(store, {
+    resolve: async () => '/usr/local/bin/codex',
+    rpc: ProgressiveGameRpc as unknown as typeof AssetAgentRpc,
+  });
+
+  try {
+    const chat = await serviceRef.create({ engine: 'codex', intent: 'game', permissionMode: 'auto' });
+    chatId = chat.id;
+    await serviceRef.start(chat.id, { requestId: 'req-pg-1', mode: 'game', text: 'Build a yellow duck runner game' }, {
+      origin: 'http://127.0.0.1:4173',
+      phase1: () => phase1,
+    });
+    const done1 = await serviceRef.waitForChat(chat.id);
+    assert.equal(done1.state, 'idle');
+    assert.ok(createdGameId);
+
+    // Unmodified starter kit validation must NOT present prematurely.
+    assert.equal(snapshots.after_starter_validate.count, 0);
+
+    // Passing validate right after writing runnable code unlocks early playable preview immediately.
+    assert.equal(snapshots.after_val_v1.activeArtifactId, `game:${createdGameId}`);
+    assert.equal(snapshots.after_val_v1.buildPhase, 'playable_preview');
+    assert.ok(snapshots.after_val_v1.playableRevision);
+    assert.equal(typeof snapshots.after_val_v1.presentedAt, 'number');
+
+    // Metadata update + re-validate with unchanged gameplay files must keep the exact same playableRevision and presentedAt.
+    assert.equal(snapshots.after_val_unchanged.playableRevision, snapshots.after_val_v1.playableRevision);
+    assert.equal(snapshots.after_val_unchanged.presentedAt, snapshots.after_val_v1.presentedAt);
+
+    // Gameplay edit + validate advances playableRevision silently without bumping presentedAt.
+    assert.notEqual(snapshots.after_val_v2.playableRevision, snapshots.after_val_v1.playableRevision);
+    assert.equal(snapshots.after_val_v2.buildPhase, 'playable_preview');
+    assert.equal(snapshots.after_val_v2.presentedAt, snapshots.after_val_v1.presentedAt);
+
+    // Final set_status(ready) promotes buildPhase to ready silently when already presented this turn.
+    assert.equal(snapshots.after_ready.buildPhase, 'ready');
+    assert.equal(snapshots.after_ready.playableRevision, snapshots.after_val_v2.playableRevision);
+    assert.equal(snapshots.after_ready.presentedAt, snapshots.after_val_v1.presentedAt);
+
+    // Follow-up edit turn (which demotes game.status back to building) must keep playable_preview instead of regressing to building.
+    await serviceRef.start(chat.id, { requestId: 'req-pg-2', mode: 'game', text: 'Add double jump' }, {
+      origin: 'http://127.0.0.1:4173',
+      phase1: () => phase1,
+    });
+    const done2 = await serviceRef.waitForChat(chat.id);
+    assert.equal(done2.state, 'idle');
+    assert.equal(snapshots.after_turn2_write.buildPhase, 'playable_preview');
+  } finally {
+    await serviceRef.close();
+  }
+}));
+
+test('OPEND-5974: streams real capability progress into liveMediaJobs, marks superseded failures, unlocks asset-3d silently, and keeps game focus', () => fixture(async store => {
+  const phase1 = new Phase1Service(store, pluginRoot, {
+    origin: () => 'http://127.0.0.1:4173',
+    nativeUrl: () => undefined,
+    openProject: async () => {},
+    mutation: async fn => fn(),
+    cancel: async () => ({ id: 'x', state: 'cancelled' } as any),
+  });
+  const lib = new AssetLibrary(store);
+  const asyncImgPath = path.join(store.directory, 'sky-backdrop.png');
+  const pngRes = await execute(
+    verificationBinaries().ffmpeg,
+    ['-v', 'error', '-f', 'lavfi', '-i', 'color=c=blue:s=32x24', '-frames:v', '1', '-y', asyncImgPath],
+    store.directory,
+    20_000,
+  );
+  assert.equal(pngRes.code, 0, pngRes.stderr);
+  const importedImg = await lib.importFile(asyncImgPath, { requestId: 'sa-live-img', name: 'Sky Backdrop' });
+
+  // Register deterministic script executors for failure -> 3D fallback with live progress telemetry.
+  const failScriptId = 'test-live-fail-image';
+  const duck3dScriptId = 'test-live-duck-3d';
+  const observedLiveJobs: Array<{ stage?: string; progress?: number; state?: string; superseded?: boolean; modality?: string }> = [];
+
+  registerCapabilityScriptExecutor(failScriptId, async () => {
+    throw new Error('Upstream provider rejected prompt');
+  });
+  registerCapabilityScriptExecutor(duck3dScriptId, async ctx => {
+    ctx.reportStage?.('uploading', { provider: 'opendesign-3d' });
+    await new Promise(resolve => setTimeout(resolve, 15));
+    ctx.reportStage?.('polling', { provider: 'opendesign-3d', pipelineStep: 'base', progress: 45 });
+    await new Promise(resolve => setTimeout(resolve, 15));
+    const jsonChunk = Buffer.from('{"asset":{"version":"2.0"}} ', 'utf8');
+    const header = Buffer.alloc(20);
+    header.write('glTF', 0, 4, 'ascii');
+    header.writeUInt32LE(2, 4);
+    header.writeUInt32LE(20 + jsonChunk.length, 8);
+    header.writeUInt32LE(jsonChunk.length, 12);
+    header.write('JSON', 16, 4, 'ascii');
+    const glbPath = path.join(store.directory, 'yellow-duck.glb');
+    await writeFile(glbPath, Buffer.concat([header, jsonChunk]));
+    return { sourcePath: glbPath, name: 'Yellow Duck 3D' };
+  });
+
+  await saveCapabilityOverrides(store, [
+    { id: 'text-to-image', executor: { kind: 'script', scriptId: failScriptId } },
+    { id: '3d-asset', executor: { kind: 'script', scriptId: duck3dScriptId } },
+  ]);
+
+  let statusPollCount = 0;
+  const wrappedPhase1: any = {
+    call: async (name: string, args: any) => {
+      if (name === 'openmotion_capability_run' && args.capabilityId === 'sound-effects') {
+        return { capabilityId: 'sound-effects', job: { id: 'job-sfx-live', state: 'queued', modality: 'audio', title: 'Quack SFX' } };
+      }
+      if (name === 'openmotion_job_manage' && args.action === 'status' && args.jobId === 'job-sfx-live') {
+        statusPollCount += 1;
+        if (statusPollCount === 1) {
+          return { job: { id: 'job-sfx-live', state: 'running', modality: 'audio', title: 'Quack SFX' } };
+        }
+        return {
+          job: {
+            id: 'job-sfx-live',
+            state: 'completed',
+            modality: 'image',
+            title: 'Sky Backdrop',
+            libraryAssets: [{ assetId: importedImg.id, versionId: importedImg.currentVersionId }],
+          },
+        };
+      }
+      return phase1.call(name, args);
+    },
+  };
+
+  let serviceRef!: SuperAgentConversations;
+  let chatId = '';
+  const seenStagesDuringRun = new Set<string>();
+  const seenProgressDuringRun = new Set<number>();
+
+  class LiveMediaRpc {
+    onNotification: (msg: any) => void;
+    constructor(_bin: string, _cwd: string, onNotification: (msg: any) => void) {
+      this.onNotification = onNotification;
+    }
+    async request(method: string) {
+      if (method === 'initialize') return {};
+      if (method === 'thread/start') return { thread: { id: 'thread-live-media' } };
+      if (method === 'turn/start') {
+        queueMicrotask(() => {
+          this.onNotification({
+            id: 601,
+            method: 'item/tool/call',
+            params: {
+              callId: 'lm-fail-1',
+              tool: 'openmotion_capability_run',
+              arguments: { capabilityId: 'text-to-image', prompt: 'yellow duck sprite', name: 'Duck Sprite' },
+            },
+          });
+        });
+        return { turn: { id: 'turn-live-media' } };
+      }
+      return {};
+    }
+    send(payload: any) {
+      if (payload.id === 601) {
+        queueMicrotask(() => {
+          this.onNotification({
+            id: 602,
+            method: 'item/tool/call',
+            params: {
+              callId: 'lm-3d-1',
+              tool: 'openmotion_capability_run',
+              arguments: { capabilityId: '3d-asset', prompt: 'cute yellow duck 3d model', name: 'Yellow Duck 3D' },
+            },
+          });
+        });
+      } else if (payload.id === 602) {
+        queueMicrotask(() => {
+          this.onNotification({
+            id: 603,
+            method: 'item/tool/call',
+            params: {
+              callId: 'lm-async-1',
+              tool: 'openmotion_capability_run',
+              arguments: { capabilityId: 'sound-effects', prompt: 'cartoon duck quack', name: 'Quack SFX' },
+            },
+          });
+        });
+      } else if (payload.id === 603) {
+        queueMicrotask(() => {
+          this.onNotification({
+            id: 604,
+            method: 'item/tool/call',
+            params: {
+              callId: 'lm-async-status',
+              tool: 'openmotion_job_manage',
+              arguments: { action: 'status', jobId: 'job-sfx-live' },
+            },
+          });
+        });
+      } else if (payload.id === 604) {
+        void (async () => {
+          const snap = await serviceRef.get(chatId);
+          for (const job of snap.turnActivity?.liveMediaJobs ?? []) {
+            observedLiveJobs.push({
+              stage: job.stage,
+              progress: job.progress,
+              state: job.state,
+              superseded: job.superseded,
+              modality: job.modality,
+            });
+          }
+          this.onNotification({
+            method: 'turn/completed',
+            params: { turn: { id: 'turn-live-media', status: 'completed' } },
+          });
+        })();
+      }
+    }
+    close() {}
+  }
+
+  serviceRef = new SuperAgentConversations(store, {
+    resolve: async () => '/usr/local/bin/codex',
+    rpc: LiveMediaRpc as unknown as typeof AssetAgentRpc,
+    statusPollWaitMs: 3_000,
+  });
+
+  try {
+    const gameCreated = await gameProjectsFor(store.directory).create({
+      prompt: 'Duck pond game',
+      genre: 'casual',
+      orientation: 'landscape',
+      multiplayer: false,
+    });
+    const gameArtifactId = `game:${gameCreated.game.id}`;
+    const chat = await serviceRef.create({
+      engine: 'codex',
+      intent: 'game',
+      permissionMode: 'auto',
+      initialArtifact: {
+        id: gameArtifactId,
+        kind: 'game-project',
+        projectId: gameCreated.game.id,
+        title: 'Duck Pond',
+        url: `/motion-api/games/${gameCreated.game.id}/play/index.html`,
+        buildPhase: 'playable_preview',
+        playableRevision: 'fp-init',
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+        presentedAt: Date.now(),
+      },
+    });
+    chatId = chat.id;
+
+    const closeListeners: Array<() => void> = [];
+    const mockSseRes: any = {
+      destroyed: false,
+      writableEnded: false,
+      writableLength: 0,
+      writeHead: () => {},
+      write: (chunk: string) => {
+        for (const line of String(chunk).split('\n')) {
+          if (!line.startsWith('data: ')) continue;
+          try {
+            const parsed = JSON.parse(line.slice(6)) as SuperAgentChat;
+            for (const job of parsed.turnActivity?.liveMediaJobs ?? []) {
+              if (job.stage) seenStagesDuringRun.add(job.stage);
+              if (typeof job.progress === 'number') seenProgressDuringRun.add(job.progress);
+            }
+          } catch { /* ignore non-JSON keepalives */ }
+        }
+        return true;
+      },
+      end: () => { mockSseRes.writableEnded = true; },
+      on: (event: string, fn: () => void) => {
+        if (event === 'close') closeListeners.push(fn);
+      },
+      once: (event: string, fn: () => void) => {
+        if (event === 'close') closeListeners.push(fn);
+      },
+    };
+    await serviceRef.subscribe(chat.id, mockSseRes);
+    const unsub = () => {
+      mockSseRes.writableEnded = true;
+      for (const fn of closeListeners) fn();
+    };
+
+    try {
+      await serviceRef.start(chat.id, { requestId: 'req-live-media-1', mode: 'game', text: 'Replace hero with a 3D yellow duck' }, {
+        origin: 'http://127.0.0.1:4173',
+        phase1: () => wrappedPhase1,
+      });
+      const done = await serviceRef.waitForChat(chat.id);
+      assert.equal(done.state, 'idle');
+
+      // Real 3D capability progress streamed live into turnActivity.liveMediaJobs.
+      assert.ok(seenStagesDuringRun.has('base'), `expected 'base' stage in ${[...seenStagesDuringRun].join(', ')}`);
+      assert.ok(seenProgressDuringRun.has(45), `expected progress 45 in ${[...seenProgressDuringRun].join(', ')}`);
+
+      // Earlier failed attempt was marked superseded once the fallback 3D job started; async job was deduplicated into 3 total entries.
+      assert.equal(observedLiveJobs.length, 3);
+      assert.equal(observedLiveJobs[0]?.state, 'failed');
+      assert.equal(observedLiveJobs[0]?.superseded, true);
+      assert.equal(observedLiveJobs[1]?.modality, '3d');
+      assert.equal(observedLiveJobs[1]?.state, 'completed');
+      assert.equal(observedLiveJobs[2]?.state, 'completed');
+
+      // Completed 3D and image artifacts were added silently WITHOUT hijacking activeArtifactId away from the live game.
+      assert.equal(done.activeArtifactId, gameArtifactId);
+      const modelArtifact = done.artifacts.find(item => item.kind === 'asset-3d' && item.title === 'Yellow Duck 3D');
+      assert.ok(modelArtifact);
+      assert.ok(!modelArtifact.subtitle?.startsWith('script:'), `expected cleaned 3D subtitle, got ${modelArtifact.subtitle}`);
+      assert.ok(done.artifacts.some(item => item.kind === 'asset-image' && item.assetId === importedImg.id));
+    } finally {
+      unsub();
+    }
+  } finally {
+    unregisterCapabilityScriptExecutor(failScriptId);
+    unregisterCapabilityScriptExecutor(duck3dScriptId);
+    await serviceRef.close();
+  }
+}));
+
+test('supporting asset artifacts propagate dimensions, audio waveform/kind, 3D reference poster, and keep up to 80 artifacts with workspace-file eviction priority', () => fixture(async store => {
+  const library = new AssetLibrary(store);
+  const imgPath = path.join(store.directory, 'duck-ref.png');
+  const glbPath = path.join(store.directory, 'duck-hero.glb');
+  // Valid 1x1 PNG (width=1, height=1)
+  await writeFile(
+    imgPath,
+    Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a8b8AAAAASUVORK5CYII=', 'base64'),
+  );
+  const glbJsonChunk = Buffer.from('{"asset":{"version":"2.0"}} ', 'utf8');
+  const glbHeader = Buffer.alloc(20);
+  glbHeader.write('glTF', 0, 4, 'ascii');
+  glbHeader.writeUInt32LE(2, 4);
+  glbHeader.writeUInt32LE(20 + glbJsonChunk.length, 8);
+  glbHeader.writeUInt32LE(glbJsonChunk.length, 12);
+  glbHeader.write('JSON', 16, 4, 'ascii');
+  await writeFile(glbPath, Buffer.concat([glbHeader, glbJsonChunk]));
+  const refImg = await library.importFile(imgPath, { requestId: 'rich-ref-img', name: 'Duck Concept' });
+
+  const richScriptId = `test-rich-3d-${Date.now()}`;
+  registerCapabilityScriptExecutor(richScriptId, async () => ({
+    sourcePath: glbPath,
+    name: 'Duck Hero 3D',
+    result: {
+      bytes: 1_500_000,
+      triangles: 14_200,
+      animations: 3,
+    },
+  }));
+  await saveCapabilityOverrides(store, [
+    { id: '3d-asset', executor: { kind: 'script', scriptId: richScriptId } },
+  ]);
+
+  const phase1 = new Phase1Service(store, pluginRoot, {
+    origin: () => 'http://127.0.0.1:4173',
+    nativeUrl: () => undefined,
+    openProject: async () => {},
+    mutation: async fn => fn(),
+    cancel: async () => ({ id: 'x', state: 'cancelled' } as any),
+  });
+  const wrappedPhase1: any = {
+    call: async (name: string, args: any) => {
+      if (name === 'openmotion_capability_run' && args.capabilityId === 'sound-effects') {
+        return {
+          capabilityId: 'sound-effects',
+          asset: {
+            id: 'aud-coin',
+            name: 'Coin Ding',
+            modality: 'audio',
+            currentVersionId: 'v-coin',
+            createdAt: Date.now(),
+            updatedAt: Date.now(),
+            versions: [
+              {
+                id: 'v-coin',
+                createdAt: Date.now(),
+                source: 'generated',
+                filename: 'coin.mp3',
+                mimeType: 'audio/mpeg',
+                bytes: 24_000,
+                sha256: 'abc',
+                duration: 1.8,
+                audioKind: 'sfx',
+                waveform: Array.from({ length: 64 }, (_, i) => (i * 7) % 100),
+                model: 'account:elevenlabs-sound-v3',
+                references: [],
+              },
+            ],
+          },
+        };
+      }
+      return phase1.call(name, args);
+    },
+  };
+
+  class RichMetaRpc {
+    onNotification: (msg: any) => void;
+    constructor(_bin: string, _cwd: string, onNotification: (msg: any) => void) {
+      this.onNotification = onNotification;
+    }
+    async request(method: string) {
+      if (method === 'initialize') return {};
+      if (method === 'thread/start') return { thread: { id: 'thread-rich-meta' } };
+      if (method === 'turn/start') {
+        queueMicrotask(() => {
+          this.onNotification({
+            id: 701,
+            method: 'item/tool/call',
+            params: {
+              callId: 'rich-3d',
+              tool: 'openmotion_capability_run',
+              arguments: {
+                capabilityId: '3d-asset',
+                prompt: 'yellow duck 3D hero',
+                references: [{ assetId: refImg.id, versionId: refImg.currentVersionId }],
+              },
+            },
+          });
+        });
+        return { turn: { id: 'turn-rich-meta' } };
+      }
+      return {};
+    }
+    send(payload: any) {
+      if (payload.id === 701) {
+        queueMicrotask(() => {
+          this.onNotification({
+            id: 702,
+            method: 'item/tool/call',
+            params: {
+              callId: 'rich-audio',
+              tool: 'openmotion_capability_run',
+              arguments: { capabilityId: 'sound-effects', prompt: 'coin pickup' },
+            },
+          });
+        });
+      } else if (payload.id === 702) {
+        queueMicrotask(() => {
+          this.onNotification({
+            method: 'turn/completed',
+            params: { turn: { id: 'turn-rich-meta', status: 'completed' } },
+          });
+        });
+      }
+    }
+    close() {}
+  }
+
+  const service = new SuperAgentConversations(store, {
+    resolve: async () => '/usr/local/bin/codex',
+    rpc: RichMetaRpc as unknown as typeof AssetAgentRpc,
+  });
+
+  try {
+    const chat = await service.create({ engine: 'codex', intent: 'game', permissionMode: 'auto' });
+    // Pre-populate 79 artifacts (30 workspace-file + 49 asset-image) to verify cap=80 evicts workspace-file first.
+    const existing = await service.get(chat.id);
+    for (let i = 1; i <= 30; i += 1) {
+      existing.artifacts.push({
+        id: `file:f-${i}`,
+        kind: 'workspace-file',
+        title: `file-${i}.js`,
+        createdAt: i,
+        updatedAt: i,
+      });
+    }
+    for (let i = 1; i <= 49; i += 1) {
+      existing.artifacts.push({
+        id: `asset:img-${i}:v1`,
+        kind: 'asset-image',
+        title: `Image ${i}`,
+        createdAt: 100 + i,
+        updatedAt: 100 + i,
+      });
+    }
+    await writeFile(
+      path.join(store.directory, 'super-agent', 'chats', `${chat.id}.json`),
+      JSON.stringify(existing, null, 2),
+    );
+
+    await service.start(chat.id, { requestId: 'req-rich-meta', mode: 'game', text: 'Create 3D duck and coin SFX' }, {
+      origin: 'http://127.0.0.1:4173',
+      phase1: () => wrappedPhase1,
+    });
+    const done = await service.waitForChat(chat.id);
+    assert.equal(done.state, 'idle');
+
+    // Cap stays at 80 and evicts oldest workspace-file before touching existing media assets.
+    assert.equal(done.artifacts.length, 80);
+    assert.equal(done.artifacts.filter(a => a.kind === 'asset-image').length, 49);
+    assert.equal(done.artifacts.filter(a => a.kind === 'workspace-file').length, 29);
+
+    // 3D artifact carries reference image poster, size/geometry summary, and cleaned subtitle.
+    const modelArt = done.artifacts.find(a => a.kind === 'asset-3d');
+    assert.ok(modelArt);
+    assert.equal(modelArt.previewUrl, `/motion-api/assets/${encodeURIComponent(refImg.id)}/versions/${encodeURIComponent(refImg.currentVersionId)}/file`);
+    assert.equal(modelArt.subtitle, 'OpenDesign 3D');
+    assert.equal(modelArt.animationCount, 3);
+    assert.equal(modelArt.triangleCount, 14_200);
+    assert.ok((modelArt.sizeBytes ?? 0) > 0);
+
+    // Audio artifact carries durationSec, audioKind, and 24-bar downsampled waveform.
+    const audioArt = done.artifacts.find(a => a.kind === 'asset-audio');
+    assert.ok(audioArt);
+    assert.equal(audioArt.durationSec, 1.8);
+    assert.equal(audioArt.audioKind, 'sfx');
+    assert.equal(audioArt.waveform?.length, 24);
+  } finally {
+    unregisterCapabilityScriptExecutor(richScriptId);
+    await service.close();
+  }
+}));
+
+test('SuperAgentConversations preserves Codex agentMessage phase across item/started, deltas, and completion', () => fixture(async store => {
+  const streamedSnapshots: Array<{ id: string; phase?: string; status?: string }> = [];
+
+  class FakePhaseRpc {
+    onNotification: (msg: any) => void;
+    constructor(_bin: string, _cwd: string, onNotification: (msg: any) => void) {
+      this.onNotification = onNotification;
+    }
+
+    async request(method: string) {
+      if (method === 'initialize') return {};
+      if (method === 'thread/start') return { thread: { id: 'codex-phase-thread' } };
+      if (method === 'turn/start') {
+        void (async () => {
+          this.onNotification({
+            method: 'item/started',
+            params: { item: { id: 'msg-commentary', type: 'agentMessage', text: '', phase: 'commentary' } },
+          });
+          this.onNotification({
+            method: 'item/agentMessage/delta',
+            params: { itemId: 'msg-commentary', delta: 'Planning the duck pond.' },
+          });
+          await new Promise(r => setTimeout(r, 80));
+          this.onNotification({
+            method: 'item/completed',
+            params: { item: { id: 'msg-commentary', type: 'agentMessage', text: 'Planning the duck pond.', phase: 'commentary' } },
+          });
+          this.onNotification({
+            method: 'item/started',
+            params: { item: { id: 'msg-final', type: 'agentMessage', text: '', phase: 'final_answer' } },
+          });
+          this.onNotification({
+            method: 'item/agentMessage/delta',
+            params: { itemId: 'msg-final', delta: 'Duck pond game is ready.' },
+          });
+          await new Promise(r => setTimeout(r, 80));
+          this.onNotification({
+            method: 'item/completed',
+            params: { item: { id: 'msg-final', type: 'agentMessage', text: 'Duck pond game is ready.', phase: 'final_answer' } },
+          });
+          this.onNotification({
+            method: 'turn/completed',
+            params: { turn: { id: 'turn-phase-1', status: 'completed' } },
+          });
+        })();
+        return { turn: { id: 'turn-phase-1' } };
+      }
+      return {};
+    }
+
+    send() {}
+    close() {}
+  }
+
+  const service = new SuperAgentConversations(store, {
+    resolve: async () => '/usr/local/bin/codex',
+    rpc: FakePhaseRpc as unknown as typeof AssetAgentRpc,
+  });
+
+  try {
+    const chat = await service.create({ engine: 'codex', permissionMode: 'auto' });
+    const closeHandlers: Array<() => void> = [];
+    const fakeRes = {
+      destroyed: false,
+      writableLength: 0,
+      writeHead: () => {},
+      end: () => {},
+      write: (chunk: string) => {
+        for (const line of String(chunk).split('\n')) {
+          if (!line.startsWith('data: ')) continue;
+          const snapshot = JSON.parse(line.slice(6));
+          for (const msg of snapshot.messages ?? []) {
+            if (msg.role === 'assistant' && msg.status === 'streaming') {
+              streamedSnapshots.push({ id: msg.id, phase: msg.phase, status: msg.status });
+            }
+          }
+        }
+      },
+      on: (event: string, fn: () => void) => {
+        if (event === 'close') closeHandlers.push(fn);
+      },
+      once: (event: string, fn: () => void) => {
+        if (event === 'close') closeHandlers.push(fn);
+      },
+    };
+    await service.subscribe(chat.id, fakeRes as any);
+    try {
+      await service.start(chat.id, { requestId: 'req-phase-1', text: 'Make a duck pond game' }, {
+        origin: 'http://127.0.0.1:4173',
+        phase1: () => ({} as any),
+      });
+      for (let i = 0; i < 60; i++) {
+        if ((await service.get(chat.id)).state === 'idle') break;
+        await new Promise(r => setTimeout(r, 15));
+      }
+    } finally {
+      fakeRes.destroyed = true;
+      for (const fn of closeHandlers) fn();
+    }
+
+    assert.ok(
+      streamedSnapshots.some(entry => entry.id === 'msg-commentary' && entry.phase === 'commentary'),
+      'streaming commentary delta should carry phase from item/started',
+    );
+    assert.ok(
+      streamedSnapshots.some(entry => entry.id === 'msg-final' && entry.phase === 'final_answer'),
+      'streaming final delta should carry phase from item/started',
+    );
+    const final = await service.get(chat.id);
+    assert.equal(final.messages.find(m => m.id === 'msg-commentary')?.phase, 'commentary');
+    assert.equal(final.messages.find(m => m.id === 'msg-final')?.phase, 'final_answer');
+  } finally {
+    await service.close();
+  }
+}));
+
+test('inferLiveMediaModality resolves modality from the capability registry with exclusions and fallback', () => {
+  // Built-in capabilities whose IDs do not contain their modality name derive modality from the registry.
+  assert.equal(inferLiveMediaModality({ capabilityId: 'inpainting' }), 'image');
+  assert.equal(inferLiveMediaModality({ capabilityId: 'upscale-4k' }), 'image');
+  assert.equal(inferLiveMediaModality({ capabilityId: 'lipsync' }), 'video');
+  assert.equal(inferLiveMediaModality({ capabilityId: 'native-audio' }), 'video');
+  assert.equal(inferLiveMediaModality({ capabilityId: 'music' }), 'audio');
+  assert.equal(inferLiveMediaModality({ capabilityId: 'sound-effects' }), 'audio');
+  assert.equal(inferLiveMediaModality({ capabilityId: '3d-asset' }), '3d');
+  assert.equal(inferLiveMediaModality({ capabilityId: '3d-world' }), '3d');
+
+  // Transcription service capabilities stay excluded from the live media shelf.
+  assert.equal(inferLiveMediaModality({ capabilityId: 'asr-transcribe' }), null);
+
+  // Custom catalog entries and explicit args/fallback modalities still resolve cleanly.
+  assert.equal(
+    inferLiveMediaModality(
+      { capabilityId: 'custom-motion-pass' },
+      undefined,
+      [{
+        id: 'custom-motion-pass',
+        title: 'Custom Motion',
+        summary: 'Custom video pass',
+        modality: 'video',
+        category: 'generate',
+        icon: 'film-line',
+        status: 'live',
+        channels: { gui: true, mcp: true },
+        costTier: 'medium',
+        requiresExplicitApproval: true,
+        input: { promptRequired: true, minReferences: 0, maxReferences: 1 },
+        executor: { kind: 'model', mode: 'text-to-video' },
+      }],
+    ),
+    'video',
+  );
+  assert.equal(inferLiveMediaModality({ modality: 'sfx' }), 'audio');
+  assert.equal(inferLiveMediaModality({}, '3d'), '3d');
+  assert.equal(inferLiveMediaModality({ capabilityId: 'unknown-custom-cap' }), null);
+});

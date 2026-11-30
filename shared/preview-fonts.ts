@@ -4,6 +4,38 @@ type EmbedFonts = (html: string, options?: InjectDeterministicFontFacesOptions) 
 type Stylesheet = { body: string; status: number; headers: Headers };
 type FontFile = { body: ArrayBuffer; status: number; headers: Headers };
 
+/** Share the current revision's lookup, including a result with no missing font. */
+export function createPreviewFontCache(load: (signal: AbortSignal) => Promise<string | undefined>, timeoutMs = 2500) {
+  let current: { revision: string; controller: AbortController; css: Promise<string | undefined> } | undefined;
+  function clear() {
+    current?.controller.abort();
+    current = undefined;
+  }
+  return {
+    clear,
+    get(revision: string) {
+      if (current?.revision === revision) return current.css;
+      clear();
+      const controller = new AbortController();
+      const { signal } = controller;
+      const css = new Promise<string | undefined>(resolve => {
+        const stop = () => {
+          if (current?.controller === controller) current = undefined;
+          resolve(undefined);
+        };
+        signal.addEventListener('abort', stop, { once: true });
+        const timer = setTimeout(() => controller.abort(), timeoutMs);
+        void load(signal).then(resolve, stop).finally(() => {
+          clearTimeout(timer);
+          signal.removeEventListener('abort', stop);
+        });
+      });
+      current = { revision, controller, css };
+      return css;
+    },
+  };
+}
+
 /** Reuse the default caption font across edits instead of downloading a new character subset. */
 export function createPreviewFontPreparation(embed: EmbedFonts, fetchFont: typeof fetch = fetch) {
   const stylesheets = new Map<string, Promise<Stylesheet>>();

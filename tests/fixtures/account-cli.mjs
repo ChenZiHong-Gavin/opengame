@@ -28,9 +28,9 @@ const revoke = () => {
   return false;
 };
 // Mirrors the connector's `jsonl-v1` stage lines, emitted only when the caller asks for them.
-const stage = (name, result, errorKind) => {
+const stage = (name, result, errorKind, retries) => {
   const id = process.env.OPEN_DESIGN_AMR_AUTH_ATTEMPT_ID;
-  if (process.env.OPEN_DESIGN_AMR_AUTH_STAGE_FORMAT === 'jsonl-v1' && id) console.log('OPEN_DESIGN_AMR_AUTH_STAGE\t' + JSON.stringify({ schema_version: 1, auth_attempt_id: id, stage: name, result, ...(errorKind ? { error_kind: errorKind } : {}) }));
+  if (process.env.OPEN_DESIGN_AMR_AUTH_STAGE_FORMAT === 'jsonl-v1' && id) console.log('OPEN_DESIGN_AMR_AUTH_STAGE\t' + JSON.stringify({ schema_version: 1, auth_attempt_id: id, stage: name, result, ...(retries ? { poll_retry_count: retries } : {}), ...(errorKind ? { error_kind: errorKind } : {}) }));
 };
 // A rolled-back attempt queues its issued key for revocation and restores the profile it replaced.
 const rollback = (profile, previous) => {
@@ -64,23 +64,43 @@ if (args[0] === 'login') {
     const { pendingLogin, ...profile } = saved;
     stage('device_authorization_result', 'success'); stage('token_exchange_result', 'success');
     confirm(profile, scenario === 'resume-rejected' ? 'login-complete-failure' : scenario, pendingLogin.previous);
-  } else if (scenario === 'login-create-failure') {
+  } else if (['login-create-failure', 'login-create-fails-once', 'login-create-fails-twice-timeout', 'login-create-timeout', 'login-create-401', 'login-interrupted'].includes(scenario)) {
+    if (scenario === 'login-create-fails-once') writeFileSync(path.join(home, 'fixture-mode'), '');
+    if (scenario === 'login-create-fails-twice-timeout') writeFileSync(path.join(home, 'fixture-mode'), 'login-create-fails-once-timeout');
+    if (scenario === 'login-create-401' || scenario === 'login-create-timeout' || scenario === 'login-create-fails-twice-timeout') {
+      writeFileSync(path.join(home, 'create-count'), 'x', { flag: 'a' });
+    }
     stage('device_auth_create_result', 'failed', 'network_error');
-    console.error('Error: start device authorization: private upstream data');
+    if (scenario === 'login-create-timeout' || scenario === 'login-create-fails-twice-timeout') {
+      console.error('Error: start device authorization: Post "https://amr-api.open-design.ai/api/v1/cli/device-authorizations": net/http: TLS handshake timeout');
+    } else {
+      console.error('Error: start device authorization: API request failed with status ' + (scenario === 'login-create-401' ? 401 : 503) + ': private upstream data');
+    }
+    process.exit(scenario === 'login-interrupted' ? 130 : 1);
+  } else if (scenario === 'login-create-fails-once-timeout') {
+    writeFileSync(path.join(home, 'fixture-mode'), '');
+    writeFileSync(path.join(home, 'create-count'), 'x', { flag: 'a' });
+    stage('device_auth_create_result', 'failed', 'network_error');
+    console.error('Error: start device authorization: Post "https://amr-api.open-design.ai/api/v1/cli/device-authorizations": net/http: TLS handshake timeout');
     process.exit(1);
   } else {
     stage('device_auth_create_result', 'success');
     console.log('Open this URL to continue:\nhttps://open-design.ai/activate?code=TEST-123\n\nCode: TEST-123');
     stage('activation_ready', 'success'); stage('browser_open_result', 'success');
-    const timer = setInterval(() => {
+    const timer = setInterval(async () => {
       if (!existsSync(path.join(home, 'authorize'))) return;
       clearInterval(timer);
       if (scenario === 'login-denied') {
         console.log('OPEN_DESIGN_AMR_AUTH_COMPLETION\tcancelled');
-        stage('device_authorization_result', 'failed', 'oauth_denied');
+        stage('device_authorization_result', 'failed', 'oauth_denied', 1);
         process.exit(1);
       }
       stage('device_authorization_result', 'success');
+      if (scenario === 'login-pause-after-approval') {
+        while (!existsSync(path.join(home, 'deliver-credentials'))) {
+          await new Promise(resolve => setTimeout(resolve, 20));
+        }
+      }
       // The connector returns without another stage when issued credentials lack their revocation ID.
       if (scenario === 'login-missing-key-id') process.exit(1);
       // A transient service failure while exchanging the approved authorization stores nothing.

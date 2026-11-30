@@ -129,6 +129,22 @@ test('a zero-progress buffer failure retries the same capture at half concurrenc
   assert.ok(f.warnings.every(w => !w.message.includes('structurally broken')));
 });
 
+test('a first screenshot timeout retries at lower concurrency only while a smaller capture is possible', async () => {
+  const error = '[Parallel] Capture failed: Worker 0: Page.captureScreenshot timed out';
+  const timeout = { error, remaining: 300 };
+  const recovered = retryFixture([timeout, { remaining: 0 }], 4);
+  await recovered.run();
+  assert.deepEqual(recovered.workers, [4, 2]);
+  const persistent = retryFixture([timeout, timeout], 4);
+  await assert.rejects(persistent.run(), { message: error });
+  assert.deepEqual(persistent.workers, [4, 2]);
+  for (const [workers, enabled] of [[1, true], [4, false]] as const) {
+    const terminal = retryFixture([timeout], workers, enabled);
+    await assert.rejects(terminal.run(), { message: error });
+    assert.deepEqual(terminal.workers, [workers]);
+  }
+});
+
 test('persistent buffer failures stop after one retry even when both attempts make partial progress', async () => {
   for (const workers of [6, 2, 1]) {
     const f = retryFixture([{ error: bufferError, remaining: 290 }, { error: bufferError, remaining: 280 }], workers);

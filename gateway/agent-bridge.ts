@@ -15,7 +15,14 @@ import {
 } from '../shared/agent-runtimes.ts';
 import { isMain } from '../shared/entry.ts';
 import { localAgents, type AgentDefinition, type LocalAgent } from '../shared/local-agents.ts';
-import { countUnifiedDiffStats, type SuperAgentFileOperation, type SuperAgentPlanEntry, type SuperAgentUsage } from '../shared/super-agent.ts';
+import {
+  countUnifiedDiffStats,
+  normalizeSuperAgentMessagePhase,
+  type SuperAgentFileOperation,
+  type SuperAgentMessagePhase,
+  type SuperAgentPlanEntry,
+  type SuperAgentUsage,
+} from '../shared/super-agent.ts';
 import { consumeSseFrames, sanitizeServiceError } from './agent-service-adapter.ts';
 import { AssetAgentRpc } from './asset-chat.ts';
 import { LocalAgentDirectory, resolveLocalAgent } from './local-agents.ts';
@@ -476,6 +483,7 @@ export async function startAgentBridge(options: AgentBridgeOptions): Promise<Age
           };
           runController.signal.addEventListener('abort', onAbort, { once: true });
           killActive = () => rpc?.close();
+          const codexMessagePhases = new Map<string, SuperAgentMessagePhase>();
 
           rpc = new (options.rpcFactory ?? AssetAgentRpc)(
             bin,
@@ -518,6 +526,9 @@ export async function startAgentBridge(options: AgentBridgeOptions): Promise<Age
                     messageId: String(p.itemId || 'reasoning'),
                     delta: String(p.delta ?? ''),
                   });
+                } else if (method === 'item/started' && p.item?.type === 'agentMessage') {
+                  const phase = normalizeSuperAgentMessagePhase(p.item.phase);
+                  if (phase && p.item.id) codexMessagePhases.set(String(p.item.id), phase);
                 } else if (method === 'item/started' && p.item && ['commandExecution', 'fileChange', 'webSearch'].includes(p.item.type)) {
                   const it = p.item;
                   await sendRunEvent(dispatch.runId, {
@@ -531,16 +542,23 @@ export async function startAgentBridge(options: AgentBridgeOptions): Promise<Age
                         : { changes: it.changes },
                   });
                 } else if (method === 'item/agentMessage/delta') {
+                  const msgId = String(p.itemId || 'assistant');
+                  const phase = codexMessagePhases.get(msgId);
                   await sendRunEvent(dispatch.runId, {
                     type: 'message.delta',
-                    messageId: String(p.itemId || 'assistant'),
+                    messageId: msgId,
                     delta: String(p.delta ?? ''),
+                    ...(phase ? { phase } : {}),
                   });
                 } else if (method === 'item/completed' && p.item?.type === 'agentMessage') {
+                  const msgId = String(p.item.id || 'assistant');
+                  const phase = normalizeSuperAgentMessagePhase(p.item.phase) ?? codexMessagePhases.get(msgId);
+                  codexMessagePhases.delete(msgId);
                   await sendRunEvent(dispatch.runId, {
                     type: 'message.complete',
-                    messageId: String(p.item.id || 'assistant'),
+                    messageId: msgId,
                     text: String(p.item.text ?? ''),
+                    ...(phase ? { phase } : {}),
                   });
                 } else if (method === 'item/completed' && p.item?.type === 'reasoning') {
                   const summaryParts = Array.isArray(p.item.summary) ? p.item.summary.map((s: any) => String(s?.text ?? s ?? '')).filter(Boolean) : [];

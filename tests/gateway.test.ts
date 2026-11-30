@@ -1,4 +1,6 @@
 import test from 'node:test';
+import './media-stability-hardening.cases.ts';
+import './media-lane-backpressure.cases.ts';
 import https from 'node:https';
 import { Readable } from 'node:stream';
 import { EventEmitter, once } from 'node:events';
@@ -9,7 +11,8 @@ import { cp, readFile, stat, writeFile, mkdir, symlink, chmod } from 'node:fs/pr
 import path from 'node:path';
 import { fixture } from './fixtures.ts';
 import { transport } from './http.ts';
-import { ModelGateway, gatewayFor } from '../gateway/service.ts';
+import { ModelGateway, DEFAULT_MAX_QUEUE_DEPTH, gatewayFor } from '../gateway/service.ts';
+import { compatibleProvider, COMPATIBLE_IMAGE_TIMEOUT_MS } from '../gateway/compatible.ts';
 import { classifyModel, discoverModels, normalizeModels } from '../gateway/catalog.ts';
 import { apiJson, downloadMedia, isPublicAddress, mediaType, providerOrigin, publicProviderFetch, resolvePublicAddresses, type Fetcher } from '../gateway/network.ts';
 import { publicBrandAddress, brandWebsite } from '../gateway/brand-network.ts';
@@ -696,3 +699,125 @@ test('gateway runs up to 4 OpenDesign jobs concurrently while keeping BYOK and l
     for (const job of localJobs) assert.equal((await gateway.getJob(job.id)).state, 'completed');
   } finally { await gateway.close(); }
 }));
+
+test('generation queue accepts more than 20 queued jobs by default and enforces configured maxQueueDepth', () => fixture(async store => {
+  const gateway = new ModelGateway(store, { detect: agents });
+  try {
+    await gateway.configureProvider('fal', { apiKey: 'fal-test-key' });
+    assert.ok(DEFAULT_MAX_QUEUE_DEPTH >= 100);
+    const queued = [];
+    for (let i = 0; i < 25; i++) {
+      queued.push(await gateway.submit({ modality: 'image', model: 'fal:fal-ai/flux/schnell', prompt: `Sprite ${i}`, library: {} }));
+    }
+    assert.equal(queued.length, 25);
+
+    const bounded = new ModelGateway(store, { detect: agents, maxQueueDepth: 25 });
+    try {
+      await assert.rejects(
+        bounded.submit({ modality: 'image', model: 'fal:fal-ai/flux/schnell', prompt: 'Overflow', library: {} }),
+        /Generation queue is full \(25 jobs\)/,
+      );
+    } finally { await bounded.close(); }
+  } finally { await gateway.close(); }
+}, false));
+
+test('compatible provider uses extended image generation timeout instead of 30s default', async () => {
+  assert.ok(COMPATIBLE_IMAGE_TIMEOUT_MS >= 120_000);
+  let capturedSignal: AbortSignal | undefined;
+  const mockFetcher: Fetcher = (async (_url, init = {}) => {
+    capturedSignal = init.signal ?? undefined;
+    return Response.json({ data: [{ b64_json: png.toString('base64') }] });
+  }) as Fetcher;
+  const job = {
+    id: randomUUID(),
+    state: 'running',
+    modality: 'image',
+    prompt: 'A pixel art knight',
+    model: { id: 'moclub:nano-banana-pro', provider: 'moclub', modelId: 'nano-banana-pro', label: 'Nano Banana Pro', modality: 'image', mode: 'text-to-image', source: 'custom' },
+    parameters: {},
+    requestHash: 'hash',
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+    assets: [],
+  } as any;
+  const outputs = await compatibleProvider.generate(job, {
+    key: 'test-key',
+    baseUrl: 'https://api.example/v1',
+    fetcher: mockFetcher,
+    signal: new AbortController().signal,
+    progress: async () => {},
+  });
+  assert.equal(outputs.length, 1);
+  assert.deepEqual(outputs[0], png);
+  assert.ok(capturedSignal && !capturedSignal.aborted);
+
+  // Verify apiJson honors an explicit timeoutMs limit.
+  await assert.rejects(
+    apiJson(
+      ((_url, init) => new Promise((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(init.signal!.reason), { once: true });
+      })) as Fetcher,
+      'https://api.example/v1/images/generations',
+      { signal: new AbortController().signal },
+      { timeoutMs: 40 },
+    ),
+    /timed out|TimeoutError|aborted/i,
+  );
+});
+
+test('Codex adapter recovers nested images, inline image_generation_call payloads, and retries silent empty output once', { skip: process.platform === 'win32' }, () => fixture(async store => {
+  const bin = path.join(store.directory, 'fixture-codex-fallback'), previous = process.env.CODEX_BIN;
+  const script = async (body: string) => { await writeFile(bin, `#!${process.execPath}\n${body}\n`); await chmod(bin, 0o700); };
+  const work = path.join(store.directory, 'codex-fallback-work'); await mkdir(work);
+  process.env.CODEX_BIN = bin;
+  try {
+    // 1. Nested subdirectory output is recovered safely.
+    await script(`const fs = require('node:fs'); const path = require('node:path'); process.stdin.resume(); process.stdin.on('end', () => { fs.mkdirSync('output', { recursive: true }); fs.writeFileSync(path.join('output', 'sprite.png'), Buffer.from('${png.toString('base64')}', 'base64')); });`);
+    assert.deepEqual(await generateCodexImage('Nested sprite', work, new AbortController().signal), png);
+
+    // 2. Inline base64 image_generation_call fallback works when no file is written to disk.
+    const work2 = path.join(store.directory, 'codex-inline-work'); await mkdir(work2);
+    await script(`process.stdin.resume(); process.stdin.on('end', () => { process.stdout.write(JSON.stringify({ type: 'item.completed', item: { type: 'image_generation_call', result: '${png.toString('base64')}' } }) + '\\n'); });`);
+    assert.deepEqual(await generateCodexImage('Inline sprite', work2, new AbortController().signal), png);
+
+    // 3. Silent text-only empty output retries once and succeeds on attempt 2.
+    const work3 = path.join(store.directory, 'codex-retry-work'); await mkdir(work3);
+    const counter = path.join(store.directory, 'codex-retry-count');
+    await script(`const fs = require('node:fs'); process.stdin.resume(); process.stdin.on('end', () => { const count = fs.existsSync(${JSON.stringify(counter)}) ? Number(fs.readFileSync(${JSON.stringify(counter)}, 'utf8')) : 0; fs.writeFileSync(${JSON.stringify(counter)}, String(count + 1)); if (count === 0) { process.stdout.write(JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: 'Here is a description instead of a file.' } }) + '\\n'); } else { fs.writeFileSync('image.png', Buffer.from('${png.toString('base64')}', 'base64')); } });`);
+    assert.deepEqual(await generateCodexImage('Retry sprite', work3, new AbortController().signal), png);
+    assert.equal(await readFile(counter, 'utf8'), '2');
+
+    // 4. Symlinks inside nested subdirectories are still rejected.
+    const work4 = path.join(store.directory, 'codex-symlink-work'); await mkdir(work4);
+    const external = path.join(store.directory, 'outside.png'); await writeFile(external, png);
+    await script(`const fs = require('node:fs'); const path = require('node:path'); process.stdin.resume(); process.stdin.on('end', () => { fs.mkdirSync('nested', { recursive: true }); fs.symlinkSync(${JSON.stringify(external)}, path.join('nested', 'image.png')); });`);
+    await assert.rejects(generateCodexImage('Symlink sprite', work4, new AbortController().signal), /regular image file/);
+
+    // 5. Timeout cleanly terminates and reports timed out.
+    const work5 = path.join(store.directory, 'codex-timeout-work'); await mkdir(work5);
+    await script(`process.stdin.resume(); setInterval(() => {}, 1000);`);
+    await assert.rejects(generateCodexImage('Slow sprite', work5, new AbortController().signal, undefined, { timeoutMs: 120 }), /timed out/);
+
+    // 6. Chunked >128 KB inline image_generation_call lines are captured without rescanning, and the line marker resets on newline.
+    const work6 = path.join(store.directory, 'codex-large-inline-work'); await mkdir(work6);
+    await script(`process.stdin.resume(); process.stdin.on('end', () => {
+      const payload = JSON.stringify({ type: 'item.completed', item: { type: 'image_generation_call', result: '${png.toString('base64')}', padding: 'a'.repeat(180 * 1024) } }) + '\\n';
+      for (let i = 0; i < payload.length; i += 4096) process.stdout.write(payload.slice(i, i + 4096));
+    });`);
+    assert.deepEqual(await generateCodexImage('Large chunked inline sprite', work6, new AbortController().signal), png);
+
+    const work7 = path.join(store.directory, 'codex-newline-reset-work'); await mkdir(work7);
+    await script(`process.stdin.resume(); process.stdin.on('end', () => {
+      const line1 = JSON.stringify({ type: 'item.completed', item: { type: 'image_generation_call', result: '', padding: 'a'.repeat(160 * 1024) } }) + '\\n';
+      const line2 = JSON.stringify({ type: 'error', padding: 'b'.repeat(160 * 1024), message: 'LEAKED_OVER_LIMIT_LINE' }) + '\\n';
+      for (const line of [line1, line2]) {
+        for (let i = 0; i < line.length; i += 4096) process.stdout.write(line.slice(i, i + 4096));
+      }
+      process.exit(1);
+    });`);
+    await assert.rejects(
+      generateCodexImage('Oversized non-image line after image call', work7, new AbortController().signal),
+      error => error instanceof Error && /exited \(1\)/.test(error.message) && !error.message.includes('LEAKED_OVER_LIMIT_LINE'),
+    );
+  } finally { if (previous === undefined) delete process.env.CODEX_BIN; else process.env.CODEX_BIN = previous; }
+}, false));

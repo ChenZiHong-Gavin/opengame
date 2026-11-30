@@ -1,104 +1,309 @@
 import { Button } from 'open-design-ui/button';
+import { Select } from '../../components/ui/Select';
 import { useI18n } from '../../i18n/I18n';
 import { RemixIcon } from '../../icons/RemixIcons';
 import { gamePublishDevTool } from './devTools';
 import { downloadPackage, formatBytes, type GamePackageCheck } from './gamePackage';
-import { gamePublishActions, stepBlocked, type GamePublishSession } from './gamePublishStore';
-import { playableNetwork } from './playableNetworks';
-import { CompactLink, OpenDesignProgress } from './WechatProgress';
-import { gamePublishPlatform } from './platforms';
+import { reportGamePublishClick } from './gamePublishTracking';
+import { copyGamePublishLink, gamePublishActions, stepBlocked, useGamePublishSession, type GamePublishSession } from './gamePublishStore';
+import { PLAYABLE_NETWORKS, playableNetwork } from './playableNetworks';
+import { sessionPublishPlatform, type GamePublishPlatform, type GamePublishStep } from './platforms';
 import { useOpenDesignPublishSignIn } from './useOpenDesignPublishSignIn';
+import { CompactLink } from './WechatProgress';
 import './gamePublish.css';
 
 type Notify = (message: string, tone?: 'info' | 'error') => void;
 
 /**
- * Platforms other than WeChat, right-hand panel: live step progress overview.
- * Interactive controls for the current step are rendered inline in the publish thread (PlatformInlineControls).
+ * Self-contained publish workflow for all 7 non-WeChat platforms, rendered inside the right-hand
+ * publish panel. Shows a single top numbered stepper (with clickable completed nodes to revisit
+ * earlier steps) above one active step card; packaging checks stay hidden on clean builds and
+ * blocking issues trigger silent background adaptation automatically.
  */
-export function PlatformProgress({ session, onNotify }: { session: GamePublishSession; onNotify?: Notify }) {
+export function PlatformStepFlow({ session, onNotify }: {
+  session: GamePublishSession;
+  onNotify?: Notify;
+}) {
   const { t } = useI18n();
-  const platform = gamePublishPlatform(session.platformId);
-  if (!platform) return null;
+  const platform = sessionPublishPlatform(session);
+  if (!platform || platform.id === 'wechat') return null;
+
   const total = platform.steps.length;
-  const finished = session.stepIndex >= total;
-  const current = platform.steps[session.stepIndex];
+  const isResult = session.view === 'result' || session.stepIndex >= total;
   const waitingForTool = session.toolCheck?.state === 'missing';
-  const tool = gamePublishDevTool(session.toolCheck?.toolId);
+  const tool = waitingForTool ? gamePublishDevTool(session.toolCheck?.toolId) : undefined;
+  const currentStep = !isResult ? platform.steps[session.stepIndex] : undefined;
+
+  const progressCaption = isResult
+    ? t('All {total} steps done', { total })
+    : tool
+      ? t('Needed · {tool}', { tool: t(tool.name) })
+      : currentStep
+        ? t('Step {current} of {total} · {name}', { current: session.stepIndex + 1, total, name: t(currentStep.title) })
+        : '';
+
   return (
-    <div className="om-gp-overview">
-      {(session.chatId || finished) && (
-        <p className="om-gp-overview-now" role="status">
-          <strong>{finished
-            ? t('All {total} steps done', { total })
-            : waitingForTool && tool ? t('Needed · {tool}', { tool: t(tool.name) })
-              : t('Step {current} of {total} · {name}', { current: session.stepIndex + 1, total, name: t(current.title) })}</strong>
-        </p>
-      )}
-      <OpenDesignProgress session={session} onNotify={onNotify} />
-      <ol className="om-gp-overview-list">
+    <div className="om-gp-flow">
+      <ol className="om-gp-stepper" role="status" aria-label={progressCaption}>
         {platform.steps.map((step, index) => {
-          const state = finished || index < session.stepIndex ? 'done' : index === session.stepIndex && !waitingForTool ? 'current' : 'todo';
+          const isCurrent = !isResult && !waitingForTool && index === session.stepIndex;
+          const isDone = isResult || index < session.maxStepIndex;
+          const isUnlocked = isResult || index <= session.maxStepIndex;
+          const state = isCurrent ? 'current' : isDone ? 'done' : isUnlocked ? 'unlocked' : 'todo';
+          const leftDone = index > 0 && (isResult || index <= session.maxStepIndex);
+          const rightDone = index < total - 1 && (isResult || index < session.maxStepIndex);
+          const canNavigate = !waitingForTool && !isCurrent && isUnlocked;
           return (
-            <li key={step.short} className="om-gp-overview-item" data-state={state} aria-current={state === 'current' ? 'step' : undefined}>
-              {state === 'done' ? <RemixIcon name="checkbox-circle-fill" size={14} /> : state === 'current' ? <RemixIcon name="arrow-right-fill" size={14} /> : <span className="om-gp-overview-dot" aria-hidden="true" />}
-              <span className="om-gp-overview-name">{index + 1}. {t(step.title)}</span>
-              <span className="om-gp-overview-state">{t(state === 'done' ? 'Done' : state === 'current' ? 'In progress' : 'Not started')}</span>
+            <li
+              key={step.short}
+              className="om-gp-stepper-item"
+              data-state={state}
+              aria-current={isCurrent ? 'step' : undefined}
+            >
+              {index > 0 && (
+                <span
+                  className="om-gp-stepper-line"
+                  data-side="left"
+                  data-done={leftDone || undefined}
+                  aria-hidden="true"
+                />
+              )}
+              {index < total - 1 && (
+                <span
+                  className="om-gp-stepper-line"
+                  data-side="right"
+                  data-done={rightDone || undefined}
+                  aria-hidden="true"
+                />
+              )}
+              {canNavigate ? (
+                <Button
+                  variant="plain"
+                  type="button"
+                  className="om-gp-stepper-btn"
+                  title={t(step.title)}
+                  onClick={() => gamePublishActions.editStep(session.artifactId, index)}
+                >
+                  <span className="om-gp-stepper-node" aria-hidden="true">
+                    {isDone ? <RemixIcon name="check-line" size={13} /> : index + 1}
+                  </span>
+                  <span className="om-gp-stepper-label">{t(step.short)}</span>
+                </Button>
+              ) : (
+                <div className="om-gp-stepper-static">
+                  <span className="om-gp-stepper-node" aria-hidden="true">
+                    {isDone && !isCurrent ? <RemixIcon name="check-line" size={13} /> : index + 1}
+                  </span>
+                  <span className="om-gp-stepper-label">{t(step.short)}</span>
+                </div>
+              )}
             </li>
           );
         })}
       </ol>
-      {finished && <p className="om-gp-muted">{t(platform.resultDetail)}</p>}
+
+      {platform.id !== 'telegram' && (
+        <OpenDesignLinkStrip session={session} onNotify={onNotify} />
+      )}
+
+      {tool ? (
+        <DevToolCard session={session} tool={tool} />
+      ) : isResult ? (
+        <div className="om-gp-result-card">
+          <RemixIcon name="checkbox-circle-fill" size={22} className="om-gp-result-icon" />
+          <strong>{t(platform.resultTitle)}</strong>
+          <span className="om-gp-muted">{t(platform.resultDetail)}</span>
+          <GamePublishResultAction action={platform.resultAction} href={platform.resultHref} />
+          <PostPublishSignInHook artifactId={session.artifactId} onNotify={onNotify} />
+        </div>
+      ) : currentStep ? (
+        <div className="om-gp-step-card">
+          <ActiveStepCard
+            session={session}
+            platform={platform}
+            step={currentStep}
+            stepIndex={session.stepIndex}
+            onNotify={onNotify}
+          />
+        </div>
+      ) : null}
     </div>
   );
 }
 
-/**
- * Inline controls for the current publish step (developer tool check, choices, store links,
- * one-click package download, OpenDesign link sign-in, platform links, and step completion CTA).
- */
-export function PlatformInlineControls({ session, stepReplyText, onNotify }: {
+/** Companion OpenDesign play link status bar rendered at the top of the panel body. */
+export function OpenDesignLinkStrip({ session, onNotify }: {
   session: GamePublishSession;
-  stepReplyText?: string;
   onNotify?: Notify;
 }) {
   const { t } = useI18n();
-  const platform = gamePublishPlatform(session.platformId);
-  if (!platform || platform.id === 'wechat' || session.view !== 'step') return null;
-  const tool = session.toolCheck?.state === 'missing' ? gamePublishDevTool(session.toolCheck.toolId) : undefined;
-  if (tool) {
+  const shouldShow = Boolean(session.linkToo || session.linkUrl || session.linkPublishing || session.linkError);
+  const { authorizing, signingIn, startSignIn } = useOpenDesignPublishSignIn(
+    session.artifactId,
+    onNotify,
+    'game_publish_failed_signin',
+    Boolean(session.linkError?.authRequired && !session.linkUrl),
+  );
+  if (!shouldShow) return null;
+
+  if (session.linkUrl) {
     return (
-      <div className="om-gp-inline">
-        <div className="om-gp-inline-step-head">
-          <strong>{t('Needed · {tool}', { tool: t(tool.name) })}</strong>
-          <p className="om-gp-muted">{t(tool.why)}</p>
+      <div className="om-gp-strip" data-state="done">
+        <RemixIcon name="checkbox-circle-fill" size={14} className="om-gp-strip-icon" />
+        <span className="om-gp-strip-label">OpenDesign · {t('Play link')}</span>
+        <CompactLink url={session.linkUrl} onNotify={onNotify} />
+      </div>
+    );
+  }
+
+  if (session.linkPublishing) {
+    return (
+      <div className="om-gp-strip" data-state="running">
+        <RemixIcon name="loader-4-line" size={14} className="om-gp-strip-icon om-gp-spin" />
+        <span className="om-gp-strip-label">{t('Publishing on OpenDesign…')}</span>
+      </div>
+    );
+  }
+
+  if (session.linkError) {
+    const authRequired = session.linkError.authRequired;
+    return (
+      <div className="om-gp-strip om-gp-strip-stack" data-state="error">
+        <div className="om-gp-strip-head">
+          <RemixIcon name="alert-fill" size={14} className="om-gp-strip-icon" />
+          <span className="om-gp-strip-label">
+            {authRequired
+              ? t('Sign in to OpenDesign to publish your play link.')
+              : t('Publishing failed: {message}', { message: session.linkError.message })}
+          </span>
         </div>
-        <div className="om-gp-inline-row">
-          <a className="om-gp-secondary" href={tool.downloadHref} target="_blank" rel="noopener noreferrer"><RemixIcon name="download-2-line" size={14} /> {t('Download {tool}', { tool: t(tool.name) })}</a>
-          <Button variant="plain" type="button" className="om-gp-primary" onClick={() => gamePublishActions.confirmDevTool(session.artifactId)}>{t('I installed it, continue')}</Button>
-          <Button variant="plain" type="button" className="om-gp-text-button" onClick={() => gamePublishActions.skipDevTool(session.artifactId)}>{t('Later')}</Button>
+        <div className="om-gp-strip-actions">
+          {authRequired ? (
+            <Button
+              variant="plain"
+              type="button"
+              className="om-gp-secondary om-gp-btn-sm"
+              disabled={signingIn || authorizing}
+              onClick={() => void startSignIn()}
+            >
+              <RemixIcon name={authorizing ? 'loader-4-line' : 'login-box-line'} size={13} className={authorizing ? 'om-gp-spin' : undefined} />
+              <span>{authorizing ? t('Waiting for sign-in…') : t('Sign in with OpenDesign')}</span>
+            </Button>
+          ) : (
+            <Button
+              variant="plain"
+              type="button"
+              className="om-gp-secondary om-gp-btn-sm"
+              onClick={() => void gamePublishActions.publishLink(session.artifactId)}
+            >
+              {t('Try again')}
+            </Button>
+          )}
+          <Button
+            variant="plain"
+            type="button"
+            className="om-gp-text-btn"
+            onClick={() => gamePublishActions.dismissLinkError(session.artifactId)}
+          >
+            {t('Skip')}
+          </Button>
         </div>
       </div>
     );
   }
-  const step = platform.steps[session.stepIndex];
-  if (!step) return null;
-  const total = platform.steps.length;
-  const isPackageStep = step.kind === 'package';
-  const reusablePackage = !isPackageStep && session.package?.state === 'ready' ? session.package.result : undefined;
-  const links = (step.links ?? []).filter(link => !stepReplyText?.includes(link.href));
+
+  return null;
+}
+
+/** Prerequisite developer tool card (e.g. QQ Mini Program DevTools) rendered directly inside the panel. */
+function DevToolCard({ session, tool }: {
+  session: GamePublishSession;
+  tool: NonNullable<ReturnType<typeof gamePublishDevTool>>;
+}) {
+  const { t } = useI18n();
   return (
-    <div className="om-gp-inline">
-      {!stepReplyText && (
-        <div className="om-gp-inline-step-head">
-          <strong>{t('Step {current} of {total} · {name}', { current: session.stepIndex + 1, total, name: t(step.title) })}</strong>
-          {step.todo.length > 1 && (
-            <ol className="om-gp-inline-todo">
-              {step.todo.map(item => <li key={item}>{t(item)}</li>)}
-            </ol>
-          )}
+    <div className="om-gp-step-card">
+      <div className="om-gp-step-head">
+        <RemixIcon name="error-warning-line" size={16} className="om-gp-warn-icon" />
+        <strong>{t('Needed · {tool}', { tool: t(tool.name) })}</strong>
+      </div>
+      <p className="om-gp-step-desc">{t(tool.why)}</p>
+      <div className="om-gp-card-stack-actions">
+        <div className="om-gp-step-actions-row">
+          <a className="om-gp-primary om-gp-btn-full" href={tool.downloadHref} target="_blank" rel="noopener noreferrer">
+            <RemixIcon name="download-2-line" size={14} />
+            <span>{t('Download {tool}', { tool: t(tool.name) })}</span>
+            <RemixIcon name="external-link-line" size={12} />
+          </a>
+          <Button variant="plain" type="button" className="om-gp-secondary om-gp-btn-full" onClick={() => gamePublishActions.confirmDevTool(session.artifactId)}>
+            {t('I installed it, continue')}
+          </Button>
+        </div>
+        <Button variant="plain" type="button" className="om-gp-text-button om-gp-btn-full" onClick={() => gamePublishActions.skipDevTool(session.artifactId)}>
+          {t('Later')}
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+/** Active step card containing the form, package download, link sign-in, or console checklist. */
+function ActiveStepCard({ session, platform, step, stepIndex, onNotify }: {
+  session: GamePublishSession;
+  platform: GamePublishPlatform;
+  step: GamePublishStep;
+  stepIndex: number;
+  onNotify?: Notify;
+}) {
+  const { t } = useI18n();
+  const isPackageStep = step.kind === 'package';
+  const isLinkStep = step.kind === 'link';
+  const isFormStep = Boolean(step.pick || step.fields);
+  const showHelpTrigger = !isPackageStep && !isLinkStep && !isFormStep
+    && (platform.id === 'douyin-minigame' || platform.id === 'qq');
+
+  const reusableLink = !isLinkStep && platform.id === 'telegram' && session.linkUrl
+    ? session.linkUrl
+    : undefined;
+  const primaryLink = !isPackageStep && !isLinkStep && !isFormStep ? step.links?.[0] : undefined;
+  const secondaryLinks = !isPackageStep
+    ? (primaryLink ? (step.links?.slice(1) ?? []) : (step.links ?? []))
+    : [];
+
+  const networkOptions = step.pick
+    ? [
+      ...(!session.picked ? [{ value: '', label: t('Choose one ad network'), disabled: true }] : []),
+      ...PLAYABLE_NETWORKS.map(network => ({
+        value: network.name,
+        label: network.name,
+        description: `${t(network.format)} · ≤ ${network.limitMb} MB`,
+      })),
+    ]
+    : [];
+
+  return (
+    <>
+      <div className="om-gp-step-head">
+        <strong>{t(step.title)}</strong>
+      </div>
+
+      {isFormStep && step.why && <p className="om-gp-step-desc">{t(step.why)}</p>}
+
+      {step.pick && (
+        <div className="om-gp-field">
+          <span className="om-gp-field-label">{t('Ad network')}</span>
+          <Select
+            label={t('Ad network')}
+            value={session.picked ?? ''}
+            options={networkOptions}
+            className="om-gp-select-trigger"
+            onCommit={value => {
+              if (value) gamePublishActions.pick(session.artifactId, value);
+            }}
+          />
         </div>
       )}
+
       {step.fields?.map(field => (
         <label key={field.label} className="om-gp-field">
           <span className="om-gp-field-label">{t(field.label)}</span>
@@ -111,135 +316,315 @@ export function PlatformInlineControls({ session, stepReplyText, onNotify }: {
           />
         </label>
       ))}
-      {step.pick && (
-        <div className="om-gp-chips" role="radiogroup" aria-label={t(step.title)}>
-          {step.pick.map(option => (
-            <Button key={option} variant="plain" type="button" role="radio" aria-checked={session.picked === option} className="om-gp-chip" data-selected={session.picked === option || undefined} onClick={() => gamePublishActions.pick(session.artifactId, option)}>
-              {option}
-            </Button>
-          ))}
-        </div>
+
+      {isPackageStep && (
+        <PackageStepBody session={session} platform={platform} stepRef={{ platformId: platform.id, stepIndex }} />
       )}
-      {isPackageStep && <PackageStep session={session} stepRef={{ platformId: platform.id, stepIndex: session.stepIndex }} />}
-      {step.kind === 'link' && <LinkStep session={session} onNotify={onNotify} />}
-      {links.length > 0 && (
+
+      {isLinkStep && <LinkStepBody session={session} onNotify={onNotify} />}
+
+      {!isPackageStep && !isLinkStep && !isFormStep && step.todo.length > 0 && (
+        <ol className="om-gp-step-todo">
+          {step.todo.map(item => <li key={item}>{t(item)}</li>)}
+        </ol>
+      )}
+
+      {secondaryLinks.length > 0 && (
         <div className="om-gp-links">
-          {links.map(link => (
-            <a key={link.label} className="om-gp-link" href={link.href} target="_blank" rel="noopener noreferrer">{t(link.label)} <RemixIcon name="external-link-line" size={12} /></a>
+          {secondaryLinks.map(link => (
+            <a key={link.label} className="om-gp-doc-link" href={link.href} target="_blank" rel="noopener noreferrer" onClick={() => reportGamePublishClick('open_platform_link', platform.id)}>
+              <span>{t(link.label)}</span>
+              <RemixIcon name="external-link-line" size={12} />
+            </a>
           ))}
         </div>
       )}
-      {session.stepProblem && <p className="om-gp-need">{t(session.stepProblem)}</p>}
+
+      {session.stepProblem && (
+        <p className="om-gp-need" role="alert">{t(session.stepProblem)}</p>
+      )}
+
       {!isPackageStep && (
-        <div className="om-gp-inline-row">
-          <Button variant="plain" type="button" className="om-gp-primary" disabled={stepBlocked(session, step)} onClick={() => gamePublishActions.completeStep(session.artifactId, { platformId: platform.id, stepIndex: session.stepIndex })}>
-            {t(step.cta)}
-          </Button>
-          {reusablePackage && (
-            <Button variant="plain" type="button" className="om-gp-secondary" onClick={() => downloadPackage(reusablePackage)}>
-              <RemixIcon name="download-2-line" size={14} />
-              <span>{t('Download {file}', { file: reusablePackage.fileName })}</span>
+        <div className="om-gp-step-actions">
+          {primaryLink ? (
+            <div className="om-gp-step-actions-row">
+              <a
+                className="om-gp-primary om-gp-btn-full"
+                href={primaryLink.href}
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={() => reportGamePublishClick('open_platform_link', platform.id)}
+              >
+                <span>{t(primaryLink.label)}</span>
+                <RemixIcon name="external-link-line" size={14} />
+              </a>
+              <Button
+                variant="plain"
+                type="button"
+                className="om-gp-secondary om-gp-btn-full"
+                disabled={stepBlocked(session, step)}
+                onClick={() => gamePublishActions.completeStep(session.artifactId, { platformId: platform.id, stepIndex })}
+              >
+                {t(step.cta)}
+              </Button>
+            </div>
+          ) : (
+            <Button
+              variant="plain"
+              type="button"
+              className="om-gp-primary om-gp-btn-full"
+              disabled={stepBlocked(session, step)}
+              onClick={() => gamePublishActions.completeStep(session.artifactId, { platformId: platform.id, stepIndex })}
+            >
+              {t(step.cta)}
+            </Button>
+          )}
+          {reusableLink && (
+            <Button
+              variant="plain"
+              type="button"
+              className="om-gp-help-btn"
+              onClick={() => void copyGamePublishLink(reusableLink, onNotify, t)}
+            >
+              <RemixIcon name="file-copy-line" size={13} />
+              <span>{t('Copy link')}</span>
+            </Button>
+          )}
+          {showHelpTrigger && (
+            <Button
+              variant="plain"
+              type="button"
+              className="om-gp-help-btn"
+              onClick={() => gamePublishActions.askAgentForHelp(session.artifactId)}
+            >
+              <RemixIcon name="sparkling-line" size={13} />
+              <span>{t('Need help? Ask Agent')}</span>
             </Button>
           )}
         </div>
       )}
-    </div>
-  );
-}
-
-function CheckRow({ check }: { check: GamePackageCheck }) {
-  const { t } = useI18n();
-  const icon = check.tone === 'ok' ? 'checkbox-circle-fill' : check.tone === 'warn' ? 'error-warning-line' : 'alert-fill';
-  return (
-    <div className="om-gp-check" data-tone={check.tone}>
-      <RemixIcon name={icon} size={14} />
-      <span className="om-gp-check-label">{t(check.label)}</span>
-      <span className="om-gp-check-value">{t(check.value, check.vars)}</span>
-    </div>
-  );
-}
-
-/** Real package: built from the game's files, checked, downloaded by the browser (and advances in one click). */
-function PackageStep({ session, stepRef }: { session: GamePublishSession; stepRef: { platformId: NonNullable<GamePublishSession['platformId']>; stepIndex: number } }) {
-  const { t } = useI18n();
-  const pkg = session.package;
-  const network = pkg?.target === 'playable' ? playableNetwork(session.picked) : undefined;
-  if (!pkg || pkg.state === 'building') {
-    return (
-      <div className="om-gp-wait">
-        <RemixIcon name="loader-4-line" size={24} className="om-gp-spin" />
-        <span className="om-gp-muted">{t('Building the package')}</span>
-      </div>
-    );
-  }
-  if (pkg.state === 'failed' || !pkg.result) {
-    return (
-      <div className="om-gp-checks">
-        <p className="om-gp-error">{t('Could not build the package: {message}', { message: pkg.error ?? '' })}</p>
-        <Button variant="plain" type="button" className="om-gp-secondary" onClick={() => void gamePublishActions.buildPackage(session.artifactId)}>{t('Try again')}</Button>
-      </div>
-    );
-  }
-  const { result } = pkg;
-  return (
-    <>
-      <div className="om-gp-checks">
-        <div className="om-gp-checks-head">
-          <strong>{network?.name ?? result.fileName}</strong>
-          <span className="om-gp-checks-meta">{formatBytes(result.bytes)}</span>
-        </div>
-        {result.checks.map(check => <CheckRow key={`${check.label}:${check.value}`} check={check} />)}
-      </div>
-      <div className="om-gp-download">
-        <Button
-          variant="plain"
-          type="button"
-          className="om-gp-primary"
-          onClick={() => {
-            downloadPackage(result);
-            gamePublishActions.completeStep(session.artifactId, stepRef);
-          }}
-        >
-          <RemixIcon name="download-2-line" size={14} />
-          <span>{t('Download {file}', { file: result.fileName })}</span>
-        </Button>
-        {network && (
-          <p className="om-gp-muted">{t('Upload it in {console} and preview it there before the ad goes live.', { console: t(network.console.label) })}</p>
-        )}
-        {network?.console.href && (
-          <a className="om-gp-link" href={network.console.href} target="_blank" rel="noopener noreferrer">
-            {t('Open {console}', { console: t(network.console.label) })} <RemixIcon name="external-link-line" size={12} />
-          </a>
-        )}
-      </div>
     </>
   );
 }
 
-/** Step that needs the real OpenDesign link (Telegram). */
-function LinkStep({ session, onNotify }: { session: GamePublishSession; onNotify?: Notify }) {
+/**
+ * Package step UI: hides all technical checks when the build is clean; runs silent background
+ * adaptation automatically on blocking issues; only surfaces plain error guidance + Try again
+ * when an issue cannot be automatically resolved.
+ */
+function PackageStepBody({ session, platform, stepRef }: {
+  session: GamePublishSession;
+  platform: GamePublishPlatform;
+  stepRef: { platformId: NonNullable<GamePublishSession['platformId']>; stepIndex: number };
+}) {
   const { t } = useI18n();
-  const { account, signedIn, authorizing, signingIn, startSignIn } = useOpenDesignPublishSignIn(session.artifactId, onNotify, 'game_publish_telegram_signin', !session.linkUrl);
-  if (session.linkUrl) {
+  const pkg = session.package;
+  const network = pkg?.target === 'playable' ? playableNetwork(session.picked) : undefined;
+
+  if (!pkg || pkg.state === 'building') {
     return (
-      <div className="om-gp-checks">
-        <div className="om-gp-check" data-tone="ok">
-          <RemixIcon name="checkbox-circle-fill" size={14} />
-          <span className="om-gp-check-label">{t('Live on OpenDesign')}</span>
-          <span className="om-gp-check-value"><CompactLink url={session.linkUrl} onNotify={onNotify} /></span>
-        </div>
+      <div className="om-gp-pkg-building" role="status">
+        <RemixIcon name="loader-4-line" size={16} className="om-gp-spin" />
+        <span>{t('Building the package')}</span>
       </div>
     );
   }
-  const needsSignIn = Boolean(session.linkError?.authRequired || (account && !signedIn));
-  if (needsSignIn) {
+
+  if (pkg.state === 'adapting') {
+    const targetName = pkg.target === 'playable' && session.picked
+      ? `${t(platform.name)} · ${session.picked}`
+      : t(platform.name);
     return (
-      <div className="om-gp-checks om-gp-link-signin">
-        <p className="om-gp-muted">{t('Telegram Mini Apps need a public web URL. Sign in to OpenDesign to publish one automatically.')}</p>
+      <div className="om-gp-pkg-adapting" role="status">
+        <div className="om-gp-pkg-adapting-head">
+          <RemixIcon name="loader-4-line" size={16} className="om-gp-spin" />
+          <strong>{t('Adapting for {name}…', { name: targetName })}</strong>
+        </div>
+        <p className="om-gp-step-desc">
+          {t('Optimizing game files automatically for this platform. This may take a moment.')}
+        </p>
+      </div>
+    );
+  }
+
+  if (pkg.state === 'failed' || !pkg.result) {
+    return (
+      <div className="om-gp-pkg-body">
+        <div className="om-gp-error-card" role="alert">
+          <div className="om-gp-error-card-head">
+            <RemixIcon name="alert-fill" size={15} />
+            <strong>{t('Could not build the package')}</strong>
+          </div>
+          {pkg.error && <p className="om-gp-error-card-detail">{pkg.error}</p>}
+          <p className="om-gp-error-card-fix">
+            {t('Check that index.html and local assets exist, then try again.')}
+          </p>
+        </div>
         <Button
           variant="plain"
           type="button"
-          className="om-gp-primary"
+          className="om-gp-secondary om-gp-btn-full"
+          onClick={() => void gamePublishActions.buildPackage(session.artifactId)}
+        >
+          <RemixIcon name="refresh-line" size={14} />
+          <span>{t('Try again')}</span>
+        </Button>
+      </div>
+    );
+  }
+
+  const { result } = pkg;
+  const failedChecks = result.checks.filter((check): check is GamePackageCheck => check.tone === 'fail');
+  const notices = result.checks.filter(check => check.notice && check.tone !== 'fail');
+
+  if (failedChecks.length > 0) {
+    return (
+      <div className="om-gp-pkg-body">
+        <div className="om-gp-file-card" data-failed>
+          <RemixIcon name="box-3-line" size={16} className="om-gp-file-icon" />
+          <span className="om-gp-file-name" title={result.fileName}>{result.fileName}</span>
+          <span className="om-gp-file-size">{formatBytes(result.bytes)}</span>
+        </div>
+
+        <div className="om-gp-error-card" role="alert">
+          <div className="om-gp-error-card-head">
+            <RemixIcon name="alert-fill" size={15} />
+            <strong>{t('{count} issue(s) need fixing before upload', { count: failedChecks.length })}</strong>
+          </div>
+          <ul className="om-gp-error-list">
+            {failedChecks.map(check => (
+              <li key={`${check.label}:${check.value}`} className="om-gp-error-item">
+                <span className="om-gp-error-item-msg">
+                  <strong>{t(check.label)}</strong>: {t(check.value, check.vars)}
+                </span>
+                {check.fix && (
+                  <span className="om-gp-error-card-fix">{t(check.fix, check.fixVars)}</span>
+                )}
+              </li>
+            ))}
+          </ul>
+        </div>
+
+        <Button
+          variant="plain"
+          type="button"
+          className="om-gp-secondary om-gp-btn-full"
+          onClick={() => void gamePublishActions.buildPackage(session.artifactId)}
+        >
+          <RemixIcon name="refresh-line" size={14} />
+          <span>{t('Try again')}</span>
+        </Button>
+      </div>
+    );
+  }
+
+  return (
+    <div className="om-gp-pkg-body">
+      <div className="om-gp-file-card">
+        <RemixIcon name="box-3-line" size={16} className="om-gp-file-icon" />
+        <span className="om-gp-file-name" title={result.fileName}>{result.fileName}</span>
+        <span className="om-gp-file-size">{formatBytes(result.bytes)}</span>
+        <RemixIcon name="checkbox-circle-fill" size={14} className="om-gp-file-ok" />
+      </div>
+
+      {notices.length > 0 && (
+        <ul className="om-gp-pkg-notes">
+          {notices.map(check => (
+            <li key={`${check.label}:${check.value}`} data-tone={check.tone}>
+              <RemixIcon name={check.tone === 'warn' ? 'error-warning-line' : 'information-line'} size={14} />
+              <span><strong>{t(check.label)}</strong>: {t(check.value, check.vars)}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+
+      {session.maxStepIndex > stepRef.stepIndex && stepRef.stepIndex + 1 < platform.steps.length ? (
+        <div className="om-gp-step-actions-row">
+          <Button
+            variant="plain"
+            type="button"
+            className="om-gp-primary om-gp-btn-full"
+            onClick={() => {
+              downloadPackage(result);
+              reportGamePublishClick('download_package', session.platformId);
+              gamePublishActions.completeStep(session.artifactId, stepRef);
+            }}
+          >
+            <RemixIcon name="download-2-line" size={14} />
+            <span className="om-gp-btn-truncate">{t('Download {file}', { file: result.fileName })}</span>
+          </Button>
+          <Button
+            variant="plain"
+            type="button"
+            className="om-gp-secondary om-gp-btn-full"
+            onClick={() => gamePublishActions.editStep(session.artifactId, stepRef.stepIndex + 1)}
+          >
+            <span>{t('Continue to next step')}</span>
+          </Button>
+        </div>
+      ) : (
+        <Button
+          variant="plain"
+          type="button"
+          className="om-gp-primary om-gp-btn-full"
+          onClick={() => {
+            downloadPackage(result);
+            reportGamePublishClick('download_package', session.platformId);
+            gamePublishActions.completeStep(session.artifactId, stepRef);
+          }}
+        >
+          <RemixIcon name="download-2-line" size={14} />
+          <span className="om-gp-btn-truncate">{t('Download {file}', { file: result.fileName })}</span>
+        </Button>
+      )}
+
+      {network?.extra && (
+        <p className="om-gp-step-note">
+          {t('Also upload in the ad console: {asset}', { asset: t(network.extra) })}
+        </p>
+      )}
+
+      {network?.console.href && (
+        <a className="om-gp-doc-link" href={network.console.href} target="_blank" rel="noopener noreferrer">
+          <span>{t('Open {console}', { console: t(network.console.label) })}</span>
+          <RemixIcon name="external-link-line" size={12} />
+        </a>
+      )}
+    </div>
+  );
+}
+
+/** Step that needs the real OpenDesign link (Telegram Step 1). */
+function LinkStepBody({ session, onNotify }: { session: GamePublishSession; onNotify?: Notify }) {
+  const { t } = useI18n();
+  const { account, signedIn, authorizing, signingIn, startSignIn } = useOpenDesignPublishSignIn(
+    session.artifactId,
+    onNotify,
+    'game_publish_telegram_signin',
+    !session.linkUrl,
+  );
+
+  if (session.linkUrl) {
+    return (
+      <div className="om-gp-surface-row" data-state="done">
+        <RemixIcon name="checkbox-circle-fill" size={14} className="om-gp-file-ok" />
+        <span className="om-gp-surface-row-label">{t('Live on OpenDesign')}</span>
+        <CompactLink url={session.linkUrl} onNotify={onNotify} />
+      </div>
+    );
+  }
+
+  const needsSignIn = Boolean(session.linkError?.authRequired || (account && !signedIn));
+  if (needsSignIn) {
+    return (
+      <div className="om-gp-surface-box">
+        <p className="om-gp-step-desc">
+          {t('Telegram Mini Apps need a public web URL. Sign in to OpenDesign to publish one automatically.')}
+        </p>
+        <Button
+          variant="plain"
+          type="button"
+          className="om-gp-primary om-gp-btn-full"
           disabled={signingIn || authorizing}
           onClick={() => void startSignIn()}
         >
@@ -249,12 +634,58 @@ function LinkStep({ session, onNotify }: { session: GamePublishSession; onNotify
       </div>
     );
   }
+
   return (
-    <div className="om-gp-checks">
-      {session.linkError && <p className="om-gp-error">{t('Publishing failed: {message}', { message: session.linkError.message })}</p>}
-      <Button variant="plain" type="button" className="om-gp-secondary" disabled={session.linkPublishing} onClick={() => void gamePublishActions.publishLink(session.artifactId)}>
+    <div className="om-gp-surface-box">
+      {session.linkError && (
+        <p className="om-gp-error-card-detail">{t('Publishing failed: {message}', { message: session.linkError.message })}</p>
+      )}
+      <Button
+        variant="plain"
+        type="button"
+        className="om-gp-secondary om-gp-btn-full"
+        disabled={session.linkPublishing}
+        onClick={() => void gamePublishActions.publishLink(session.artifactId)}
+      >
         {session.linkPublishing ? t('Publishing on OpenDesign…') : session.linkError ? t('Try again') : t('Publish on OpenDesign')}
       </Button>
     </div>
+  );
+}
+
+/** Gentle post-publish hook for guests: turn the completed game into an instant shareable play link while waiting for platform review. */
+export function PostPublishSignInHook({ artifactId, onNotify }: { artifactId: string; onNotify?: Notify }) {
+  const { t } = useI18n();
+  const session = useGamePublishSession(artifactId);
+  const { account, signedIn, authorizing, signingIn, startSignIn } = useOpenDesignPublishSignIn(artifactId, onNotify, 'game_publish_post_signin', Boolean(session && !session.linkUrl));
+  if (!session || session.linkUrl || !account || signedIn) return null;
+  return (
+    <div className="om-gp-post-signin" data-testid="game-publish-post-signin-hook">
+      <div className="om-gp-post-signin-copy">
+        <strong>{t('Share a live play link while you wait?')}</strong>
+        <span className="om-gp-muted">{t('Sign in to OpenDesign to get an instant web play link—no waiting for platform review.')}</span>
+      </div>
+      <Button
+        variant="plain"
+        type="button"
+        className="om-gp-secondary om-gp-post-signin-btn"
+        disabled={signingIn || authorizing}
+        onClick={() => void startSignIn()}
+      >
+        <RemixIcon name={authorizing ? 'loader-4-line' : 'login-box-line'} size={14} className={authorizing ? 'om-gp-spin' : undefined} />
+        <span>{authorizing ? t('Waiting for sign-in…') : t('Sign in & get play link')}</span>
+      </Button>
+    </div>
+  );
+}
+
+/** Result-card button: opens the platform's official page. */
+export function GamePublishResultAction({ action, href }: { action?: string; href?: string }) {
+  const { t } = useI18n();
+  if (!action || !href) return null;
+  return (
+    <a className="om-gp-primary" href={href} target="_blank" rel="noopener noreferrer">
+      {t(action)} <RemixIcon name="external-link-line" size={12} />
+    </a>
   );
 }

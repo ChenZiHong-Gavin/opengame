@@ -63,7 +63,7 @@ export function readBlackFridayCountdown(now = Date.now()) {
 
 // A dismissed banner stays hidden for the rest of that local calendar day and returns the next day.
 const DISMISSED_ON_KEY = 'openmotion.black-friday-banner.dismissed-on';
-function localDay(now: Date) {
+export function localDay(now: Date = new Date()) {
   return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
 }
 // Kept in memory as well, so a dismissal holds for the day in this page even when storage is unavailable.

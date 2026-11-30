@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { gatewayRequest, invalidateGatewayCache, loadGateway } from './gatewayClient';
-import { peekCachedGateway } from './gatewayCache';
+import { getFreshCachedGateway, peekCachedGateway } from './gatewayCache';
 
 let pendingAccountCatalog: ReturnType<typeof loadGateway> | undefined;
 function resolveAccountCatalog() {
@@ -44,20 +44,49 @@ export function useMediaCatalog(active: boolean, resolveAccountPlan = false) {
     } else {
       setCatalog(undefined);
     }
+    let refreshTimer: number | undefined;
     const request = ++sequence.current;
-    void loadGateway().then(async value => {
-      if (sequence.current !== request) return;
-      const needsPlan = resolveAccountPlan && value.status.providers.some(provider =>
-        provider.id === 'account' && provider.available && provider.mediaEntitlement === 'unknown');
-      // Resolve a restored sign-in before choosing a default provider. If billing is
-      // unreachable, the original catalog still offers the available providers.
-      const resolved = needsPlan ? await resolveAccountCatalog().catch(() => value) : value;
-      if (sequence.current === request) setCatalog(resolved);
-    })
-      .catch(() => {
-        if (sequence.current === request && !cached) setFailed(true);
-      });
-    return () => { sequence.current++; };
+    const fetchCatalog = (allowFollowUp: boolean) => {
+      void loadGateway().then(async value => {
+        if (sequence.current !== request) return;
+        const needsPlan = resolveAccountPlan && value.status.providers.some(provider =>
+          provider.id === 'account' && provider.available && provider.mediaEntitlement === 'unknown');
+        // Resolve a restored sign-in before choosing a default provider. If billing is
+        // unreachable, the original catalog still offers the available providers.
+        const resolved = needsPlan ? await resolveAccountCatalog().catch(() => value) : value;
+        if (sequence.current !== request) return;
+        setCatalog(resolved);
+        // If the backend returned cached rows while refreshing Cloud models in the background,
+        // re-read once shortly after so open pickers pick up removed or added models without reloading.
+        if (allowFollowUp && resolved.catalogRefreshing && typeof window !== 'undefined') {
+          refreshTimer = window.setTimeout(() => {
+            if (sequence.current !== request) return;
+            invalidateGatewayCache();
+            fetchCatalog(false);
+          }, 1500);
+        }
+      })
+        .catch(() => {
+          if (sequence.current === request && !cached) setFailed(true);
+        });
+    };
+    fetchCatalog(true);
+    const onResume = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      if (!getFreshCachedGateway()) fetchCatalog(true);
+    };
+    if (typeof window !== 'undefined') {
+      window.addEventListener('focus', onResume);
+      document.addEventListener('visibilitychange', onResume);
+    }
+    return () => {
+      sequence.current++;
+      if (refreshTimer !== undefined && typeof window !== 'undefined') window.clearTimeout(refreshTimer);
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('focus', onResume);
+        document.removeEventListener('visibilitychange', onResume);
+      }
+    };
   }, [active, attempt, resolveAccountPlan]);
   return { catalog, failed, retry };
 }

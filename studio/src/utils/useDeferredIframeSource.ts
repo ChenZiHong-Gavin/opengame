@@ -37,7 +37,10 @@ export function useDeferredIframeSource(
 
     let cancelled = false;
     let rafId = 0;
+    let retryFrames = 0;
     let observer: ResizeObserver | null = null;
+    const MAX_EMPTY_REF_FRAMES = 12;
+    const SAFETY_COMMIT_MS = 400;
 
     const hasNonZeroBox = () => {
       const el = iframeRef.current;
@@ -46,16 +49,36 @@ export function useDeferredIframeSource(
       return rect.width > 0 && rect.height > 0;
     };
 
+    const commitReady = () => {
+      if (cancelled) return;
+      observer?.disconnect();
+      observer = null;
+      window.clearTimeout(safetyTimer);
+      setReadyKey(frameKey);
+    };
+
+    const safetyTimer = window.setTimeout(() => {
+      commitReady();
+    }, SAFETY_COMMIT_MS);
+
     const scheduleCommit = () => {
       if (cancelled || rafId) return;
       rafId = requestAnimationFrame(() => {
         rafId = 0;
         if (cancelled) return;
+        const el = iframeRef.current;
+        if (!el) {
+          if (retryFrames < MAX_EMPTY_REF_FRAMES) {
+            retryFrames += 1;
+            scheduleCommit();
+          } else {
+            commitReady();
+          }
+          return;
+        }
         if (hasNonZeroBox()) {
-          observer?.disconnect();
-          observer = null;
-          setReadyKey(frameKey);
-        } else if (!observer && iframeRef.current) {
+          commitReady();
+        } else if (!observer) {
           observer = new ResizeObserver(() => {
             if (!cancelled && hasNonZeroBox()) {
               observer?.disconnect();
@@ -63,7 +86,7 @@ export function useDeferredIframeSource(
               scheduleCommit();
             }
           });
-          observer.observe(iframeRef.current);
+          observer.observe(el);
         }
       });
     };
@@ -72,6 +95,7 @@ export function useDeferredIframeSource(
 
     return () => {
       cancelled = true;
+      window.clearTimeout(safetyTimer);
       if (rafId) cancelAnimationFrame(rafId);
       observer?.disconnect();
     };

@@ -1,4 +1,4 @@
-import { execFile, spawn } from 'node:child_process';
+import { execFile, execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -18,19 +18,138 @@ const ACP_CATALOG_GRACE_MS = 3_500;
 const MAX_NDJSON_BYTES = 4 * 1024 * 1024;
 const PI_THINKING_LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
 
-/** npm's Windows shims are not executables. Resolve the script without running a shell. */
-export async function agentInvocation(bin: string, args: string[]): Promise<{ bin: string; args: string[] }> {
-  if (!/\.cmd$/i.test(bin)) return { bin, args };
+export type AgentInvocation = {
+  bin: string;
+  args: string[];
+  /** Present only for the cmd.exe fallback; spread into spawn/execFile options. */
+  spawnOptions?: { windowsVerbatimArguments: true };
+};
+
+const WINDOWS_BATCH_RE = /\.(?:cmd|bat)$/i;
+const NODE_FLAG_RE = /^--?[a-zA-Z0-9][\w-]*(?:=[\w.,:@/+-]*)?$/;
+const SHIM_SCRIPT_RE = /^%(?:~dp0|dp0%)\\?(.+)$/i;
+
+/** Splits a batch line into quoted and bare tokens, ignoring `@` echo suppression prefixes. */
+function batchTokens(line: string): { text: string; quoted: boolean }[] {
+  return [...line.matchAll(/"([^"]*)"|([^\s"]+)/g)].map(match => match[1] !== undefined
+    ? { text: match[1], quoted: true }
+    : { text: match[2].replace(/^@+/, ''), quoted: false }).filter(token => token.quoted || token.text);
+}
+
+const isNodeProgram = (value: string) => /^(?:%(?:~dp0|dp0%)\\?)?node(?:\.exe)?$/i.test(value.trim());
+
+async function isFile(file: string) {
+  try { return (await stat(file)).isFile(); } catch { return false; }
+}
+
+/**
+ * Reads npm/pnpm/yarn cmd-shim wrappers and returns the real target, or null when the wrapper is not recognised.
+ * Supported forms include npm 7+ (`"%_prog%"  "%dp0%\node_modules\pkg\cli.js" %*`), npm 6 and yarn
+ * (`"%~dp0\node.exe"  "%~dp0\node_modules\pkg\cli.js" %*` plus the `node` ELSE branch), pnpm
+ * (`"%~dp0\..\global\5\node_modules\pkg\bin\tool" %*`) and shims that run a packaged executable directly.
+ */
+export async function resolveCmdShim(shim: string, source: string): Promise<{ kind: 'node' | 'exe'; target: string; nodeArgs: string[] } | null> {
+  const programs = [...source.matchAll(/SET\s+"?_prog=([^"\r\n]*)"?/gi)].map(match => match[1]);
+  const prefixIsNode = programs.length > 0 && programs.every(isNodeProgram);
+  let found: { kind: 'node' | 'exe'; target: string; nodeArgs: string[] } | null = null;
+  for (const line of source.split(/\r?\n/)) {
+    if (!line.includes('%*') || /^\s*@?\s*(?:rem\b|::|echo\b)/i.test(line)) continue;
+    // npm 7+ chains its invocation after `endLocal & goto ... || title %COMSPEC% &`.
+    const segment = line.slice(line.lastIndexOf('&', line.lastIndexOf('%*')) + 1);
+    const tokens = batchTokens(segment);
+    const end = tokens.findIndex(token => !token.quoted && token.text === '%*');
+    if (end < 1) continue;
+    const script = tokens[end - 1];
+    const relative = script.quoted ? script.text.match(SHIM_SCRIPT_RE)?.[1] : undefined;
+    if (!relative || /[%!"<>|]/.test(relative) || isNodeProgram(script.text)) continue;
+    const target = path.resolve(path.dirname(shim), ...relative.split(/[\\/]+/).filter(Boolean));
+    let index = end - 2;
+    const nodeArgs: string[] = [];
+    while (index >= 0 && !tokens[index].quoted && NODE_FLAG_RE.test(tokens[index].text)) nodeArgs.unshift(tokens[index--].text);
+    // The launcher must start the statement; anything before it (`rem`, `call`, `echo`, …) is not a cmd-shim.
+    if (index > 0) continue;
+    const program = index === 0 ? tokens[0].text : undefined;
+    let candidate: typeof found = null;
+    if (program !== undefined && (isNodeProgram(program) || (/^%_prog%$/i.test(program) && prefixIsNode))) {
+      candidate = { kind: 'node', target, nodeArgs };
+    } else if (program === undefined && !nodeArgs.length && /\.(?:exe|com)$/i.test(target)) {
+      candidate = { kind: 'exe', target, nodeArgs };
+    } else if (program === undefined && !nodeArgs.length && /\.[cm]?js$/i.test(target)) {
+      // Minimal wrappers such as `"%dp0%\node_modules\pkg\cli.js" %*` rely on the .js file association.
+      candidate = { kind: 'node', target, nodeArgs };
+    }
+    if (!candidate || !(await isFile(candidate.target))) continue;
+    if (found && (found.target !== candidate.target || found.kind !== candidate.kind)) return null;
+    found = candidate;
+  }
+  return found;
+}
+
+const CMD_META_RE = /([()\][%!^"`<>&|;, *?])/g;
+const escapeCmdCommand = (value: string) => value.replace(CMD_META_RE, '^$1');
+/** Quotes for CreateProcess, then caret-escapes twice because the wrapper re-parses `%*` (cross-spawn's rules). */
+function escapeCmdArgument(value: string) {
+  let arg = value.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\*)$/, '$1$1');
+  arg = `"${arg}"`.replace(CMD_META_RE, '^$1');
+  return arg.replace(CMD_META_RE, '^$1');
+}
+
+/** Builds a cmd.exe fallback, rejecting values that a custom wrapper could expand again. */
+export function cmdShellInvocation(bin: string, args: string[], comspec = process.env.ComSpec || process.env.COMSPEC || 'cmd.exe'): AgentInvocation {
+  if ([bin, ...args].some(value => /[\r\n\0]/.test(value))) {
+    throw new Error(`${path.basename(bin)} is not a standard npm/pnpm wrapper, so multi-line prompts cannot be passed through cmd.exe safely; reinstall the Agent with npm or pnpm, or point OpenGame at its official executable`);
+  }
+  // CALL re-expands percent variables and carets; delayed expansion can consume exclamation marks.
+  // A custom wrapper controls how many times this happens, so more caret escaping cannot preserve these values.
+  if ([bin, ...args].some(value => /[%!^]/.test(value))) {
+    throw new Error(`${path.basename(bin)} is not a standard npm/pnpm wrapper, so paths or arguments containing %, ! or ^ cannot be passed through cmd.exe without changing their contents; reinstall the Agent with npm or pnpm, or point OpenGame at its official executable`);
+  }
+  const line = [escapeCmdCommand(bin), ...args.map(escapeCmdArgument)].join(' ');
+  return { bin: comspec, args: ['/d', '/s', '/c', `"${line}"`], spawnOptions: { windowsVerbatimArguments: true } };
+}
+
+/**
+ * `child.kill()` on the cmd.exe fallback only stops cmd.exe and leaves the Agent running, so terminate the whole
+ * process tree instead. Direct launches are returned unchanged.
+ */
+const killProcessTree = (pid: number) => {
+  execFileSync('taskkill', ['/pid', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true, timeout: 5_000 });
+};
+
+export function adoptAgentProcess<T extends ChildProcess>(child: T, spawnOptions: AgentInvocation['spawnOptions'], platform = process.platform, killTree = killProcessTree): T {
+  if (!spawnOptions?.windowsVerbatimArguments || platform !== 'win32') return child;
+  const kill = child.kill.bind(child);
+  child.kill = ((signal?: NodeJS.Signals | number) => {
+    if (child.pid !== undefined && child.exitCode === null && child.signalCode === null) {
+      try {
+        killTree(child.pid);
+        return true;
+      } catch { /* Fall back to stopping cmd.exe when taskkill is unavailable. */ }
+    }
+    return kill(signal);
+  }) as T['kill'];
+  return child;
+}
+
+/**
+ * Windows cannot spawn `.cmd`/`.bat` wrappers without a shell (Node rejects them with `spawn EINVAL` since
+ * CVE-2024-27980). Resolve npm-style shims to their Node script or executable; with `allowShell`, run unrecognised
+ * wrappers through an escaped cmd.exe command line instead of failing. Callers that opt in must spread `spawnOptions`.
+ */
+export async function agentInvocation(bin: string, args: string[], options: { allowShell?: boolean } = {}): Promise<AgentInvocation> {
+  if (!WINDOWS_BATCH_RE.test(bin)) return { bin, args };
   const source = await readFile(bin, 'utf8');
-  const relative = source.match(/"%(?:dp0|~dp0)%?\\([^"\r\n]+\.(?:[cm]?js))"/i)?.[1];
-  if (!relative || relative.includes('..') || /[%!]/.test(relative)) throw new Error('Unsupported CLI shim; use the official executable');
-  return { bin: process.execPath, args: [path.resolve(path.dirname(bin), ...relative.split('\\')), ...args] };
+  const shim = await resolveCmdShim(bin, source);
+  if (shim?.kind === 'node') return { bin: process.execPath, args: [...shim.nodeArgs, shim.target, ...args] };
+  if (shim?.kind === 'exe') return { bin: shim.target, args };
+  if (options.allowShell) return cmdShellInvocation(bin, args);
+  throw new Error(`Unsupported CLI shim ${path.basename(bin)}; use the official executable`);
 }
 
 export const probeAgent: Probe = async (bin, args) => {
   try {
-    const command = await agentInvocation(bin, args);
-    return await new Promise(resolve => execFile(command.bin, command.args, { timeout: PROBE_TIMEOUT_MS, maxBuffer: 16 * 1024 * 1024, windowsHide: true }, (error, stdout, stderr) => resolve({ ok: !error, text: stdout || stderr })));
+    const command = await agentInvocation(bin, args, { allowShell: true });
+    return await new Promise(resolve => adoptAgentProcess(execFile(command.bin, command.args, { ...command.spawnOptions, timeout: PROBE_TIMEOUT_MS, maxBuffer: 16 * 1024 * 1024, windowsHide: true }, (error, stdout, stderr) => resolve({ ok: !error, text: stdout || stderr })), command.spawnOptions));
   } catch { return { ok: false, text: '' }; }
 };
 
@@ -320,9 +439,9 @@ async function runNdjsonProbe<T>(
   const directory = await mkdtemp(path.join(os.tmpdir(), 'openmotion-agent-probe-'));
   try {
     const resolvedArgs = typeof args === 'function' ? await args(directory) : args;
-    const command = await agentInvocation(bin, resolvedArgs);
+    const command = await agentInvocation(bin, resolvedArgs, { allowShell: true });
     return await new Promise<T>((resolve, reject) => {
-      const child = spawn(command.bin, command.args, { cwd: directory, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+      const child = adoptAgentProcess(spawn(command.bin, command.args, { ...command.spawnOptions, cwd: directory, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true }), command.spawnOptions);
       let finished = false, buffer = '', bytes = 0;
 
       const terminate = (error?: Error, value?: T) => {

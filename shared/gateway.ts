@@ -27,9 +27,17 @@ export type Model = {
   generationOptions?: GenerationOptions;
 };
 export type Agent = { id: string; label: string; installed: boolean; authenticated: boolean;
-  imageGeneration: boolean; available: boolean; reason: string };
+  imageGeneration: boolean; available: boolean; reason: string;
+  /** True when local CLI status detection timed out under load instead of reporting a definitive unavailable state. */
+  probeTimedOut?: boolean };
 /** Advisory hints for signed-in accounts only; absent for signed-out or expired sessions. */
-export type AccountMediaEntitlement = { mediaEntitlement: 'included' | 'not-included' | 'unknown'; plan?: string; hasBalance?: boolean };
+export type AccountMediaEntitlement = {
+  mediaEntitlement: 'included' | 'not-included' | 'unknown';
+  plan?: string;
+  hasBalance?: boolean;
+  /** Live account model IDs explicitly returned by the server's per-user catalog on a `not-included` plan (e.g. Go-entitled MAGI-2). */
+  entitledModelIds?: string[];
+};
 export type ProviderState = { id: ProviderId; label: string; enabled: boolean; configured: boolean;
   available: boolean; credentialSource: 'stored' | 'environment' | 'local-agent' | 'account' | 'none';
   verification: 'unverified' | 'verified' | 'rejected'; reason: string; checkedAt?: number; baseUrl?: string } & Partial<AccountMediaEntitlement>;
@@ -64,6 +72,12 @@ export type GenerationJob = { id: string; projectId?: string; library?: LibraryG
   result?: Record<string, unknown>;
   /** Cloud confirmed failure/cancellation; polling cannot recover this task. */
   remoteTerminal?: boolean;
+  /** Earliest timestamp (ms) when a cooled-down queued job may be claimed again. */
+  nextAttemptAt?: number;
+  /** Number of automatic bounded requeues after confirmed server-busy / rate-limit rejections. */
+  busyRequeueCount?: number;
+  /** Rotated submission idempotency key used after a confirmed retryable terminal remote task so AMR creates a fresh task while X-OpenMotion-Job-Id stays job.id. */
+  submitIdempotencyKey?: string;
   /** Original account image transfer; signed URLs and credentials are never persisted. */
   download?: { assetId: string; receivedBytes: number; totalBytes: number };
   createdAt: number; updatedAt: number; startedAt?: number; workerPid?: number;
@@ -80,6 +94,21 @@ export type GenerationJob = { id: string; projectId?: string; library?: LibraryG
   lastFailurePhase?: MediaGenerationFailurePhase;
   trackingHost?: { host_agent: string; host_agent_source: string; mcp_client_name?: string; mcp_client_version?: string } };
 
+/**
+ * True when a model is runnable on its provider's live status.
+ * Signed-in Free/Go accounts (`mediaEntitlement === 'not-included'`) still run specific
+ * live models explicitly listed in `provider.entitledModelIds` by the server catalog
+ * (e.g. Go-entitled MAGI-2), while keeping all other account models and placeholders locked.
+ */
+export function isModelRunnableOnProvider(
+  model: Pick<Model, 'id' | 'provider'>,
+  providers: readonly Pick<ProviderState, 'id' | 'available' | 'mediaEntitlement' | 'entitledModelIds'>[],
+): boolean {
+  const provider = providers.find(item => item.id === model.provider);
+  if (!provider?.available) return false;
+  if (model.provider !== 'account' || provider.mediaEntitlement !== 'not-included') return true;
+  return Boolean(provider.entitledModelIds?.includes(model.id));
+}
 /** Effective adapter input contract, shared by service validation and existing Studio controls. */
 export function modelReferenceLimit(model: Model): number {
   if (model.modality === 'image' && model.supportsImageReference) {
@@ -107,5 +136,5 @@ export function resumableJob(job: GenerationJob): boolean {
 }
 /** Earlier adapters recorded a Cloud-confirmed failure/cancellation only in the error message. */
 export function legacyRemoteTerminal(job: GenerationJob): boolean {
-  return /^OpenDesign Cloud task (failed|cancelled)\b|^Account media task failed\./.test(job.error ?? '');
+  return /^OpenDesign Cloud task (failed|cancelled)\b|^Account media task failed[.:]/.test(job.error ?? '');
 }

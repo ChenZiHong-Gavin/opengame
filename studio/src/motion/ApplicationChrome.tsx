@@ -26,6 +26,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 
 import { CreativeNavigation, type CreativeNavigationProps } from './CreativeNavigation';
 import { PricingEntry } from './PricingEntry';
+import { SourceUpdateNotice } from './SourceUpdateNotice';
 import { StartEntry } from './StartEntry';
 import { AccountAvatar, BalanceMenuItem, planLabel, quotaShare } from './BalanceEntry';
 import balanceStyles from './BalanceEntry.module.css';
@@ -123,6 +124,7 @@ export function ApplicationHeader({
     <div className="om-app-header-actions">
       {workspaceSearchControl()}
       {!compactActions && workspaceActions()}
+      <SourceUpdateNotice onNotify={onNotify} />
       <div className="om-app-header-links"><CommunityLink /><GitHubLink /></div>
       <PricingEntry trackingPage={navigation.trackingPage} />
       <ApplicationAccountMenu settings={settings} openSettings={openSettings} trackingPage={navigation.trackingPage} />

@@ -1,5 +1,5 @@
 import { generationOptions } from '../../../shared/generation-options';
-import type { Model, ProviderState } from '../../../shared/gateway';
+import { isModelRunnableOnProvider, type Model, type ProviderState } from '../../../shared/gateway';
 import { providerRegistry, registeredProvider } from '../../../shared/provider-registry';
 import { openDesignImageReferenceCap, openDesignModelLabel, openDesignModels } from '../../../shared/opendesign-models';
 import { videoModelBadge, videoModelLabel } from '../../../shared/video-features';
@@ -142,7 +142,7 @@ export function generationMenuModels(models: Model[], providers: ProviderState[]
   return families.map(family => {
     const account = family.variants.find(model => model.provider === 'account');
     if (!account) return family;
-    const ready = family.variants.find(model => model.provider !== 'account' && providerReady(providers, model.provider));
+    const ready = family.variants.find(model => isModelRunnableOnProvider(model, providers));
     return { ...family, representative: ready ?? account, ready: Boolean(ready) };
   });
 }

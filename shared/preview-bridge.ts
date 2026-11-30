@@ -74,6 +74,21 @@ ${designAnnotations ? DESIGN_ANNOTATION_BRIDGE + DESIGN_DECK_BRIDGE : ''}
     postConsole('error', 'Unhandled rejection: ' + msg);
   });
 
+  var userInteractedSent = false;
+  function notifyUserInteracted() {
+    if (userInteractedSent) return;
+    userInteractedSent = true;
+    try {
+      window.parent.postMessage({ type: 'om:preview-user-interacted', token: TOKEN }, '*');
+    } catch (e) {}
+    window.removeEventListener('pointerdown', notifyUserInteracted, true);
+    window.removeEventListener('keydown', notifyUserInteracted, true);
+    window.removeEventListener('touchstart', notifyUserInteracted, true);
+  }
+  window.addEventListener('pointerdown', notifyUserInteracted, { capture: true, passive: true });
+  window.addEventListener('keydown', notifyUserInteracted, { capture: true, passive: true });
+  window.addEventListener('touchstart', notifyUserInteracted, { capture: true, passive: true });
+
   var box = document.createElement('div');
   box.setAttribute('data-om-preview-ui', '1');
   box.style.cssText = 'position:fixed;pointer-events:none;z-index:2147483647;outline:2px solid Highlight;background:color-mix(in srgb, Highlight 14%, transparent);border-radius:4px;display:none;transition:all 60ms ease;';
@@ -441,8 +456,408 @@ function injectHeadScriptHtml(rawHtml: Buffer | string, script: string): Buffer 
   return Buffer.from(out, 'utf8');
 }
 
+export function buildGameAudioBridgeScript(): string {
+  return `<script data-om-game-audio-bridge>
+(function(){if(window.__omGameAudioBridgeInstalled)return;window.__omGameAudioBridgeInstalled=true;
+var startMuted=/[?&]audioStartMuted=1(?:&|$)/.test(location.search);
+var state={muted:startMuted,volume:startMuted?0:1,hidden:document.visibilityState==='hidden'};
+var contexts=new Set();
+var gainByCtx=new WeakMap();
+var baseVolByEl=new WeakMap();
+var mediaEls=new Set();
+var origConnect=typeof AudioNode!=='undefined'&&AudioNode.prototype&&AudioNode.prototype.connect;
+function clamp(v){return Math.max(0,Math.min(1,Number.isFinite(v)?v:1));}
+function effGain(){return state.muted||state.hidden?0:clamp(state.volume);}
+function ensureMaster(ctx){
+  if(!ctx||!origConnect)return null;
+  var g=gainByCtx.get(ctx);
+  if(g)return g;
+  try{
+    var dest=ctx.destination;
+    if(!dest)return null;
+    g=ctx.createGain();
+    g.gain.value=effGain();
+    origConnect.call(g,dest);
+    gainByCtx.set(ctx,g);
+    contexts.add(ctx);
+    if((state.muted||state.hidden)&&typeof ctx.suspend==='function'){ctx.suspend().catch(function(){});}
+    return g;
+  }catch(_){return null;}
+}
+if(origConnect){
+  AudioNode.prototype.connect=function(target){
+    try{
+      if(target&&this.context&&target===this.context.destination){
+        var g=ensureMaster(this.context);
+        if(g&&this!==g){
+          var args=Array.prototype.slice.call(arguments);
+          args[0]=g;
+          return origConnect.apply(this,args);
+        }
+      }
+    }catch(_){}
+    return origConnect.apply(this,arguments);
+  };
+}
+function applyAudio(){
+  var gain=effGain();
+  contexts.forEach(function(ctx){
+    try{
+      var g=gainByCtx.get(ctx);
+      if(g&&g.gain){
+        var now=ctx.currentTime||0;
+        if(typeof g.gain.setTargetAtTime==='function'){
+          g.gain.setTargetAtTime(gain,now,0.015);
+        }else{
+          g.gain.value=gain;
+        }
+      }
+      if((state.hidden||state.muted)&&ctx.state==='running'&&typeof ctx.suspend==='function'){
+        ctx.suspend().catch(function(){});
+      }else if(!state.hidden&&!state.muted&&ctx.state==='suspended'&&typeof ctx.resume==='function'){
+        ctx.resume().catch(function(){});
+      }
+    }catch(_){}
+  });
+  var list=document.querySelectorAll('audio,video');
+  for(var i=0;i<list.length;i++){mediaEls.add(list[i]);}
+  mediaEls.forEach(function(el){
+    try{
+      if(!baseVolByEl.has(el))baseVolByEl.set(el,clamp(el.volume));
+      var base=baseVolByEl.get(el);
+      el.muted=state.muted||state.hidden||gain<=0;
+      el.volume=clamp(base*clamp(state.volume));
+    }catch(_){}
+  });
+}
+if(typeof HTMLMediaElement!=='undefined'&&HTMLMediaElement.prototype&&HTMLMediaElement.prototype.play){
+  var origPlay=HTMLMediaElement.prototype.play;
+  HTMLMediaElement.prototype.play=function(){
+    mediaEls.add(this);
+    if(!baseVolByEl.has(this))baseVolByEl.set(this,clamp(this.volume));
+    applyAudio();
+    return origPlay.apply(this,arguments);
+  };
+}
+var userInteractedReported=false;
+function wakeOnGesture(){
+  if(!userInteractedReported){
+    userInteractedReported=true;
+    try{window.parent.postMessage({type:'om:preview-user-interacted'},'*');}catch(_){}
+  }
+  if(state.hidden||state.muted)return;
+  contexts.forEach(function(ctx){
+    try{
+      if(ctx.state==='suspended'&&typeof ctx.resume==='function'){
+        ctx.resume().catch(function(){});
+      }
+    }catch(_){}
+  });
+}
+window.addEventListener('pointerdown',wakeOnGesture,{capture:true,passive:true});
+window.addEventListener('keydown',wakeOnGesture,{capture:true,passive:true});
+window.addEventListener('touchstart',wakeOnGesture,{capture:true,passive:true});
+document.addEventListener('visibilitychange',function(){
+  state.hidden=document.visibilityState==='hidden';
+  applyAudio();
+});
+window.addEventListener('pagehide',function(){
+  state.hidden=true;
+  applyAudio();
+});
+var bridgeToken='';
+try{
+  var qs=window.location&&typeof window.location.search==='string'?window.location.search:'';
+  if(qs&&typeof URLSearchParams==='function'){bridgeToken=new URLSearchParams(qs).get('omBridge')||'';}
+}catch(_){}
+window.addEventListener('message',function(ev){
+  if(ev.source!==window.parent)return;
+  var d=ev.data;
+  if(!d||typeof d!=='object')return;
+  if(d.type==='om:preview-audio'){
+    if(bridgeToken&&d.token!==bridgeToken)return;
+  }else if(d.type!=='vela:game-audio'&&d.type!=='om:game-audio'){
+    return;
+  }
+  if(typeof d.muted==='boolean')state.muted=d.muted;
+  if(typeof d.volume==='number'&&Number.isFinite(d.volume))state.volume=clamp(d.volume);
+  applyAudio();
+});
+try{window.parent.postMessage({type:'vela:game-audio-ready'},'*');}catch(_){}
+try{window.parent.postMessage({type:'om:audio-guard-ready'},'*');}catch(_){}
+})();
+</script>`;
+}
+
+export function injectGameAudioBridgeHtml(rawHtml: Buffer | string): Buffer {
+  return injectHeadScriptHtml(rawHtml, buildGameAudioBridgeScript());
+}
+
 export function injectViewportGuardHtml(rawHtml: Buffer | string): Buffer {
   return injectHeadScriptHtml(rawHtml, buildViewportGuardScript());
+}
+
+/**
+ * Root-level audio guard injected into game preview iframes before any game script runs.
+ * Intercepts both Web Audio API (AudioContext / webkitAudioContext destination routing via a
+ * private master GainNode) and HTMLMediaElement (<audio>, <video>, new Audio()) so Studio can
+ * mute/unmute and scale game volume cleanly even when a game provides no in-game sound toggle.
+ */
+export function buildAudioGuardScript(): string {
+  return `<script data-om-audio-guard="1">
+(() => {
+  if (window.__OM_AUDIO_GUARD__) return;
+  window.__OM_AUDIO_GUARD__ = true;
+
+  var bridgeToken = '';
+  try {
+    var search = window.location && typeof window.location.search === 'string' ? window.location.search : '';
+    if (search && typeof URLSearchParams === 'function') {
+      bridgeToken = new URLSearchParams(search).get('omBridge') || '';
+    }
+  } catch {}
+
+  var masterMuted = false;
+  var masterVolume = 1;
+  var clamp01 = function(v) {
+    var n = Number(v);
+    if (!Number.isFinite(n)) return 1;
+    return n < 0 ? 0 : n > 1 ? 1 : n;
+  };
+  var effectiveGain = function() {
+    return masterMuted ? 0 : clamp01(masterVolume);
+  };
+
+  // --- 1. Web Audio API master gain interception ---
+  var masterGains = new Set();
+  var destToMaster = new WeakMap();
+  var redirectedNodes = new WeakMap();
+  var AudioNodeProto = typeof AudioNode !== 'undefined' ? AudioNode.prototype : null;
+  var origConnect = AudioNodeProto ? AudioNodeProto.connect : null;
+  var origDisconnect = AudioNodeProto ? AudioNodeProto.disconnect : null;
+
+  function registerContext(ctx) {
+    if (!ctx || !origConnect) return ctx;
+    try {
+      var realDest = ctx.destination;
+      if (!realDest || destToMaster.has(realDest)) return ctx;
+      var gain = ctx.createGain();
+      gain.gain.value = effectiveGain();
+      origConnect.call(gain, realDest);
+      destToMaster.set(realDest, gain);
+      masterGains.add({ ctx: ctx, gain: gain });
+    } catch {}
+    return ctx;
+  }
+
+  if (AudioNodeProto && origConnect) {
+    AudioNodeProto.connect = function(destination) {
+      if (destination && destToMaster.has(destination)) {
+        var redirected = destToMaster.get(destination);
+        if (this !== redirected) {
+          var args = Array.prototype.slice.call(arguments);
+          args[0] = redirected;
+          var result = origConnect.apply(this, args);
+          var tracked = redirectedNodes.get(this);
+          if (!tracked) {
+            tracked = new Set();
+            redirectedNodes.set(this, tracked);
+          }
+          tracked.add(destination);
+          return result;
+        }
+      }
+      return origConnect.apply(this, arguments);
+    };
+  }
+
+  if (AudioNodeProto && origDisconnect) {
+    AudioNodeProto.disconnect = function(destination) {
+      if (arguments.length === 0) {
+        redirectedNodes.delete(this);
+        return origDisconnect.apply(this, arguments);
+      }
+      if (destination && typeof destination === 'object' && destToMaster.has(destination)) {
+        var redirected = destToMaster.get(destination);
+        var tracked = redirectedNodes.get(this);
+        if (this !== redirected && tracked && tracked.has(destination)) {
+          var args = Array.prototype.slice.call(arguments);
+          args[0] = redirected;
+          var result = origDisconnect.apply(this, args);
+          if (arguments.length === 1) {
+            tracked.delete(destination);
+          }
+          return result;
+        }
+      }
+      return origDisconnect.apply(this, arguments);
+    };
+  }
+
+  function wrapAudioCtor(name) {
+    var NativeCtor = window[name];
+    if (typeof NativeCtor !== 'function') return;
+    var Wrapped = function() {
+      var instance = new (Function.prototype.bind.apply(NativeCtor, [null].concat(Array.prototype.slice.call(arguments))))();
+      return registerContext(instance);
+    };
+    Wrapped.prototype = NativeCtor.prototype;
+    try { Object.setPrototypeOf(Wrapped, NativeCtor); } catch {}
+    try { window[name] = Wrapped; } catch {}
+  }
+  wrapAudioCtor('AudioContext');
+  wrapAudioCtor('webkitAudioContext');
+
+  // --- 2. HTMLMediaElement (<audio>, <video>, new Audio()) interception ---
+  var mediaRefs = typeof WeakRef === 'function' ? new Set() : null;
+  var mediaState = new WeakMap();
+  var MediaProto = typeof HTMLMediaElement !== 'undefined' ? HTMLMediaElement.prototype : null;
+  var origVolDesc = MediaProto ? Object.getOwnPropertyDescriptor(MediaProto, 'volume') : null;
+  var origMutedDesc = MediaProto ? Object.getOwnPropertyDescriptor(MediaProto, 'muted') : null;
+  var origPlay = MediaProto ? MediaProto.play : null;
+
+  function ensureMediaTracked(el) {
+    if (!el || typeof el !== 'object') return null;
+    var st = mediaState.get(el);
+    if (!st) {
+      var initialVol = 1;
+      var initialMuted = false;
+      try {
+        if (origVolDesc && origVolDesc.get) initialVol = clamp01(origVolDesc.get.call(el));
+        if (origMutedDesc && origMutedDesc.get) initialMuted = Boolean(origMutedDesc.get.call(el));
+      } catch {}
+      st = { volume: initialVol, muted: initialMuted };
+      mediaState.set(el, st);
+      if (mediaRefs) {
+        mediaRefs.add(new WeakRef(el));
+      }
+    }
+    return st;
+  }
+
+  function applyMedia(el) {
+    var st = ensureMediaTracked(el);
+    if (!st) return;
+    try {
+      if (origMutedDesc && origMutedDesc.set) {
+        origMutedDesc.set.call(el, masterMuted || st.muted);
+      }
+      if (origVolDesc && origVolDesc.set) {
+        origVolDesc.set.call(el, masterMuted ? 0 : clamp01(st.volume * masterVolume));
+      }
+    } catch {}
+  }
+
+  if (MediaProto && origVolDesc && origVolDesc.configurable) {
+    Object.defineProperty(MediaProto, 'volume', {
+      configurable: true,
+      enumerable: origVolDesc.enumerable,
+      get: function() {
+        var st = ensureMediaTracked(this);
+        return st ? st.volume : 1;
+      },
+      set: function(v) {
+        var st = ensureMediaTracked(this);
+        if (st) st.volume = clamp01(v);
+        applyMedia(this);
+      }
+    });
+  }
+
+  if (MediaProto && origMutedDesc && origMutedDesc.configurable) {
+    Object.defineProperty(MediaProto, 'muted', {
+      configurable: true,
+      enumerable: origMutedDesc.enumerable,
+      get: function() {
+        var st = ensureMediaTracked(this);
+        return st ? st.muted : false;
+      },
+      set: function(v) {
+        var st = ensureMediaTracked(this);
+        if (st) st.muted = Boolean(v);
+        applyMedia(this);
+      }
+    });
+  }
+
+  if (MediaProto && origPlay) {
+    MediaProto.play = function() {
+      applyMedia(this);
+      return origPlay.apply(this, arguments);
+    };
+  }
+
+  if (typeof window.Audio === 'function') {
+    var NativeAudio = window.Audio;
+    var WrappedAudio = function(src) {
+      var el = arguments.length > 0 ? new NativeAudio(src) : new NativeAudio();
+      applyMedia(el);
+      return el;
+    };
+    WrappedAudio.prototype = NativeAudio.prototype;
+    try { Object.setPrototypeOf(WrappedAudio, NativeAudio); } catch {}
+    try { window.Audio = WrappedAudio; } catch {}
+  }
+
+  function scanDomMedia() {
+    if (!document || !document.querySelectorAll) return;
+    var nodes = document.querySelectorAll('audio, video');
+    for (var i = 0; i < nodes.length; i++) applyMedia(nodes[i]);
+  }
+
+  function applyAll() {
+    var g = effectiveGain();
+    masterGains.forEach(function(entry) {
+      try {
+        if (entry.ctx.state === 'closed') {
+          masterGains.delete(entry);
+          return;
+        }
+        if (entry.ctx.state === 'running' && entry.gain.gain.setTargetAtTime) {
+          entry.gain.gain.setTargetAtTime(g, entry.ctx.currentTime, 0.015);
+        } else {
+          entry.gain.gain.value = g;
+        }
+      } catch {}
+    });
+    scanDomMedia();
+    if (mediaRefs) {
+      mediaRefs.forEach(function(ref) {
+        var el = ref.deref();
+        if (!el) {
+          mediaRefs.delete(ref);
+          return;
+        }
+        applyMedia(el);
+      });
+    }
+    if (masterMuted && window.speechSynthesis && typeof window.speechSynthesis.cancel === 'function') {
+      try { window.speechSynthesis.cancel(); } catch {}
+    }
+  }
+
+  window.addEventListener('message', function(event) {
+    if (!event || event.source !== window.parent) return;
+    var msg = event.data;
+    if (!msg || typeof msg !== 'object' || msg.type !== 'om:preview-audio') return;
+    if (bridgeToken && msg.token !== bridgeToken) return;
+    if (typeof msg.muted === 'boolean') masterMuted = msg.muted;
+    if (typeof msg.volume === 'number') masterVolume = clamp01(msg.volume);
+    applyAll();
+  });
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', scanDomMedia, { once: true });
+  }
+  try {
+    parent.postMessage(bridgeToken ? { type: 'om:audio-guard-ready', token: bridgeToken } : { type: 'om:audio-guard-ready' }, '*');
+  } catch {}
+})();
+</script>`;
+}
+
+export function injectAudioGuardHtml(rawHtml: Buffer | string): Buffer {
+  return injectHeadScriptHtml(rawHtml, buildAudioGuardScript());
 }
 
 export function injectPreviewBridgeHtml(rawHtml: Buffer | string, token: string, designAnnotations = false): Buffer {

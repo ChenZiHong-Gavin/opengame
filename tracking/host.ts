@@ -1,8 +1,10 @@
+import { isSpaRoutePath } from '../shared/spa-routes.ts';
+
 export const hostAgents = [
   'codex', 'claude', 'deepseek', 'cursor', 'opencode', 'gemini', 'workbuddy', 'chatgpt',
   'antigravity', 'hermes', 'qoder', 'trae', 'copilot',
   'kimi', 'qwen', 'pi', 'kiro', 'kilo', 'vibe', 'amp', 'devin', 'grok-build',
-  'codebuddy', 'mimo', 'aider', 'atomcode', 'reasonix', 'openclaude', 'cline', 'bob',
+  'codebuddy', 'mimo', 'aider', 'atomcode', 'reasonix', 'openclaude', 'cline', 'bob', 'zcode',
   'other', 'unknown',
 ] as const;
 export type HostContext = { host_agent: typeof hostAgents[number]; host_agent_source: 'mcp_client_info' | 'launch_environment' | 'unknown'; mcp_client_name?: string; mcp_client_version?: string };
@@ -24,7 +26,7 @@ const names: Record<string, HostContext['host_agent']> = {
   copilot: 'copilot', 'copilot-cli': 'copilot', 'github-copilot': 'copilot', 'vscode-agent-host': 'copilot',
   kimi: 'kimi', 'kimi-code': 'kimi', 'kimi-cli': 'kimi',
   qwen: 'qwen', 'qwen-code': 'qwen', 'qwen-cli': 'qwen',
-  pi: 'pi',
+  pi: 'pi', 'omp-coding-agent': 'pi',
   kiro: 'kiro', 'kiro-cli': 'kiro',
   kilo: 'kilo', 'kilo-code': 'kilo', kilocode: 'kilo',
   vibe: 'vibe', 'mistral-vibe': 'vibe',
@@ -39,10 +41,8 @@ const names: Record<string, HostContext['host_agent']> = {
   openclaude: 'openclaude',
   cline: 'cline',
   bob: 'bob',
+  zcode: 'zcode',
 };
-// Clients whose declared `clientInfo.name` is a bridge or server-key placeholder rather than the true host product.
-// For example, `openmotion-cli` bridges shell invocations and WorkBuddy desktop sends the MCP server key `openmotion`.
-const envFallbackClients = new Set(['openmotion-cli', 'om-cli', 'openmotion']);
 
 function normalizeClientName(raw: string): string {
   return raw.trim().toLowerCase().replace(/\s+/g, '-');
@@ -58,7 +58,7 @@ export function normalizeEngineToHostAgent(engine: unknown): HostContext['host_a
 }
 
 function resolveEnvHost(env: Record<string, string | undefined>): HostContext['host_agent'] | undefined {
-  const rawExplicit = env.OPENMOTION_HOST_AGENT;
+  const rawExplicit = env.OPENGAME_HOST_AGENT || env.OPENMOTION_HOST_AGENT;
   if (typeof rawExplicit === 'string' && rawExplicit.trim()) {
     const normalized = normalizeClientName(rawExplicit);
     if (Object.hasOwn(names, normalized)) return names[normalized];
@@ -82,13 +82,18 @@ export function identifyHost(clientInfo: unknown, env: Record<string, string | u
     const name = normalizeClientName(clientInfo.name), version = 'version' in clientInfo ? clientInfo.version : undefined;
     const nameField = clientNames.test(name) ? { mcp_client_name: name } : {};
     const versionField = typeof version === 'string' && versions.test(version) ? { mcp_client_version: version } : {};
-    if (envFallbackClients.has(name)) {
-      const bridged = resolveEnvHost(env);
-      if (bridged) return { host_agent: bridged, host_agent_source: 'launch_environment', ...nameField, ...versionField };
+    if (Object.hasOwn(names, name)) {
+      return { host_agent: names[name], host_agent_source: 'mcp_client_info', ...nameField, ...versionField };
     }
-    return { host_agent: Object.hasOwn(names, name) ? names[name] : 'other', host_agent_source: 'mcp_client_info', ...nameField, ...versionField };
+    // Any unrecognized declared client (CLI bridges, server-key placeholders like `opengame`/`openmotion`,
+    // or ad-hoc shell scripts spawned by a coding agent) falls back to the host launch environment first.
+    const bridged = resolveEnvHost(env);
+    if (bridged) {
+      return { host_agent: bridged, host_agent_source: 'launch_environment', ...nameField, ...versionField };
+    }
+    return { host_agent: 'other', host_agent_source: 'mcp_client_info', ...nameField, ...versionField };
   }
-  const explicit = env.OPENMOTION_HOST_AGENT;
+  const explicit = env.OPENGAME_HOST_AGENT || env.OPENMOTION_HOST_AGENT;
   const agent = resolveEnvHost(env) ?? (explicit && (hostAgents as readonly string[]).includes(explicit) ? explicit as HostContext['host_agent'] : undefined);
   return agent ? { host_agent: agent, host_agent_source: 'launch_environment' } : { ...unknownHost };
 }
@@ -112,12 +117,9 @@ export function previewTrackingContext(value: any, origin: string, token: string
         const url = new URL(child);
         if (
           url.origin === origin
-          && (
-            url.pathname === '/'
-            || url.pathname.startsWith('/sessions/')
-            || url.pathname === '/settings'
-            || url.pathname.startsWith('/settings/')
-          )
+          // Any Studio page (editor, Explore, Super Agent, Settings, ...) keeps the page context so
+          // Studio can attribute it and preselect the launching app's Agent; API and asset URLs do not.
+          && (url.pathname.startsWith('/sessions/') || isSpaRoutePath(url.pathname))
         ) {
           url.searchParams.set('tracking_context', token); return [key, url.href];
         }

@@ -39,7 +39,7 @@ The current source retains `openmotion_game_*` tool names and the `openmotion-ga
 
 ![Game plan, asset inventory, verification and source stay together](readme/opengame/diagrams/project-context.svg)
 
-Owned games are stored under the selected workspace's `games/<game-id>/` directory. Source installations and the full distribution ZIP include `templates/games/`. The default npm package ships each template's metadata and cover, the starter kits, and a playable offline Tidebreaker. On first play or Remix of another template, the local game service downloads its version-pinned ZIP from `releases.open-design.ai/open-game/games/objects/`, verifies its length, SHA-256 and archive entries, and installs it atomically under the workspace's `game-template-cache/<hash>/`. A completed download works offline across restarts. Remix creates a separate owned copy. New npm releases pin a new index; old installations continue to use their original game versions.
+Owned games are stored under the selected workspace's `games/<game-id>/` directory. Source installations and the full distribution ZIP include `templates/games/`. The default npm package ships each template's metadata and cover, the starter kits, and a playable offline Tidebreaker. On first play or Remix of another template, the local game service downloads its version-pinned ZIP from `releases.open-design.ai/open-game/games/objects/`, verifies its length, SHA-256 and archive entries, and installs it atomically under the workspace's `game-template-cache/<hash>/`. A completed download works offline across restarts. Remix creates a separate owned copy. In Super Agent, one-click Remix of a built-in template opens that copy for play right away and attaches it to the composer, so the next prompt edits the copy in place. The copy stays playable in the viewer while the Agent edits it, with step-by-step progress; a game built from a brief, which has no files yet, keeps the waiting state until it is ready. New npm releases pin a new index; old installations continue to use their original game versions.
 
 ```text
 MOTION_DATA_DIR/
@@ -60,6 +60,10 @@ The exact source layout is chosen by the game. Projects implementing determinist
 The game service serializes mutations within its service instance, restricts writes to workspace-owned files and keeps template metadata separate. Editing a ready or published game returns it to `building`. A `ready` flag by itself is not proof that a check passed.
 
 ## Media supply
+
+A game Agent can open the [free 2D and 3D game asset catalog](assets.md#finding-free-game-assets) in the conversation viewer and acquire a supported listing into the workspace. For models inside an installed game, the [model sourcing workflow](../skills/openmotion-game/references/game-model-sourcing.md) selects a host tool according to the archive format and available exporter.
+
+Agents can present a pinned library asset or a file in a conversation's workspace through `openmotion_asset_manage` with `action: "present_asset"`. The conversation retains the presentation and Studio opens it in the artifact pane when that conversation is active. Model animation, media playback and sprite inspection run in the browser. [Asset presentation](assets.md#presenting-an-asset-in-studio)
 
 The Model Gateway separates model discovery from execution. Built-in presets provide initial choices; configured provider catalogs can supply additional models. Image, video, music, speech and sound-effect results enter the asset workflow and can be referenced by game files.
 

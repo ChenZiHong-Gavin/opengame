@@ -24,14 +24,68 @@ export async function browserAutomation(runtimeRoot: string) {
   return (await import(pathToFileURL(require.resolve('puppeteer-core')).href)).default as typeof import('puppeteer-core').default;
 }
 
-export async function browserExecutable() {
-  const candidates = [process.env.MOTION_BROWSER_PATH, process.env.HYPERFRAMES_BROWSER_PATH,
-    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', '/Applications/Chromium.app/Contents/MacOS/Chromium',
-    '/usr/bin/google-chrome', '/usr/bin/google-chrome-stable', '/usr/bin/chromium', '/usr/bin/chromium-browser',
-    process.env.PROGRAMFILES && path.join(process.env.PROGRAMFILES, 'Google/Chrome/Application/chrome.exe'),
-    process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA, 'Google/Chrome/Application/chrome.exe')];
-  for (const candidate of candidates) if (candidate) { try { await access(candidate, constants.X_OK); return candidate; } catch {} }
-  throw new Error('未找到 Chrome / Chromium，请安装浏览器或配置 MOTION_BROWSER_PATH。');
+export type BrowserExecutableOptions = {
+  env?: Record<string, string | undefined>;
+  platform?: NodeJS.Platform;
+  probe?: (candidate: string) => Promise<boolean>;
+};
+
+export function browserExecutableCandidates(
+  env: Record<string, string | undefined> = process.env,
+  platform: NodeJS.Platform = process.platform,
+): string[] {
+  const join = platform === 'win32' ? path.win32.join : path.join;
+  const winRoots = [
+    env.PROGRAMFILES ?? env.ProgramFiles,
+    env['PROGRAMFILES(X86)'] ?? env['ProgramFiles(x86)'],
+    env.LOCALAPPDATA ?? env.LocalAppData,
+  ].filter((root): root is string => Boolean(root));
+  const winCandidates = platform === 'win32' || winRoots.length > 0
+    ? [
+      ...winRoots.map(root => join(root, 'Google/Chrome/Application/chrome.exe')),
+      ...winRoots.map(root => join(root, 'Microsoft/Edge/Application/msedge.exe')),
+      ...winRoots.map(root => join(root, 'BraveSoftware/Brave-Browser/Application/brave.exe')),
+    ]
+    : [];
+  const platformCandidates = platform === 'darwin'
+    ? [
+      '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+      '/Applications/Chromium.app/Contents/MacOS/Chromium',
+      '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
+      '/Applications/Brave Browser.app/Contents/MacOS/Brave Browser',
+    ]
+    : platform === 'linux'
+      ? [
+        '/usr/bin/google-chrome',
+        '/usr/bin/google-chrome-stable',
+        '/usr/bin/chromium',
+        '/usr/bin/chromium-browser',
+        '/usr/bin/microsoft-edge',
+        '/usr/bin/microsoft-edge-stable',
+        '/snap/bin/chromium',
+      ]
+      : [];
+  const raw = [
+    env.MOTION_BROWSER_PATH,
+    env.HYPERFRAMES_BROWSER_PATH,
+    ...platformCandidates,
+    ...winCandidates,
+  ].filter((candidate): candidate is string => Boolean(candidate));
+  return [...new Set(raw)];
+}
+
+export async function browserExecutable(options: BrowserExecutableOptions = {}) {
+  const candidates = browserExecutableCandidates(options.env, options.platform);
+  const probe = options.probe ?? (async (candidate: string) => {
+    try { await access(candidate, constants.X_OK); return true; } catch { return false; }
+  });
+  for (const candidate of candidates) {
+    if (await probe(candidate)) return candidate;
+  }
+  throw Object.assign(
+    new Error('GAME_BROWSER_UNAVAILABLE: Local Chrome, Chromium, or Microsoft Edge was not found. Install a Chromium-based browser or set MOTION_BROWSER_PATH.'),
+    { code: 'GAME_BROWSER_UNAVAILABLE', applied: false },
+  );
 }
 
 type TabViewport = { width: number; height: number; deviceScaleFactor: number };

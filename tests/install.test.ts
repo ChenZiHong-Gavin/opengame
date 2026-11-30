@@ -87,9 +87,12 @@ test('OpenGame main entry Skill and setup guides install opengame once before lo
   assert.match(entrySkill, /local stdio MCP/i);
   const setupGuide = await readFile(new URL('../docs/opengame-setup.md', import.meta.url), 'utf8');
   assert.match(setupGuide, /npx --yes skills@1\.9\.0 add https:\/\/github\.com\/nexu-io\/opengame\/tree\/skills --skill opengame --global --agent AGENT --copy --yes/);
-  assert.match(setupGuide, /OPENMOTION_SKIP_PUBLIC_SKILL=1/);
-  assert.match(setupGuide, /already installed/i);
-  assert.match(setupGuide, /does not block/i);
+  const firstStep = setupGuide.split('## Install and build')[0];
+  assert.match(firstStep, /When an agent will drive OpenGame, install the official `opengame` Skill in its scope before the agent clones the application, starts Studio, or configures MCP/);
+  assert.match(firstStep, /Browsing and playing bundled games without an agent can skip this section/);
+  assert.match(firstStep, /installed from `nexu-io\/opengame`.*reuse that installation/);
+  assert.match(firstStep, /If installation fails or times out, stop setup/);
+  assert.doesNotMatch(setupGuide, /OPENMOTION_SKIP_PUBLIC_SKILL|does not block/i);
   const rootForwarder = await readFile(new URL('../install.md', import.meta.url), 'utf8');
   assert.match(rootForwarder, /\]\(docs\/opengame-setup\.md\)/);
   assert.match(rootForwarder, /`opengame` Skill/);

@@ -15,7 +15,7 @@ import { ProviderConnections, connectionBaseUrl } from '../gateway/connections.t
 import { AccountRequestError, OpenDesignAccount, systemBrowserCommand, type SignInRecord } from '../gateway/account.ts';
 import { productionApi } from '../gateway/opendesign.ts';
 import { accountDirectory, sharedAccountDirectory } from '../gateway/account-directory.ts';
-import { ConnectorUnavailable, findNpmCli, installConnector, manualInstallCommand, npmCliCandidates } from '../gateway/account-connector.ts';
+import { connectorAdvice, connectorPackage, ConnectorUnavailable, connectorVersion, findNpmCli, installConnector, manualInstallCommand, npmCliCandidates } from '../gateway/account-connector.ts';
 import { createTracker, validProperties } from '../tracking/core.ts';
 import { createPosthogSender } from '../tracking/node.ts';
 import { omEvents } from '../tracking/events.ts';
@@ -85,6 +85,10 @@ function mediaTransport(directory: string) {
       assert.ok(url.startsWith(`${productionApi}/api/v1/media/`), `unexpected URL: ${url}`);
       const apiPath = url.slice(`${productionApi}/api/v1/media`.length);
       if (method === 'GET' && apiPath === '/models?include_audio=true') {
+        const scenario = await readMode();
+        if (['billing-free', 'billing-topup', 'billing-malformed', 'billing-go', 'billing-missing'].includes(scenario)) {
+          return Response.json({ models: [] });
+        }
         return Response.json({
           models: [
             ...['image', 'video', 'audio'].map(kind => ({ model: `fixture-${kind}`, kind: kind === 'audio' ? 'audio_speech' : kind, enabled: true, capabilities: kind === 'image' ? { edits: true, max_input_images: 4 } : {} })),
@@ -402,9 +406,8 @@ test('account music, default-voice speech and one-image editing submit directly 
   assert.equal(media.submissions.at(-1)?.endpoint, '/audio/music');
   assert.deepEqual(media.submissions.at(-1)?.body, { model: 'fixture-music', parameters: { music_length_ms: 12000, prompt: 'calm piano' } });
   await assert.rejects(mediaUse(store, { ...music, parameters: { duration: 1.5 }, requestId: 'account-music-fraction' }), /Invalid Duration/);
-  // A speech-only parameter fails the music job locally, before any HTTP submission.
-  const voiced = await mediaUse(store, { ...music, parameters: { voice: 'narrator' }, requestId: 'account-music-voice' });
-  assert.equal((await finish(store, voiced.job.id)).state, 'failed');
+  // A speech-only parameter is rejected pre-queue with OPTIONS_INVALID, before creating a job or any HTTP submission.
+  await assert.rejects(mediaUse(store, { ...music, parameters: { voice: 'narrator' }, requestId: 'account-music-voice' }), /Unsupported account model parameter/);
   // A caller mode cannot switch an account model to another operation.
   await assert.rejects(mediaUse(store, { ...music, mode: 'text-to-speech', parameters: { voice: 'narrator' }, requestId: 'account-music-as-speech' }), /does not match the selected account model/);
   assert.equal(media.submissions.length, 1);
@@ -568,15 +571,16 @@ test('the connector installer finds npm beside Homebrew and other Node layouts, 
 });
 
 test('the manual connector command quotes the private directory for the shell, and its failure telemetry is valid', t => fixture(async store => {
-  assert.equal(manualInstallCommand("/Users/o'neil/$HOME/runtime", 'darwin'), `npm install --prefix '/Users/o'\\''neil/$HOME/runtime' --ignore-scripts @powerformer/vela-cli@0.1.10`);
-  assert.equal(manualInstallCommand('C:\\Users\\me\\runtime', 'win32'), 'npm install --prefix "C:\\Users\\me\\runtime" --ignore-scripts @powerformer/vela-cli@0.1.10');
+  assert.equal(manualInstallCommand("/Users/o'neil/$HOME/runtime", 'darwin'), `npm install --prefix '/Users/o'\\''neil/$HOME/runtime' --ignore-scripts @powerformer/vela-cli@0.1.12`);
+  assert.equal(manualInstallCommand('C:\\Users\\me\\runtime', 'win32'), 'npm install --prefix "C:\\Users\\me\\runtime" --ignore-scripts @powerformer/vela-cli@0.1.12');
   const records: SignInRecord[] = [];
   const account = new OpenDesignAccount(store.directory, { binary: path.join(store.directory, 'missing-connector'), log: () => {}, track: record => records.push(record) });
   t.after(() => account.close());
   await account.login(); await until(async () => (await account.summary()).state !== 'authorizing');
   assert.equal(records.length, 1); assert.equal(records[0].error_code, 'connector_unavailable'); assert.equal(records[0].connector_problem, 'start_failed');
+  assert.equal(records[0].connector_cause, 'ENOENT');
   assert(validProperties(omEvents, 'account_sign_in_result', records[0]), JSON.stringify(records[0]));
-  assert.doesNotMatch(JSON.stringify(records[0]), /missing-connector|ENOENT/);
+  assert.doesNotMatch(JSON.stringify(records[0]), /missing-connector/);
 }));
 
 test('the connector installation reports why it failed and reuses a working installation', { skip: process.platform === 'win32' }, async t => {
@@ -590,7 +594,7 @@ if (mode === 'offline') { console.error('npm error code ECONNREFUSED'); process.
 const pkg = path.join(prefix, 'node_modules/@powerformer/vela-cli'); mkdirSync(pkg, { recursive: true });
 writeFileSync(path.join(prefix, 'package.json'), '{}');
 writeFileSync(path.join(pkg, 'package.json'), JSON.stringify({ name: '@powerformer/vela-cli', main: 'index.js' }));
-writeFileSync(path.join(pkg, 'vela'), '#!/bin/sh\\necho ' + (mode === 'wrong' ? '0.0.9' : '0.1.10') + '\\n'); chmodSync(path.join(pkg, 'vela'), 0o755);
+writeFileSync(path.join(pkg, 'vela'), '#!/bin/sh\\necho ' + (mode === 'wrong' ? '0.0.9' : '0.1.12') + '\\n'); chmodSync(path.join(pkg, 'vela'), 0o755);
 writeFileSync(path.join(pkg, 'index.js'), 'exports.resolveVelaCliBin = () => __dirname + "/vela";');`);
     const install = async (name: string, mode: string, findNpm: () => Promise<string | undefined> = async () => npm) => {
       process.env.FAKE_NPM = mode;
@@ -609,6 +613,187 @@ writeFileSync(path.join(pkg, 'index.js'), 'exports.resolveVelaCliBin = () => __d
     // An existing working installation is reused without running npm again.
     assert.equal(await install('ok', 'offline'), binary);
     assert.equal(await readFile(path.join(store.directory, 'ok', 'npm-calls'), 'utf8'), 'x');
+  });
+});
+
+test('the connector installer falls back to npmmirror on primary registry failure and respects custom registries', { skip: process.platform === 'win32' }, async () => {
+  await fixture(async store => {
+    const npm = path.join(store.directory, 'fake-npm-registry.mjs');
+    await writeFile(npm, `import { mkdirSync, writeFileSync, chmodSync, appendFileSync } from 'node:fs'; import path from 'node:path';
+const prefix = process.argv[process.argv.indexOf('--prefix') + 1];
+const registryIdx = process.argv.indexOf('--registry');
+const cliRegistry = registryIdx >= 0 ? process.argv[registryIdx + 1] : '';
+const envRegistry = process.env.npm_config_registry || '';
+appendFileSync(path.join(path.dirname(prefix), 'registries.log'), JSON.stringify({ cliRegistry, envRegistry, fetchRetries: process.env.npm_config_fetch_retries || '' }) + '\\n');
+if (envRegistry !== 'https://registry.npmmirror.com') {
+  console.error('npm error code ETIMEDOUT');
+  process.exit(1);
+}
+const pkg = path.join(prefix, 'node_modules/@powerformer/vela-cli'); mkdirSync(pkg, { recursive: true });
+writeFileSync(path.join(prefix, 'package.json'), '{}');
+writeFileSync(path.join(pkg, 'package.json'), JSON.stringify({ name: '@powerformer/vela-cli', main: 'index.js' }));
+writeFileSync(path.join(pkg, 'vela'), '#!/bin/sh\\necho 0.1.12\\n'); chmodSync(path.join(pkg, 'vela'), 0o755);
+writeFileSync(path.join(pkg, 'index.js'), 'exports.resolveVelaCliBin = () => __dirname + "/vela";');`);
+
+    // Primary attempt fails with ETIMEDOUT; fallback automatically switches to registry.npmmirror.com and succeeds.
+    const cleanEnv = { ...process.env };
+    delete cleanEnv.npm_config_registry;
+    delete cleanEnv.NPM_CONFIG_REGISTRY;
+    delete cleanEnv.npm_config_fetch_retries;
+    const fallbackBinary = await installConnector(path.join(store.directory, 'fallback', 'runtime'), {
+      findNpm: async () => npm,
+      env: cleanEnv,
+    });
+    assert.match(fallbackBinary, /vela$/);
+    const fallbackLog = (await readFile(path.join(store.directory, 'fallback', 'registries.log'), 'utf8'))
+      .trim().split('\n').map(line => JSON.parse(line));
+    assert.equal(fallbackLog.length, 2);
+    assert.equal(fallbackLog[0].envRegistry, '');
+    assert.equal(fallbackLog[0].cliRegistry, '');
+    assert.equal(fallbackLog[0].fetchRetries, '0');
+    assert.equal(fallbackLog[1].envRegistry, 'https://registry.npmmirror.com');
+    assert.equal(fallbackLog[1].cliRegistry, 'https://registry.npmmirror.com');
+
+    // Explicit non-default custom registry is respected without redirecting to public npmmirror.
+    const customErr = await installConnector(path.join(store.directory, 'custom', 'runtime'), {
+      findNpm: async () => npm,
+      env: { ...cleanEnv, npm_config_registry: 'https://npm.corp.example' },
+    }).then(() => assert.fail('expected custom registry failure'), error => error as ConnectorUnavailable);
+    assert.ok(customErr instanceof ConnectorUnavailable);
+    assert.equal(customErr.problem, 'install_failed');
+    const customLog = (await readFile(path.join(store.directory, 'custom', 'registries.log'), 'utf8'))
+      .trim().split('\n').map(line => JSON.parse(line));
+    assert.equal(customLog.length, 1);
+    assert.equal(customLog[0].envRegistry, 'https://npm.corp.example');
+
+    // Aborted signal stops immediately without running npm at all.
+    const controller = new AbortController();
+    controller.abort();
+    await assert.rejects(
+      installConnector(path.join(store.directory, 'aborted', 'runtime'), {
+        findNpm: async () => npm,
+        env: cleanEnv,
+        signal: controller.signal,
+      }),
+      error => error instanceof ConnectorUnavailable && error.problem === 'install_failed',
+    );
+    await assert.rejects(readFile(path.join(store.directory, 'aborted', 'registries.log'), 'utf8'), { code: 'ENOENT' });
+  });
+});
+
+test('the connector installer keeps npm ci lockfile integrity on mirror fallback, preserves primary failure classification, and skips mirror on local errors', { skip: process.platform === 'win32' }, async () => {
+  await fixture(async store => {
+    const npm = path.join(store.directory, 'fake-npm-modes.mjs');
+    await writeFile(npm, `import { mkdirSync, writeFileSync, chmodSync, appendFileSync } from 'node:fs'; import path from 'node:path';
+const args = process.argv.slice(2);
+const prefix = args[args.indexOf('--prefix') + 1];
+const subcommand = args[0];
+const registryIdx = args.indexOf('--registry');
+const cliRegistry = registryIdx >= 0 ? args[registryIdx + 1] : '';
+const mode = process.env.FAKE_NPM_MODE || '';
+appendFileSync(path.join(path.dirname(prefix), 'attempts.log'), JSON.stringify({ subcommand, args, cliRegistry, envRegistry: process.env.npm_config_registry || '' }) + '\\n');
+if (mode === 'locked-fallback') {
+  if (cliRegistry !== 'https://registry.npmmirror.com') {
+    console.error('npm error code ETIMEDOUT');
+    process.exit(1);
+  }
+  const pkg = path.join(prefix, 'node_modules/@powerformer/vela-cli'); mkdirSync(pkg, { recursive: true });
+  writeFileSync(path.join(prefix, 'package.json'), '{}');
+  writeFileSync(path.join(pkg, 'package.json'), JSON.stringify({ name: '@powerformer/vela-cli', main: 'index.js' }));
+  writeFileSync(path.join(pkg, 'vela'), '#!/bin/sh\\necho 0.1.12\\n'); chmodSync(path.join(pkg, 'vela'), 0o755);
+  writeFileSync(path.join(pkg, 'index.js'), 'exports.resolveVelaCliBin = () => __dirname + "/vela";');
+  process.exit(0);
+}
+if (mode === 'timeout-then-refused') {
+  if (!cliRegistry) {
+    setInterval(() => {}, 1000);
+  } else {
+    console.error('npm error code ECONNREFUSED');
+    process.exit(1);
+  }
+} else if (mode === 'etimedout-then-refused') {
+  console.error(cliRegistry ? 'npm error code ECONNREFUSED' : 'npm error code ETIMEDOUT');
+  process.exit(1);
+} else if (mode === 'eacces' || mode === 'eusage' || mode === 'eintegrity') {
+  console.error('npm error code ' + mode.toUpperCase());
+  process.exit(1);
+} else {
+  process.exit(1);
+}`);
+
+    const cleanEnv = { ...process.env };
+    delete cleanEnv.npm_config_registry;
+    delete cleanEnv.NPM_CONFIG_REGISTRY;
+    delete cleanEnv.npm_config_fetch_retries;
+
+    const writeManagedLockfile = async (runtimeDir: string) => {
+      await mkdir(runtimeDir, { recursive: true });
+      await writeFile(path.join(runtimeDir, 'package.json'), JSON.stringify({ dependencies: { [connectorPackage]: connectorVersion } }));
+      await writeFile(path.join(runtimeDir, 'package-lock.json'), JSON.stringify({
+        lockfileVersion: 3,
+        packages: { '': { dependencies: { [connectorPackage]: connectorVersion } } },
+      }));
+    };
+
+    // 1. Locked runtime keeps `npm ci` (never `--no-package-lock`) when falling back to npmmirror.
+    const lockedRuntime = path.join(store.directory, 'locked-fallback', 'runtime');
+    await writeManagedLockfile(lockedRuntime);
+    const lockedBinary = await installConnector(lockedRuntime, {
+      findNpm: async () => npm,
+      env: { ...cleanEnv, FAKE_NPM_MODE: 'locked-fallback' },
+    });
+    assert.match(lockedBinary, /vela$/);
+    const lockedAttempts = (await readFile(path.join(store.directory, 'locked-fallback', 'attempts.log'), 'utf8'))
+      .trim().split('\n').map(line => JSON.parse(line));
+    assert.equal(lockedAttempts.length, 2);
+    assert.equal(lockedAttempts[0].subcommand, 'ci');
+    assert.equal(lockedAttempts[0].cliRegistry, '');
+    assert.ok(!lockedAttempts[0].args.includes('--no-package-lock'));
+    assert.equal(lockedAttempts[1].subcommand, 'ci');
+    assert.equal(lockedAttempts[1].cliRegistry, 'https://registry.npmmirror.com');
+    assert.ok(!lockedAttempts[1].args.includes('--no-package-lock'));
+
+    // 2. Primary attempt timeout classification and advice are preserved even if fallback fails with ECONNREFUSED.
+    const timeoutErr = await installConnector(path.join(store.directory, 'timeout-then-refused', 'runtime'), {
+      findNpm: async () => npm,
+      env: { ...cleanEnv, FAKE_NPM_MODE: 'timeout-then-refused' },
+      timeoutMs: 2200,
+    }).then(() => assert.fail('expected timeout failure'), error => error as ConnectorUnavailable);
+    assert.ok(timeoutErr instanceof ConnectorUnavailable);
+    assert.equal(timeoutErr.problem, 'install_timeout');
+    assert.equal(timeoutErr.causeCode, 'PROCESS_KILLED');
+    assert.equal(timeoutErr.advice, connectorAdvice.installTimeout);
+    const timeoutAttempts = (await readFile(path.join(store.directory, 'timeout-then-refused', 'attempts.log'), 'utf8'))
+      .trim().split('\n').map(line => JSON.parse(line));
+    assert.equal(timeoutAttempts.length, 2);
+
+    // 3. Primary network error cause is preserved instead of overwritten by fallback failure cause.
+    const etimedoutErr = await installConnector(path.join(store.directory, 'etimedout-then-refused', 'runtime'), {
+      findNpm: async () => npm,
+      env: { ...cleanEnv, FAKE_NPM_MODE: 'etimedout-then-refused' },
+    }).then(() => assert.fail('expected install failure'), error => error as ConnectorUnavailable);
+    assert.ok(etimedoutErr instanceof ConnectorUnavailable);
+    assert.equal(etimedoutErr.problem, 'install_failed');
+    assert.equal(etimedoutErr.causeCode, 'ETIMEDOUT');
+    const etimedoutAttempts = (await readFile(path.join(store.directory, 'etimedout-then-refused', 'attempts.log'), 'utf8'))
+      .trim().split('\n').map(line => JSON.parse(line));
+    assert.equal(etimedoutAttempts.length, 2);
+
+    // 4. Local permission, lockfile usage, and integrity errors do not retry against the public mirror.
+    for (const [mode, expectedCause] of [['eacces', 'EACCES'], ['eusage', 'NONZERO_EXIT'], ['eintegrity', 'EINTEGRITY']] as const) {
+      const runtimeDir = path.join(store.directory, `local-${mode}`, 'runtime');
+      if (mode !== 'eacces') await writeManagedLockfile(runtimeDir);
+      const err = await installConnector(runtimeDir, {
+        findNpm: async () => npm,
+        env: { ...cleanEnv, FAKE_NPM_MODE: mode },
+      }).then(() => assert.fail(`expected ${mode} failure`), error => error as ConnectorUnavailable);
+      assert.ok(err instanceof ConnectorUnavailable);
+      assert.equal(err.problem, 'install_failed');
+      assert.equal(err.causeCode, expectedCause);
+      const attempts = (await readFile(path.join(store.directory, `local-${mode}`, 'attempts.log'), 'utf8'))
+        .trim().split('\n').map(line => JSON.parse(line));
+      assert.equal(attempts.length, 1, `${mode} should not retry against fallback mirror`);
+    }
   });
 });
 
@@ -640,13 +825,15 @@ test('sign-in failures are classified by the stage reached and logged without ac
   const created = await attempt('login-create-failure', { authorize: false });
   assert.equal(created.errorCode, 'setup_failed'); assert.equal(created.error, "Can't connect to OpenDesign right now. Check your network and try again.");
   assert.deepEqual(created.attempt?.stages, ['attempt_started:started', 'device_auth_create_result:failed:network_error']); assert.equal(created.attempt?.exitCode, 1);
+  assert.equal(created.attempt?.httpStatus, 503);
+  assert.equal((await attempt('login-interrupted', { authorize: false })).errorCode, 'interrupted');
   const missing = await attempt('', { binary: path.join(store.directory, 'missing-connector'), authorize: false });
   assert.equal(missing.errorCode, 'connector_unavailable');
   assert.equal(missing.error, "The OpenDesign sign-in component set by OPENMOTION_ACCOUNT_CLI couldn't start. Check or clear that path, then select Retry.");
   // An explicit connector path is used as is, so the private-directory command would not help it.
   assert.equal(missing.connectorInstall, undefined);
   const denied = await attempt('login-denied');
-  assert.equal(denied.errorCode, 'authorization_expired'); assert.equal(denied.attempt?.stages.at(-1), 'device_authorization_result:failed:oauth_denied');
+  assert.equal(denied.errorCode, undefined); assert.equal(denied.attempt?.stages.at(-1), 'device_authorization_result:failed:oauth_denied');
   assert.equal((await attempt('', { authorize: false, authorizationMs: 300 })).errorCode, 'authorization_expired');
   const incomplete = await attempt('login-incomplete');
   assert.equal(incomplete.errorCode, 'credentials_rejected'); assert.equal(incomplete.attempt?.receipt, 'rejected'); assert.equal(incomplete.attempt?.persisted, true);
@@ -666,6 +853,160 @@ test('sign-in failures are classified by the stage reached and logged without ac
   // The local log keeps why the connector was unavailable for support.
   assert.match(logs.join('\n'), /"connectorProblem":"start_failed","connectorDetail":"spawn [^"]*missing-connector ENOENT"/);
   assert.doesNotMatch(logs.join('\n'), /synthetic-private|TEST-123|open-design\.ai|fixture@example|Fixture user|fixture-user-id|private upstream/);
+}));
+
+test('a transient authorization creation failure recovers with one login result', t => fixture(async store => {
+  await chmod(binary, 0o755);
+  const records: SignInRecord[] = [];
+  const account = new OpenDesignAccount(store.directory, { binary, track: record => records.push(record) });
+  t.after(() => account.close());
+  await mkdir(account.home, { recursive: true });
+  await writeFile(path.join(account.home, 'fixture-mode'), 'login-create-fails-once');
+  await account.login();
+  await until(async () => Boolean((await account.summary()).authorizationUrl));
+  await writeFile(path.join(account.home, 'authorize'), 'yes');
+  await until(async () => (await account.summary()).state === 'signed-in');
+  assert.deepEqual(records.map(record => record.outcome), ['success']);
+  assert.equal(records[0].http_status, undefined);
+}));
+
+test('a rejected authorization start runs the connector once', t => fixture(async store => {
+  await chmod(binary, 0o755);
+  const records: SignInRecord[] = [];
+  const account = new OpenDesignAccount(store.directory, { binary, log: () => {}, track: record => records.push(record) });
+  t.after(() => account.close());
+  await mkdir(account.home, { recursive: true });
+  await writeFile(path.join(account.home, 'fixture-mode'), 'login-create-401');
+  await account.login();
+  await until(async () => (await account.summary()).state !== 'authorizing');
+  assert.equal(await readFile(path.join(account.home, 'create-count'), 'utf8'), 'x');
+  assert.deepEqual(records.map(record => [record.error_code, record.http_status]), [['setup_failed', 401]]);
+}));
+
+test('sign-in hides the Windows console window and recovers after two TLS handshake timeouts', t => fixture(async store => {
+  await chmod(binary, 0o755);
+  const { spawn } = await import('node:child_process');
+  const spawnOptions: Array<Parameters<typeof spawn>[2]> = [];
+  const records: SignInRecord[] = [];
+  const account = new OpenDesignAccount(store.directory, {
+    binary,
+    createRetryDelayMs: 10,
+    track: record => records.push(record),
+    spawn: ((command, args, options) => {
+      spawnOptions.push(options);
+      return spawn(command, args, options);
+    }) as typeof spawn,
+  });
+  t.after(() => account.close());
+  await mkdir(account.home, { recursive: true });
+  await writeFile(path.join(account.home, 'fixture-mode'), 'login-create-fails-twice-timeout');
+  await account.login();
+  await until(async () => Boolean((await account.summary()).authorizationUrl));
+  await writeFile(path.join(account.home, 'authorize'), 'yes');
+  await until(async () => (await account.summary()).state === 'signed-in');
+  assert.equal(spawnOptions.length, 3);
+  for (const options of spawnOptions) assert.equal(options?.windowsHide, true);
+  assert.equal(await readFile(path.join(account.home, 'create-count'), 'utf8'), 'xx');
+  assert.equal(records[0]?.create_retry_count, 2);
+  assert.deepEqual(records.map(record => record.outcome), ['success']);
+}));
+
+test('persistent TLS timeout surfaces clear network guidance and rapid failures trip backoff cooldown', t => fixture(async store => {
+  await chmod(binary, 0o755);
+  const records: SignInRecord[] = [];
+  const account = new OpenDesignAccount(store.directory, {
+    binary,
+    createRetryLimit: 0,
+    rapidFailureThresholdMs: 5_000,
+    rapidFailureCooldownMs: 200,
+    log: () => {},
+    track: record => records.push(record),
+  });
+  t.after(() => account.close());
+  await mkdir(account.home, { recursive: true });
+  await writeFile(path.join(account.home, 'fixture-mode'), 'login-create-timeout');
+
+  await account.login();
+  await until(async () => (await account.summary()).state !== 'authorizing');
+  const first = await account.summary();
+  assert.equal(first.errorCode, 'setup_failed');
+  assert.equal(first.error, 'Connection to OpenDesign timed out. Check your network or proxy, then try again.');
+  assert.equal(first.attempt?.networkReason, 'timeout');
+  assert.equal(records.length, 1);
+
+  // Second immediate rapid failure triggers the cooldown circuit breaker.
+  await account.login();
+  await until(async () => (await account.summary()).state !== 'authorizing');
+  assert.equal(records.length, 2);
+
+  // During cooldown, login does not launch the connector or emit duplicate failure telemetry.
+  const blocked = await account.login();
+  assert.equal(blocked.state, 'signed-out');
+  assert.equal(blocked.error, 'Sign-in failed repeatedly right away. Wait a moment, check your network or security settings, then try again.');
+  assert.equal(await readFile(path.join(account.home, 'create-count'), 'utf8'), 'xx');
+  assert.equal(records.length, 2);
+
+  // Once the cooldown expires, a fresh sign-in succeeds and clears the backoff state.
+  await delay(230);
+  await writeFile(path.join(account.home, 'fixture-mode'), '');
+  await account.login();
+  await until(async () => Boolean((await account.summary()).authorizationUrl));
+  await writeFile(path.join(account.home, 'authorize'), 'yes');
+  await until(async () => (await account.summary()).state === 'signed-in');
+  assert.equal(records.at(-1)?.outcome, 'success');
+}));
+
+test('closing the account service during an active sign-in records shutdown cancellation instead of failure', t => fixture(async store => {
+  await chmod(binary, 0o755);
+  const records: SignInRecord[] = [];
+  const account = new OpenDesignAccount(store.directory, { binary, log: () => {}, track: record => records.push(record) });
+  t.after(() => account.close());
+  await account.login();
+  await until(async () => Boolean((await account.summary()).authorizationUrl));
+  account.close();
+  // Calling close() twice must remain idempotent and never emit a second record.
+  account.close();
+  await delay(60);
+  assert.equal(records.length, 1);
+  assert.equal(records[0].outcome, 'cancelled');
+  assert.equal(records[0].cancel_source, 'shutdown');
+  assert.equal(records[0].error_code, undefined);
+  assert.equal(records[0].interruption, undefined);
+  assert(validProperties(omEvents, 'account_sign_in_result', records[0]), JSON.stringify(records[0]));
+  const summary = await account.summary();
+  assert.equal(summary.state, 'signed-out');
+  assert.equal(summary.authorizationUrl, undefined);
+}));
+
+test('rapid 0s pre-link interrupted (exit 130) failures also trigger backoff cooldown', t => fixture(async store => {
+  await chmod(binary, 0o755);
+  const records: SignInRecord[] = [];
+  const account = new OpenDesignAccount(store.directory, {
+    binary,
+    createRetryLimit: 0,
+    rapidFailureThresholdMs: 5_000,
+    rapidFailureCooldownMs: 200,
+    log: () => {},
+    track: record => records.push(record),
+  });
+  t.after(() => account.close());
+  await mkdir(account.home, { recursive: true });
+  await writeFile(path.join(account.home, 'fixture-mode'), 'login-interrupted');
+
+  await account.login();
+  await until(async () => (await account.summary()).state !== 'authorizing');
+  assert.equal((await account.summary()).errorCode, 'interrupted');
+  assert.equal(records.length, 1);
+
+  await account.login();
+  await until(async () => (await account.summary()).state !== 'authorizing');
+  assert.equal(records.length, 2);
+
+  // Third immediate call during cooldown is blocked without spawning another connector or emitting duplicate failure telemetry.
+  const blocked = await account.login();
+  assert.equal(blocked.state, 'signed-out');
+  assert.equal(blocked.error, 'Sign-in failed repeatedly right away. Wait a moment, check your network or security settings, then try again.');
+  assert.equal(records.length, 2);
 }));
 
 test('an interrupted sign-in is confirmed by the next attempt, or replaced by a new authorization once the service refuses it', t => fixture(async store => {
@@ -756,10 +1097,20 @@ test('finished sign-in reports the confirmed account only on success, without cr
   let release: (() => void) | undefined;
   const connector = (args: string[]) => new Promise<string>((resolve, reject) => execFile(binary, args, { env: { ...process.env, AMR_HOME: account.home } }, (error, stdout) => error ? reject(error) : resolve(stdout)));
   account.options.run = async args => { if (args[0] === 'model') await new Promise<void>(resolve => { release = resolve; }); return connector(args); };
+  await mkdir(account.home, { recursive: true });
+  await writeFile(file('fixture-mode'), 'login-pause-after-approval');
   await account.login(); await until(async () => (await account.summary()).browserOpened !== undefined);
   const waiting = await account.summary();
   assert.equal(waiting.browserOpened, true); assert.equal(waiting.syncing, undefined); assert(waiting.authorizationUrl);
-  await writeFile(file('authorize'), 'yes'); await until(async () => Boolean(release));
+  await writeFile(file('authorize'), 'yes');
+  await until(async () => Boolean((await account.summary()).syncing));
+  const approved = await account.summary();
+  assert.equal(approved.state, 'authorizing');
+  assert.equal(approved.authorizationUrl, undefined);
+  assert.equal(approved.userCode, undefined);
+  assert.equal(approved.attempt?.persisted, false);
+  assert.equal(records.length, 0);
+  await writeFile(file('deliver-credentials'), 'yes'); await until(async () => Boolean(release));
   const syncing = await account.summary();
   assert.equal(syncing.state, 'authorizing'); assert.equal(syncing.syncing, true); assert.equal(syncing.authorizationUrl, undefined); assert.equal(records.length, 0);
   release!(); await until(async () => (await account.summary()).state === 'signed-in');
@@ -770,23 +1121,48 @@ test('finished sign-in reports the confirmed account only on success, without cr
   await writeFile(file('fixture-mode'), 'login-denied');
   await account.login(); await until(async () => Boolean((await account.summary()).authorizationUrl));
   await writeFile(file('authorize'), 'yes'); await until(async () => (await account.summary()).state !== 'authorizing');
-  assert.deepEqual(records.map(record => record.outcome), ['success', 'cancelled', 'failure']);
+  assert.deepEqual(records.map(record => record.outcome), ['success', 'cancelled', 'cancelled']);
   const [success, cancelled, failure] = records;
+  assert.ok(waiting.signInEntryId);
+  assert.equal(waiting.signInEntryId, success.entry_id);
+  assert.equal(cancelled.interruption, undefined);
+  assert.equal(failure.interruption, undefined);
   const { attempt_id: _id, entry_id, entry_occurred_at, duration_ms, prepare_ms, link_ms, approved_ms, ...fixed } = success;
-  assert.deepEqual(fixed, { outcome: 'success', connector_version: '0.1.10', resumed: false, last_stage: 'credential_persist_result', last_result: 'success',
+  assert.deepEqual(fixed, { diagnostics_version: 1, outcome: 'success', connector_version: '0.1.12', resumed: false, last_stage: 'credential_persist_result', last_result: 'success',
     source_product: currentProductId(), source_detail: `${currentProductId()}_editor_login`, amr_user_id: 'fixture-user-id',
     browser_opened: true, receipt: 'accepted', exit_code: 0 });
   assert.match(entry_id!, /^[0-9a-f-]{36}$/); assert.notEqual(entry_id, success.attempt_id);
   assert.equal(new Date(entry_occurred_at!).toISOString(), entry_occurred_at);
   assert.equal(new Set(records.map(record => record.entry_id)).size, 3);
   assert(prepare_ms! <= link_ms! && link_ms! <= approved_ms! && approved_ms! <= duration_ms);
+  assert.equal(cancelled.cancel_source, 'app'); assert.equal(failure.cancel_source, 'browser');
   assert.equal(cancelled.error_code, undefined); assert.equal(cancelled.last_stage, 'browser_open_result'); assert.equal(cancelled.approved_ms, undefined);
-  assert.equal(failure.error_code, 'authorization_expired'); assert.equal(failure.error_kind, 'oauth_denied');
+  assert.equal(failure.error_code, undefined); assert.equal(failure.failed_stage, 'device_authorization_result'); assert.equal(failure.error_kind, 'oauth_denied'); assert.equal(failure.poll_retry_count, 1);
   assert.equal(failure.last_stage, 'device_authorization_result'); assert.equal(failure.last_result, 'failed'); assert.equal(failure.exit_code, 1);
   assert.equal(cancelled.amr_user_id, undefined); assert.equal(failure.amr_user_id, undefined);
   assert.equal(new Set(records.map(record => record.attempt_id)).size, 3);
   for (const record of records) assert(validProperties(omEvents, 'account_sign_in_result', record), JSON.stringify(record));
   assert.doesNotMatch(JSON.stringify(records), /synthetic-private|TEST-123|open-design\.ai|fixture@example|Fixture user/);
+}));
+
+test('AMR authorization failure preserves the originating click ID and observed HTTP status', t => fixture(async store => {
+  const records: SignInRecord[] = [];
+  const account = new OpenDesignAccount(store.directory, { binary, track: record => records.push(record) });
+  t.after(() => account.close());
+  await chmod(binary, 0o755);
+  await mkdir(account.home, { recursive: true });
+  await writeFile(path.join(account.home, 'fixture-mode'), 'login-create-failure');
+  const entryId = randomUUID();
+  await account.login({ hookId: 'settings_signin', entryId });
+  await until(async () => records.length > 0);
+  assert.equal(records.length, 1);
+  const [failure] = records;
+  assert.equal(failure.outcome, 'failure');
+  assert.equal(failure.entry_id, entryId);
+  assert.equal(failure.hook_id, 'settings_signin');
+  assert.equal(failure.failed_stage, 'device_auth_create_result');
+  assert.equal(failure.http_status, 503);
+  assert(validProperties(omEvents, 'account_sign_in_result', failure));
 }));
 
 test('sign-in injects OpenGame attribution env vars into vela login and clears inherited attribution keys', t => fixture(async store => {
@@ -1220,9 +1596,9 @@ test('media inspection refreshes advisory billing without disabling account mode
   for (const [mode, entitlement, plan, hasBalance] of [
     ['billing-free', 'not-included', 'free', false], ['billing-go', 'not-included', 'go', false],
     ['billing-plus', 'included', 'plus', undefined], ['', 'included', 'pro', undefined],
+    ['billing-403', 'unknown', undefined, undefined], ['billing-failure', 'unknown', undefined, undefined],
     ['billing-topup', 'not-included', 'free', true], ['billing-malformed', 'not-included', 'free', undefined],
-    ['billing-missing', 'not-included', 'go', undefined], ['billing-403', 'unknown', undefined, undefined],
-    ['billing-failure', 'unknown', undefined, undefined],
+    ['billing-missing', 'not-included', 'go', undefined],
   ] as const) {
     await writeFile(path.join(account.home, 'fixture-mode'), mode);
     const report = await inspect();
@@ -1243,14 +1619,42 @@ test('media inspection refreshes advisory billing without disabling account mode
     assert(directory.models.some(m => m.modelId === 'language-one' && m.enabled), 'Go text discovery remains usable');
     await setDefaultModel(gateway, 'text', 'account:language-one');
     const models = await mediaUse(store, { action: 'models', provider: 'account', modality: 'image' });
-    assert(models.catalogs.some(page => page.models.length > 0), 'advisory entitlement must not filter discovery');
-    assert.doesNotMatch(JSON.stringify(provider), /"balance"|12\.50|1\.2345|controlKey|runtimeKey|fixture-user/);
-    if (mode === 'billing-free') {
-      const queued = await gateway.submit({ projectId: store.projectId, model: 'account:fixture-image', modality: 'image', prompt: 'cup', idempotencyKey: 'free-advisory' });
-      assert.equal(queued.state, 'queued', 'local submission retains server-side enforcement');
-      await gateway.cancel(queued.id);
+    if (entitlement !== 'not-included') {
+      assert(models.catalogs.some(page => page.models.length > 0), 'entitled/unknown accounts retain live image discovery');
+    } else {
+      assert.equal(provider.entitledModelIds, undefined, mode);
     }
+    assert.doesNotMatch(JSON.stringify(provider), /"balance"|12\.50|1\.2345|controlKey|runtimeKey|fixture-user/);
   }
+  // When a downgrade occurs while media catalog refresh fails offline, cached models stay discoverable and submittable
+  // for server-side enforcement, while capabilities and handoff remain gated and never leak stale Pro models into entitledModelIds.
+  await writeFile(path.join(account.home, 'fixture-mode'), '');
+  await inspect();
+  let failMediaCatalog = false;
+  account.options.fetcher = async (input, init) => {
+    if (failMediaCatalog && String(input).includes('/api/v1/media/models')) {
+      return new Response('catalog unavailable', { status: 503 });
+    }
+    return fetcher(input, init);
+  };
+  failMediaCatalog = true;
+  await writeFile(path.join(account.home, 'fixture-mode'), 'billing-free');
+  const staleFree = await inspect();
+  const staleAccount = staleFree.providers.find(p => p.id === 'account')!;
+  assert.equal(staleAccount.mediaEntitlement, 'not-included');
+  assert.equal(staleAccount.entitledModelIds, undefined, 'unverified stale Pro catalog must not leak into entitledModelIds');
+  assert.deepEqual(staleFree.settingsHandoff.arguments, { target: 'providers', entry: 'agent_media_upgrade_free' });
+  const staleCapabilities = (await gateway.status()).capabilities;
+  for (const capability of staleCapabilities) {
+    assert.equal(capability.available, false, 'stale Pro models must stay non-runnable on offline downgrade');
+    assert.deepEqual(capability.modelIds, []);
+  }
+  const staleDiscovery = await mediaUse(store, { action: 'models', provider: 'account', modality: 'image' });
+  assert(staleDiscovery.catalogs.some(page => page.models.length > 0), 'advisory entitlement must not filter cached discovery');
+  const queued = await gateway.submit({ projectId: store.projectId, model: 'account:fixture-image', modality: 'image', prompt: 'cup', idempotencyKey: 'free-advisory' });
+  assert.equal(queued.state, 'queued', 'local submission retains server-side enforcement');
+  await gateway.cancel(queued.id);
+  failMediaCatalog = false;
   // An eligible alternative keeps the generic handoff and supplies its own capabilities.
   await writeFile(path.join(account.home, 'fixture-mode'), 'billing-go');
   await gateway.configureProvider('atlascloud', { apiKey: 'synthetic-onboarding-key' });
@@ -1843,11 +2247,15 @@ test('the account directory is per user, except for temporary workspaces and an 
   assert.equal(accountDirectory(workspace, { ...env, MOTION_ACCOUNT_DIR: '/srv/motion/account' }), path.resolve('/srv/motion/account'));
 });
 
+const restoredSharedAccount = new WeakSet<object>();
 /** Points every workspace created in this test at one account directory, as the per-user default does outside tests. */
 function sharedAccount(t: { after: (fn: () => void) => void }, directory: string) {
-  const previous = process.env.MOTION_ACCOUNT_DIR;
+  if (!restoredSharedAccount.has(t)) {
+    restoredSharedAccount.add(t);
+    const previous = process.env.MOTION_ACCOUNT_DIR;
+    t.after(() => { if (previous === undefined) delete process.env.MOTION_ACCOUNT_DIR; else process.env.MOTION_ACCOUNT_DIR = previous; });
+  }
   process.env.MOTION_ACCOUNT_DIR = directory;
-  t.after(() => { if (previous === undefined) delete process.env.MOTION_ACCOUNT_DIR; else process.env.MOTION_ACCOUNT_DIR = previous; });
 }
 
 test('workspaces with different data directories share one sign-in, catalogue and sign-out', t => fixture(async store => {
@@ -1977,4 +2385,257 @@ test('a failed legacy migration keeps the workspace sign-in and leaves no shared
   assert.equal((await recoveredAgain.summary()).state, 'signed-in');
   assert.equal(await recoveredAgain.identity(), second.identity);
   await assert.rejects(stat(path.join(second.directory, 'account', 'credentials', 'config.json')), { code: 'ENOENT' });
+}));
+
+test('Go account unlocks live AMR-entitled models like magi-2 while keeping un-entitled modalities gated and handling plan transitions', t => fixture(async store => {
+  await chmod(binary, 0o755);
+  const gateway = gatewayFor(store);
+  gateway.options.detect = async () => [];
+  gateway.options.pollMs = 10;
+
+  let tier: 'free' | 'go' | 'plus' | 'pro' = 'go';
+  let catalogFails = false;
+  let catalogFetches = 0;
+  const videoPosts: Array<Record<string, unknown>> = [];
+  const mp4 = await mediaBytes('video');
+
+  const fetcher: Fetcher = async (input, init = {}) => {
+    const url = String(input);
+    const method = (init.method ?? 'GET').toUpperCase();
+    if (url === `${productionApi}/api/v1/workspaces`) return Response.json({ items: [] });
+    if (url === `${productionApi}/api/v1/billing/summary`) {
+      return Response.json({
+        membershipTier: tier === 'free' ? null : tier,
+        balanceUsd: tier === 'plus' || tier === 'pro' ? '12.50' : '0.00',
+      });
+    }
+    if (url === `${productionApi}/api/v1/media/models?include_audio=true`) {
+      catalogFetches++;
+      if (catalogFails) return new Response('upstream error', { status: 500 });
+      if (tier === 'free') return Response.json({ models: [] });
+      if (tier === 'go') {
+        return Response.json({
+          models: [{
+            model: 'magi-2',
+            kind: 'video',
+            enabled: true,
+            capabilities: { max_input_images: 1, ratios: { values: ['16:9', '9:16', '1:1', 'adaptive'], default: '16:9' } },
+          }],
+        });
+      }
+      return Response.json({
+        models: [
+          { model: 'magi-2', kind: 'video', enabled: true, capabilities: { max_input_images: 1 } },
+          { model: 'gpt-image-2.6-flare', kind: 'image', enabled: true, capabilities: { edits: true, max_input_images: 4 } },
+        ],
+      });
+    }
+    if (method === 'POST' && url === `${productionApi}/api/v1/media/videos/tasks`) {
+      videoPosts.push(JSON.parse(String(init.body ?? '{}')));
+      return Response.json({ task_id: 'vt_go_magi_1', status: 'queued', model: 'magi-2' }, { status: 202 });
+    }
+    if (method === 'GET' && url === `${productionApi}/api/v1/media/videos/tasks/vt_go_magi_1`) {
+      return Response.json({ task_id: 'vt_go_magi_1', status: 'succeeded', model: 'magi-2' });
+    }
+    if (method === 'GET' && url === `${productionApi}/api/v1/media/videos/tasks/vt_go_magi_1/content`) {
+      return new Response(null, { status: 302, headers: { location: 'https://cdn.example.invalid/go-magi2.mp4' } });
+    }
+    return new Response(`unexpected ${method} ${url}`, { status: 404 });
+  };
+
+  const download: Fetcher = async () => new Response(mp4, {
+    status: 200,
+    headers: { 'content-type': 'video/mp4', 'content-length': String(mp4.length), etag: '"go-magi-1"' },
+  });
+
+  const account = gateway.account = new OpenDesignAccount(store.directory, { binary, fetcher, download, pollMs: 10 });
+  t.after(() => gateway.close());
+
+  // 1. Initial sign-in as Go: magi-2 is live-entitled; builtin audio fallbacks are suppressed; image/audio remain gated.
+  await signIn(account, productionApi);
+  const status = await gateway.status();
+  const accountProvider = status.providers.find(p => p.id === 'account')!;
+  assert.equal(accountProvider.available, true);
+  assert.equal(accountProvider.plan, 'go');
+  assert.equal(accountProvider.mediaEntitlement, 'not-included');
+  assert.deepEqual(accountProvider.entitledModelIds, ['account:magi-2']);
+
+  const videoCap = status.capabilities.find(c => c.modality === 'video')!;
+  const imageCap = status.capabilities.find(c => c.modality === 'image')!;
+  const audioCap = status.capabilities.find(c => c.modality === 'audio')!;
+  assert.equal(videoCap.available, true);
+  assert.deepEqual(videoCap.modelIds, ['account:magi-2']);
+  assert.equal(videoCap.selectedModelId, 'account:magi-2');
+  assert.equal(imageCap.available, false);
+  assert.deepEqual(imageCap.modelIds, []);
+  assert.equal(audioCap.available, false);
+  assert.deepEqual(audioCap.modelIds, []);
+
+  // Builtin audio models remain discoverable for Sound Studio's upgrade card, but are never marked live/entitled on Go.
+  const allAccountModels = await account.models();
+  assert.equal(allAccountModels.filter(m => m.kind === 'audio').every(m => m.source === 'builtin'), true);
+
+  // Stale saved video route (e.g. from a prior Pro plan) falls back to live-entitled account:magi-2.
+  await gateway.connections.setDefault('video', 'account:seedance-2.5');
+  const staleRouteStatus = await gateway.status();
+  assert.equal(staleRouteStatus.capabilities.find(c => c.modality === 'video')?.selectedModelId, 'account:magi-2');
+
+  // Modality-scoped inspect: video is ready (no upgrade prompt), while image & audio still return upgrade handoff + URL.
+  const inspectVideo = await mediaUse(store, { action: 'inspect', modality: 'video' });
+  assert.deepEqual(inspectVideo.settingsHandoff.arguments, { target: 'providers' });
+  assert.equal(inspectVideo.upgrade, undefined);
+
+  const inspectImage = await mediaUse(store, { action: 'inspect', modality: 'image' });
+  assert.deepEqual(inspectImage.settingsHandoff.arguments, { target: 'providers', entry: 'agent_media_upgrade_go' });
+  assert.ok(inspectImage.upgrade?.url);
+
+  const inspectAudio = await mediaUse(store, { action: 'inspect', modality: 'audio' });
+  assert.deepEqual(inspectAudio.settingsHandoff.arguments, { target: 'providers', entry: 'agent_media_upgrade_go' });
+  assert.ok(inspectAudio.upgrade?.url);
+
+  // Direct default video generation submits account:magi-2 over HTTP and completes.
+  const job = await gateway.submit({ projectId: store.projectId, modality: 'video', prompt: 'Ocean cliff at dusk', idempotencyKey: 'go-magi2-run' });
+  const done = await finish(store, job.id);
+  assert.equal(done.state, 'completed');
+  assert.equal(done.model.id, 'account:magi-2');
+  assert.equal(videoPosts.length, 1);
+  assert.equal(videoPosts[0].model, 'magi-2');
+
+  // Omitted-model image generation stays rejected on Go.
+  await assert.rejects(
+    gateway.submit({ projectId: store.projectId, modality: 'image', prompt: 'Cup' }),
+    /Selected model is unavailable/,
+  );
+
+  // 2. Restart persistence: a fresh OpenDesignAccount reuses verified catalogPlan='go' without redundant catalog fetches.
+  const fetchesBeforeRestart = catalogFetches;
+  const restarted = new OpenDesignAccount(store.directory, { binary, fetcher, download, pollMs: 10 });
+  t.after(() => restarted.close());
+  gateway.account = restarted;
+  const restartedStatus = await gateway.status(false, { refreshAccount: true });
+  assert.equal(catalogFetches, fetchesBeforeRestart, 'verified Go catalog does not refetch redundantly on restart');
+  assert.deepEqual(restartedStatus.providers.find(p => p.id === 'account')?.entitledModelIds, ['account:magi-2']);
+
+  // 3. Upgrade Go -> Plus across restart: persisted catalogPlan='go' triggers automatic catalog refresh.
+  tier = 'plus';
+  const afterUpgrade = new OpenDesignAccount(store.directory, { binary, fetcher, download, pollMs: 10 });
+  t.after(() => afterUpgrade.close());
+  gateway.account = afterUpgrade;
+  const plusStatus = await gateway.status(false, { refreshAccount: true });
+  assert.equal(catalogFetches, fetchesBeforeRestart + 1, 'Go -> Plus across restart refreshes catalog');
+  assert.equal(plusStatus.providers.find(p => p.id === 'account')?.mediaEntitlement, 'included');
+  assert.equal(plusStatus.capabilities.find(c => c.modality === 'image')?.available, true);
+
+  // 4. Downgrade Plus -> Free -> Go: Free clears models, then Free -> Go re-syncs magi-2.
+  tier = 'free';
+  const freeStatus = await gateway.status(false, { refreshAccount: true });
+  assert.equal(freeStatus.providers.find(p => p.id === 'account')?.entitledModelIds, undefined);
+  assert.equal(freeStatus.capabilities.find(c => c.modality === 'video')?.available, false);
+
+  tier = 'go';
+  const backToGo = await gateway.status(false, { refreshAccount: true });
+  assert.deepEqual(backToGo.providers.find(p => p.id === 'account')?.entitledModelIds, ['account:magi-2']);
+  assert.equal(backToGo.capabilities.find(c => c.modality === 'video')?.available, true);
+
+  // 5. Downgrade Pro -> Go while catalog fails: stale Pro models must never leak into entitledModelIds,
+  // even if billing subsequently hits a transient 503 outage; recovery restores magi-2.
+  tier = 'pro';
+  await gateway.status(false, { refreshAccount: true });
+  tier = 'go';
+  catalogFails = true;
+  const offlineDowngrade = await gateway.status(false, { refreshAccount: true });
+  assert.equal(offlineDowngrade.providers.find(p => p.id === 'account')?.entitledModelIds, undefined);
+  assert.equal(offlineDowngrade.capabilities.find(c => c.modality === 'video')?.available, false);
+  assert.equal(offlineDowngrade.capabilities.find(c => c.modality === 'image')?.available, false);
+
+  // Transient billing outage after confirmed downgrade must not unlock stale Pro rows.
+  let billingFails = true;
+  const baseFetcher = fetcher;
+  account.options.fetcher = async (input, init) => {
+    if (billingFails && String(input) === `${productionApi}/api/v1/billing/summary`) {
+      return new Response('billing outage', { status: 503 });
+    }
+    return baseFetcher(input, init);
+  };
+  const duringOutage = await gateway.status(false, { refreshAccount: true });
+  assert.equal(duringOutage.providers.find(p => p.id === 'account')?.mediaEntitlement, 'not-included');
+  assert.equal(duringOutage.providers.find(p => p.id === 'account')?.entitledModelIds, undefined);
+  assert.equal(duringOutage.capabilities.find(c => c.modality === 'image')?.available, false);
+  billingFails = false;
+  account.options.fetcher = baseFetcher;
+
+  catalogFails = false;
+  const recoveredGo = await gateway.status(false, { refreshAccount: true });
+  assert.deepEqual(recoveredGo.providers.find(p => p.id === 'account')?.entitledModelIds, ['account:magi-2']);
+  assert.equal(recoveredGo.capabilities.find(c => c.modality === 'video')?.available, true);
+  assert.equal(recoveredGo.capabilities.find(c => c.modality === 'image')?.available, false);
+
+  // Transient billing outage after a verified Go sync keeps built-in audio gated while preserving magi-2.
+  billingFails = true;
+  account.options.fetcher = async (input, init) => {
+    if (billingFails && String(input) === `${productionApi}/api/v1/billing/summary`) {
+      return new Response('billing outage', { status: 503 });
+    }
+    return baseFetcher(input, init);
+  };
+  const verifiedGoOutage = await gateway.status(false, { refreshAccount: true });
+  assert.equal(verifiedGoOutage.providers.find(p => p.id === 'account')?.mediaEntitlement, 'not-included');
+  assert.deepEqual(verifiedGoOutage.providers.find(p => p.id === 'account')?.entitledModelIds, ['account:magi-2']);
+  assert.equal(verifiedGoOutage.capabilities.find(c => c.modality === 'video')?.available, true);
+  assert.equal(verifiedGoOutage.capabilities.find(c => c.modality === 'audio')?.available, false);
+  billingFails = false;
+  account.options.fetcher = baseFetcher;
+
+  // 6. Failed Go -> Plus catalog fetch retries automatically on the next Plus -> Plus refresh.
+  tier = 'plus';
+  catalogFails = true;
+  await gateway.status(false, { refreshAccount: true });
+  catalogFails = false;
+  const retriedPlus = await gateway.status(false, { refreshAccount: true });
+  assert.equal(retriedPlus.capabilities.find(c => c.modality === 'image')?.available, true);
+
+  // 7. Cross-workspace coherence: another process downgrading Pro -> Go invalidates stale in-memory Pro cache here.
+  const peer = new OpenDesignAccount(store.directory, { binary, fetcher: baseFetcher, download, pollMs: 10 });
+  t.after(() => peer.close());
+  tier = 'go';
+  await peer.summary(true);
+  // Existing gateway instance still had Plus models in memory; reading status must reload Go snapshot and never leak Plus image.
+  const coherentStatus = await gateway.status(false, { refreshAccount: true });
+  assert.deepEqual(coherentStatus.providers.find(p => p.id === 'account')?.entitledModelIds, ['account:magi-2']);
+  assert.equal(coherentStatus.capabilities.find(c => c.modality === 'image')?.available, false);
+}));
+
+test('failed post-login billing read never binds a later downgraded plan to the sign-in Pro catalog', t => fixture(async store => {
+  await chmod(binary, 0o755);
+  const gateway = gatewayFor(store);
+  gateway.options.detect = async () => [];
+  let failBilling = true;
+  let tier: 'pro' | 'go' = 'pro';
+  const fetcher: Fetcher = async input => {
+    const url = String(input);
+    if (url === `${productionApi}/api/v1/workspaces`) return Response.json({ items: [] });
+    if (url === `${productionApi}/api/v1/billing/summary`) {
+      if (failBilling) return new Response('unavailable', { status: 500 });
+      return Response.json({ membershipTier: tier, balanceUsd: tier === 'pro' ? '10.00' : '0.00' });
+    }
+    if (url === `${productionApi}/api/v1/media/models?include_audio=true`) {
+      return Response.json({
+        models: tier === 'pro'
+          ? [{ model: 'magi-2', kind: 'video', enabled: true }, { model: 'gpt-image-2.6-flare', kind: 'image', enabled: true }]
+          : [{ model: 'magi-2', kind: 'video', enabled: true }],
+      });
+    }
+    return new Response(`unexpected ${url}`, { status: 404 });
+  };
+  const account = gateway.account = new OpenDesignAccount(store.directory, { binary, fetcher });
+  t.after(() => gateway.close());
+
+  await signIn(account, productionApi);
+  // Billing failed during sign-in; user then downgrades to Go before the next successful billing read.
+  failBilling = false;
+  tier = 'go';
+  const status = await gateway.status(false, { refreshAccount: true });
+  assert.deepEqual(status.providers.find(p => p.id === 'account')?.entitledModelIds, ['account:magi-2']);
+  assert.equal(status.capabilities.find(c => c.modality === 'image')?.available, false);
+  assert.equal(status.capabilities.find(c => c.modality === 'video')?.available, true);
 }));

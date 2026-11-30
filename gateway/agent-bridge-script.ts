@@ -646,6 +646,8 @@ async function runMain() {
           const onAbort = () => { rpc?.close(); finish(); };
           runController.signal.addEventListener('abort', onAbort, { once: true });
           kill = () => rpc?.close();
+          const codexMessagePhases = new Map();
+          const normalizePhase = raw => (raw === 'commentary' || raw === 'partial_answer' || raw === 'final_answer' ? raw : undefined);
           rpc = new CodexAppRpc(bin, execCwd, async msg => {
             const { method, params: p = {}, id } = msg;
             try {
@@ -668,6 +670,9 @@ async function runMain() {
                 await sendEvent(dispatch.runId, { type: 'status.update', phase: 'thinking' });
               } else if (method === 'item/reasoning/summaryTextDelta' || method === 'item/reasoning/textDelta') {
                 await sendEvent(dispatch.runId, { type: 'reasoning.delta', messageId: String(p.itemId || 'reasoning'), delta: String(p.delta ?? '') });
+              } else if (method === 'item/started' && p.item?.type === 'agentMessage') {
+                const phase = normalizePhase(p.item.phase);
+                if (phase && p.item.id) codexMessagePhases.set(String(p.item.id), phase);
               } else if (method === 'item/started' && p.item && ['commandExecution', 'fileChange', 'webSearch'].includes(p.item.type)) {
                 const it = p.item;
                 await sendEvent(dispatch.runId, {
@@ -677,9 +682,14 @@ async function runMain() {
                   args: it.type === 'commandExecution' ? { command: it.command } : it.type === 'webSearch' ? { query: it.query } : { changes: it.changes },
                 });
               } else if (method === 'item/agentMessage/delta') {
-                await sendEvent(dispatch.runId, { type: 'message.delta', messageId: String(p.itemId || 'assistant'), delta: String(p.delta ?? '') });
+                const msgId = String(p.itemId || 'assistant');
+                const phase = codexMessagePhases.get(msgId);
+                await sendEvent(dispatch.runId, { type: 'message.delta', messageId: msgId, delta: String(p.delta ?? ''), ...(phase ? { phase } : {}) });
               } else if (method === 'item/completed' && p.item?.type === 'agentMessage') {
-                await sendEvent(dispatch.runId, { type: 'message.complete', messageId: String(p.item.id || 'assistant'), text: String(p.item.text ?? '') });
+                const msgId = String(p.item.id || 'assistant');
+                const phase = normalizePhase(p.item.phase) ?? codexMessagePhases.get(msgId);
+                codexMessagePhases.delete(msgId);
+                await sendEvent(dispatch.runId, { type: 'message.complete', messageId: msgId, text: String(p.item.text ?? ''), ...(phase ? { phase } : {}) });
               } else if (method === 'item/completed' && p.item?.type === 'reasoning') {
                 const summaryParts = Array.isArray(p.item.summary) ? p.item.summary.map(s => String(s?.text ?? s ?? '')).filter(Boolean) : [];
                 const contentParts = Array.isArray(p.item.content) ? p.item.content.map(c => String(c?.text ?? c ?? '')).filter(Boolean) : [];

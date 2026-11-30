@@ -36,11 +36,11 @@ Design 3D controls, space, and visuals from **player intuition first** so every 
 
 - **Unified spatial & physical self-consistency:**
   - All traversal modes (walk, sprint, jump, flight, vehicles) respect solid world boundaries — never skip collision in flight or let actors pass cleanly through other actors, solid props (pillars, barriers, trees, bollards) or terrain.
-  - Vertical transitions match intuition: avoid jarring unintentional auto-climbing over tall obstacles, and resolve wall/barrier contact with smooth tangential sliding rather than dead stops or trapped geometry.
+  - Vertical transitions match intuition: avoid jarring unintentional auto-climbing over tall obstacles, and resolve wall/barrier contact with smooth tangential sliding rather than dead stops or trapped geometry. Reuse `./vendor/CollisionProbe.js` (`CollisionProbe`) for triangle/sphere-sweep world collision instead of ad-hoc AABB checks.
   - Keep entity coordinates and velocities finite (`NaN`/`Infinity` guards on AI, physics and spawn defaults) and damp knocked/dynamic objects to rest.
 - **Build spaces for both actor AND camera:**
   - Any enterable structure, doorway, bridge clearance, or vehicle interior must be sized from the player's collision volume plus third-person camera clearance (flush thresholds, unobstructed interiors/clearances).
-  - Camera follow stays smoothly damped with a stable horizon; inside tight interiors or vehicles, clamp or pull the camera within local bounds so it never clips through walls/pillars or blocks the sightline.
+  - Camera follow stays smoothly damped with a stable horizon; inside tight interiors or vehicles, clamp or pull the camera within local bounds so it never clips through walls/pillars or blocks the sightline (reuse `./vendor/GameFeel.js` `CameraRig` with static `occlusionTargets` where fitting).
   - Adapt portrait (`aspect < 1`) FOV/distance on startup and resize so the hero, focal objective, and surroundings remain framed without dead margins.
 - **Combat, steering & visual readability:**
   - Aim/melee offers fair forgiveness (mild hitbox/reticle magnetism), immediate hit confirmation (< 50 ms flash + audio + reaction), and automatic recoil/drift recovery.

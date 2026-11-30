@@ -6,6 +6,7 @@ import path from 'node:path';
 import { tmpdir } from 'node:os';
 import puppeteer, { type HTTPRequest, type Page } from 'puppeteer-core';
 import { fixture } from './fixtures.ts';
+import { assertCampaignLaunchModalAbsent, suppressCampaignLaunchModal } from './fixtures/campaign-modal.ts';
 import { startServer } from '../server.ts';
 import { reviewComments } from '../review-comments.ts';
 
@@ -169,8 +170,10 @@ test('real review workflow preserves element context, clipboard fallback and Age
       if (!localStorage.getItem('hf-studio-ui-preferences')) localStorage.setItem('hf-studio-ui-preferences', JSON.stringify({ theme: 'light' }));
     });
     const origin = (await running.info()).previewUrl;
+    await suppressCampaignLaunchModal(page, origin);
     await page.goto(`${origin}/#project/project`, { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('[data-studio-control="playback"]:not(:disabled)', { timeout: 60_000 });
+    await assertCampaignLaunchModalAbsent(page);
     await page.waitForFunction(() => Number(document.querySelector('[data-timeline-element-count]')?.getAttribute('data-timeline-element-count')) > 0);
     // The header must contain every action, even with a project sidebar and narrow CSS viewport.
     for (const width of [1920, 1440, 1024, 840, 640, 480]) {

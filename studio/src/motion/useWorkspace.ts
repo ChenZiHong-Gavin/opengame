@@ -15,11 +15,36 @@ type Job = { id: string; state: 'pending' | 'running' | 'completed' | 'failed'; 
 export type WorkspaceStatus = { revision: string; projectId: string; projectTitle: string; exportJob: Job | null; sessionId?: string;
   historyRestoreError?: { requestId: string; message: string } | null };
 export type ProjectCatalog = { activeId: string; projects: SavedProject[]; sessions?: CreativeSession[]; activeSessionId?: string };
+export type MotionApiError = Error & {
+  status?: number;
+  code?: string;
+  errorCode?: string;
+  sessionExpired?: boolean;
+};
+
 export async function motionApi<T>(path: string, init?: RequestInit, projectId?: string): Promise<T> {
   const response = await diagnosticFetch((path.startsWith('/sessions') || path.startsWith('/modes') ? '/design-api' : '/motion-api') + path
     + (projectId ? (path.includes('?') ? '&' : '?') + 'projectId=' + encodeURIComponent(projectId) : ''), init);
-  const data = await response.json();
-  if (!response.ok) throw new Error(data.error || '本地工作室连接失败');
+  let data: Record<string, unknown> = {};
+  try {
+    const parsed = await response.json();
+    if (parsed && typeof parsed === 'object') data = parsed as Record<string, unknown>;
+  } catch {
+    // Non-JSON error body from gateway or proxy.
+  }
+  if (!response.ok) {
+    const message = typeof data.error === 'string' && data.error.trim()
+      ? data.error
+      : typeof data.message === 'string' && data.message.trim()
+        ? data.message
+        : '本地工作室连接失败';
+    const error: MotionApiError = new Error(message);
+    error.status = response.status;
+    if (typeof data.code === 'string' && data.code.trim()) error.code = data.code.trim();
+    if (typeof data.errorCode === 'string' && data.errorCode.trim()) error.errorCode = data.errorCode.trim();
+    if (typeof data.sessionExpired === 'boolean') error.sessionExpired = data.sessionExpired;
+    throw error;
+  }
   return data as T;
 }
 export function navigateWorkspace(url: string, replace = false) {

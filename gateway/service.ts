@@ -4,12 +4,12 @@ import { copyFile, link, lstat, mkdir, open, readFile, readdir, rename, rm, writ
 import path from 'node:path';
 import type { OmTracking } from '../shared/tracking.ts';
 import { WorkspaceStore } from '../workspace.ts';
-import { accountResumableMedia, legacyRemoteTerminal, modelReferenceLimit, resumableJob, mediaProviders, modalities, type Agent, type GenerateInput, type GenerationJob, type GatewayStatus, type Model, type Modality, type ProviderId, type ProviderState } from '../shared/gateway.ts';
+import { accountResumableMedia, isModelRunnableOnProvider, legacyRemoteTerminal, modelReferenceLimit, resumableJob, mediaProviders, modalities, type Agent, type GenerateInput, type GenerationJob, type GatewayStatus, type Model, type Modality, type ProviderId, type ProviderState } from '../shared/gateway.ts';
 import { builtinModels, discoverModels, modelKey, providerIds, providerLabels, validModelId } from './catalog.ts';
 import { detectAgents, generateCodexImage } from './agents.ts';
 import { downloadMedia, mediaType, publicProviderFetch, ProviderError, retryRead, type Fetcher } from './network.ts';
 import { providerAdapters, waveSpeedModels } from './providers.ts';
-import { cloudModels } from './opendesign.ts';
+import { cloudModels, productionApi } from './opendesign.ts';
 import { ProviderConnections, type GatewayConfig } from './connections.ts';
 import { isGatewayProvider, isMediaProvider, registeredProvider } from '../shared/provider-registry.ts';
 import { compatibleProvider } from './compatible.ts';
@@ -17,7 +17,7 @@ import { OpenDesignAccount } from './account.ts';
 import { accountMediaState } from './account-media.ts';
 import { AssetLibrary } from './asset-library.ts';
 import { requireLibraryMediaRuntime } from './asset-probe.ts';
-import { generationOptions, resolveGenerationParameters, validateGenerationOptions } from '../shared/generation-options.ts';
+import { assertOpenDesignMediaRequestParameters, generationOptions, resolveGenerationParameters, validateGenerationOptions } from '../shared/generation-options.ts';
 import { loadRegistry, toOpenMotionGenerationOptions } from '../packages/multimodal-models/src/query.ts';
 import { audioAssetTitle, classifyAudioKind } from '../shared/audio-kind.ts';
 import {
@@ -29,6 +29,8 @@ import { OPEN_DESIGN_SOURCE_LIMIT_MESSAGE } from './reference-upload.ts';
 import { rankSearchResults } from '../shared/fuzzy-search.ts';
 import { type HostContext } from '../tracking/host.ts';
 import {
+  extractErrorSource,
+  extractHttpStatus,
   extractUpstreamErrorCode,
   mediaGenerationModes,
   normalizeAccountPlan,
@@ -82,12 +84,50 @@ type ResultTelemetry = LiveTimings & {
 /** Queued input-image snapshot; the first keeps its historical name for older jobs. */
 const referenceFile = (index: number, mimeType: string) => (index ? `reference-${index}.` : 'reference.') + (mimeType === 'image/jpeg' ? 'jpg' : mimeType.split('/')[1]);
 
-type Options = { tracking?: OmTracking; fetcher?: Fetcher; detect?: () => Promise<Agent[]>; codex?: typeof generateCodexImage; download?: typeof downloadMedia; pollMs?: number; maxConcurrentJobs?: number };
+type Options = {
+  tracking?: OmTracking; fetcher?: Fetcher; detect?: () => Promise<Agent[]>;
+  codex?: typeof generateCodexImage; download?: typeof downloadMedia;
+  pollMs?: number; maxConcurrentJobs?: number; maxQueueDepth?: number;
+  rateLimitBackoffMs?: number; maxBusyRequeues?: number;
+  agentProbeGraceMs?: number; agentNegativeCacheTtlMs?: number;
+  cloudCatalogTtlMs?: number;
+};
 // 4 keeps OpenDesign Cloud/account batches 2x faster than the previous cap of 2 while staying below Cloud's 5-concurrent per-tier limit.
 // Other providers (local Codex CLI and BYOK APIs without verified higher concurrency limits) remain capped at 2.
 const DEFAULT_MAX_CONCURRENT_JOBS = 4;
 const DEFAULT_MAX_CONCURRENT_OTHER_JOBS = 2;
+// Game asset batches routinely enqueue dozens of images and audio cues at once while active workers stay bounded by concurrency slots.
+export const DEFAULT_MAX_QUEUE_DEPTH = 100;
+const MAX_CONFIGURED_QUEUE_DEPTH = 500;
+const DEFAULT_RATE_LIMIT_BACKOFF_MS = 2000;
+const MAX_RATE_LIMIT_BACKOFF_MS = 15_000;
+const MAX_RETRY_AFTER_COOLDOWN_MS = 60_000;
+const DEFAULT_MAX_BUSY_REQUEUES = 3;
+const MAX_CONFIGURED_BUSY_REQUEUES = 5;
+const LANE_THROTTLE_IDLE_TTL_MS = 60_000;
+const AGENT_CACHE_AVAILABLE_TTL_MS = 30_000;
+const DEFAULT_AGENT_NEGATIVE_CACHE_TTL_MS = 3_000;
+const DEFAULT_AGENT_PROBE_GRACE_MS = 120_000;
+const DEFAULT_CLOUD_CATALOG_TTL_MS = 5 * 60_000;
+const CLOUD_MISS_RECHECK_COOLDOWN_MS = 30_000;
+const BUSY_UPSTREAM_CODES = new Set([
+  'server_busy',
+  'upstream_capacity_unavailable',
+  'upstream_rate_limited',
+  'provider_concurrency_exceeded',
+  'rate_limit_exceeded',
+  'tier_limit_exceeded',
+  'video_concurrency_limit_exceeded',
+]);
 const isOpenDesignConcurrencyProvider = (provider: string) => provider === 'opendesign' || provider === 'account';
+const jobLane = (job: Pick<GenerationJob, 'model' | 'modality'>) => `${job.model.provider}:${job.modality}`;
+type LaneThrottleState = {
+  consecutiveHits: number;
+  cooldownUntil: number;
+  maxConcurrent: number;
+  triggeredAt: number;
+  triggeredAfterSeq: number;
+};
 type SavedOutput = { path: string; mimeType: string; bytes: number; sha256: string };
 const saveUnavailable = 'SAVE_NOT_AVAILABLE: retained outputs are missing, changed or unreadable; no model request was made';
 const hash = (value: string | Buffer) => createHash('sha256').update(value).digest('hex');
@@ -132,23 +172,221 @@ function resolveRegistryGenerationOptions(model: Model) {
   }
 }
 
+export async function installProjectOutputFile(
+  snapshot: string,
+  target: string,
+  expected: { bytes: number; sha256: string },
+  linkFn: typeof link = link,
+) {
+  const verifyExistingTarget = async () => {
+    const existing = await open(target, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    try {
+      const info = await existing.stat();
+      if (!info.isFile() || info.size !== expected.bytes || hash(await existing.readFile()) !== expected.sha256) {
+        throw new Error('Project output changed; refusing to overwrite it');
+      }
+    } finally {
+      await existing.close();
+    }
+  };
+  const writeExclusiveNoLink = async () => {
+    let handle: Awaited<ReturnType<typeof open>> | undefined;
+    try {
+      handle = await open(target, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o666);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+        await verifyExistingTarget();
+        return;
+      }
+      throw error;
+    }
+    try {
+      const payload = await readFile(snapshot);
+      await handle.writeFile(payload);
+    } catch (writeError) {
+      await handle.close().catch(() => {});
+      await rm(target, { force: true }).catch(() => {});
+      throw writeError;
+    }
+    await handle.close();
+  };
+  const isNoHardlinkCode = (code?: string) => code === 'EPERM' || code === 'ENOSYS' || code === 'ENOTSUP';
+  try {
+    await linkFn(snapshot, target);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'EEXIST') {
+      await verifyExistingTarget();
+    } else if (code === 'EXDEV') {
+      // Stage onto the target filesystem first, then hardlink atomically so a crash/ENOSPC mid-copy
+      // can never leave a truncated file at `target` that permanently breaks retry_save.
+      const staged = path.join(path.dirname(target), `.${path.basename(target)}.${randomUUID()}.tmp`);
+      try {
+        await copyFile(snapshot, staged);
+        try {
+          await linkFn(staged, target);
+        } catch (stageError) {
+          const stageCode = (stageError as NodeJS.ErrnoException).code;
+          if (stageCode === 'EEXIST') {
+            await verifyExistingTarget();
+          } else if (isNoHardlinkCode(stageCode)) {
+            await writeExclusiveNoLink();
+          } else {
+            throw stageError;
+          }
+        }
+      } finally {
+        await rm(staged, { force: true });
+      }
+    } else if (isNoHardlinkCode(code)) {
+      await writeExclusiveNoLink();
+    } else {
+      throw error;
+    }
+  }
+}
+
 export class ModelGateway {
   store: WorkspaceStore;
   options: Options;
   root: string;
   connections: ProviderConnections;
   account: OpenDesignAccount;
-  active = new Map<string, { controller: AbortController; done: Promise<void>; snapshotTimings?: () => LiveTimings }>();
+  active = new Map<string, { controller: AbortController; done: Promise<void>; snapshotTimings?: () => LiveTimings; provider: ProviderId; lane: string; claimSeq: number }>();
   private cloudFailure?: { identity: string; time: number };
   private cloudReads = new Map<string, Promise<string | undefined>>();
+  private cloudCatalogVersion = 0;
+  private catalogRevision = 0;
+  get catalogVersion(): number { return this.catalogRevision; }
   private detecting?: Promise<Agent[]>;
-  private agentCache?: { time: number; agents: Agent[] };
+  private agentCache?: { time: number; ttlMs: number; agents: Agent[] };
+  private lastAvailableAgents = new Map<string, { time: number; agent: Agent }>();
+  private laneThrottle = new Map<string, LaneThrottleState>();
+  private claimSeq = 0;
+  private retryTickTimer?: ReturnType<typeof setTimeout>;
+  private retryTickTargetAt?: number;
+  private tickPromise?: Promise<void>;
   private ticking = false;
   private closed = false;
+  private closing = new AbortController();
   constructor(store: WorkspaceStore, options: Options = {}) {
     this.store = store; this.options = options; this.root = path.join(store.directory, 'model-gateway');
     this.connections = new ProviderConnections(store, options.fetcher ?? publicProviderFetch);
     this.account = new OpenDesignAccount(store.directory);
+  }
+  private maxQueueDepth(): number {
+    const configured = this.options.maxQueueDepth;
+    if (typeof configured !== 'number' || !Number.isFinite(configured)) return DEFAULT_MAX_QUEUE_DEPTH;
+    return Math.max(1, Math.min(MAX_CONFIGURED_QUEUE_DEPTH, Math.floor(configured)));
+  }
+  private rateLimitBackoffMs(): number {
+    const configured = this.options.rateLimitBackoffMs;
+    if (typeof configured !== 'number' || !Number.isFinite(configured)) return DEFAULT_RATE_LIMIT_BACKOFF_MS;
+    return Math.max(10, Math.min(MAX_RATE_LIMIT_BACKOFF_MS, Math.floor(configured)));
+  }
+  private maxBusyRequeues(): number {
+    const configured = this.options.maxBusyRequeues;
+    if (typeof configured !== 'number' || !Number.isFinite(configured)) return DEFAULT_MAX_BUSY_REQUEUES;
+    return Math.max(0, Math.min(MAX_CONFIGURED_BUSY_REQUEUES, Math.floor(configured)));
+  }
+  private defaultLaneConcurrency(provider: ProviderId): number {
+    const maxTotal = Math.max(1, Math.min(20, this.options.maxConcurrentJobs ?? DEFAULT_MAX_CONCURRENT_JOBS));
+    return isOpenDesignConcurrencyProvider(provider) ? maxTotal : Math.min(maxTotal, DEFAULT_MAX_CONCURRENT_OTHER_JOBS);
+  }
+  private getActiveLaneThrottle(lane: string, now: number): LaneThrottleState | undefined {
+    const throttle = this.laneThrottle.get(lane);
+    if (!throttle) return undefined;
+    if (now >= throttle.cooldownUntil && now - throttle.triggeredAt > LANE_THROTTLE_IDLE_TTL_MS) {
+      this.laneThrottle.delete(lane);
+      return undefined;
+    }
+    return throttle;
+  }
+  private recordLaneBackpressure(job: Pick<GenerationJob, 'model' | 'modality'>, claimSeq: number, retryAfterMs?: number): number {
+    const now = Date.now();
+    const lane = jobLane(job);
+    const existing = this.getActiveLaneThrottle(lane, now);
+    const sameWave = Boolean(existing && claimSeq <= existing.triggeredAfterSeq);
+    const consecutiveHits = existing ? (sameWave ? existing.consecutiveHits : Math.min(existing.consecutiveHits + 1, 6)) : 1;
+    const baseBackoff = this.rateLimitBackoffMs();
+    const expBackoff = Math.min(baseBackoff * (2 ** (consecutiveHits - 1)), MAX_RATE_LIMIT_BACKOFF_MS);
+    const delayMs = retryAfterMs !== undefined ? Math.max(expBackoff, retryAfterMs) : expBackoff;
+    const cooldownUntil = Math.max(existing?.cooldownUntil ?? 0, now + delayMs);
+    this.laneThrottle.set(lane, {
+      consecutiveHits,
+      cooldownUntil,
+      maxConcurrent: 1,
+      triggeredAt: sameWave && existing ? existing.triggeredAt : now,
+      triggeredAfterSeq: sameWave && existing ? existing.triggeredAfterSeq : this.claimSeq,
+    });
+    return cooldownUntil;
+  }
+  private recordLaneSuccess(job: Pick<GenerationJob, 'model' | 'modality'>, claimSeq: number) {
+    const lane = jobLane(job);
+    const throttle = this.laneThrottle.get(lane);
+    if (!throttle) return;
+    // Only relax backpressure after a job claimed under the throttled regime succeeds,
+    // so an already-in-flight job from the prior burst wave cannot clear a fresh cooldown.
+    if (claimSeq <= throttle.triggeredAfterSeq) return;
+    const defaultCap = this.defaultLaneConcurrency(job.model.provider);
+    if (throttle.consecutiveHits <= 1 || throttle.maxConcurrent + 1 >= defaultCap) {
+      this.laneThrottle.delete(lane);
+      return;
+    }
+    throttle.consecutiveHits = Math.max(1, throttle.consecutiveHits - 1);
+    throttle.maxConcurrent = Math.min(defaultCap, throttle.maxConcurrent + 1);
+    throttle.cooldownUntil = 0;
+    throttle.triggeredAt = Date.now();
+    throttle.triggeredAfterSeq = this.claimSeq;
+  }
+  private classifyBusyFailure(
+    job: Pick<GenerationJob, 'model' | 'providerOrigin'>,
+    error: unknown,
+    current: Pick<GenerationJob, 'remoteId' | 'remoteTerminal' | 'attemptKind'>,
+  ): { isBusy: boolean; canRequeue: boolean; kind?: 'pre_submit_busy' | 'remote_terminal_busy'; retryAfterMs?: number } {
+    const errorSource = extractErrorSource(error);
+    if (errorSource === 'download' || errorSource === 'storage') {
+      return { isBusy: false, canRequeue: false };
+    }
+    const status = extractHttpStatus(error);
+    const upstreamCode = extractUpstreamErrorCode(error);
+    const retryable = error && typeof error === 'object' ? (error as { retryable?: unknown }).retryable === true : false;
+    const rawRetryAfter = error && typeof error === 'object' ? (error as { retryAfterMs?: unknown }).retryAfterMs : undefined;
+    const retryAfterMs = typeof rawRetryAfter === 'number' && Number.isFinite(rawRetryAfter) && rawRetryAfter > 0
+      ? Math.min(rawRetryAfter, MAX_RETRY_AFTER_COOLDOWN_MS)
+      : undefined;
+    const isBusyCode = Boolean(upstreamCode && BUSY_UPSTREAM_CODES.has(upstreamCode));
+    const isPreSubmitBusy = !current.remoteId
+      && ((status === 429 && (!upstreamCode || isBusyCode)) || (status === 503 && isBusyCode));
+    const isRemoteTerminalBusy = Boolean(current.remoteTerminal && isBusyCode && retryable);
+    const isBusy = isPreSubmitBusy || (Boolean(current.remoteTerminal) && isBusyCode) || (status === 429 && (!upstreamCode || isBusyCode));
+    // Never auto-requeue explicit recovery attempts (`resume` must only poll the original task,
+    // never submit a fresh paid generation) or custom third-party Cloud origins whose idempotency
+    // semantics are not controlled by official AMR (`productionApi`).
+    const isInitialAttempt = !current.attemptKind || current.attemptKind === 'initial';
+    const isOfficialOpenDesign = job.model.provider === 'account'
+      || (job.model.provider === 'opendesign' && job.providerOrigin === productionApi);
+    const canRequeue = isInitialAttempt && isOfficialOpenDesign && (isPreSubmitBusy || isRemoteTerminalBusy);
+    return {
+      isBusy,
+      canRequeue,
+      kind: isRemoteTerminalBusy ? 'remote_terminal_busy' : isPreSubmitBusy ? 'pre_submit_busy' : undefined,
+      retryAfterMs,
+    };
+  }
+  private scheduleRetryTick(targetAt: number) {
+    if (this.closed) return;
+    if (this.retryTickTimer && this.retryTickTargetAt !== undefined && this.retryTickTargetAt <= targetAt) return;
+    if (this.retryTickTimer) clearTimeout(this.retryTickTimer);
+    this.retryTickTargetAt = targetAt;
+    const delayMs = Math.max(10, targetAt - Date.now());
+    const timer = setTimeout(() => {
+      this.retryTickTimer = undefined;
+      this.retryTickTargetAt = undefined;
+      if (!this.closed) void this.tick().catch(() => {});
+    }, delayMs);
+    timer.unref?.();
+    this.retryTickTimer = timer;
   }
   config(): Promise<GatewayConfig> { return this.connections.gatewayConfig(); }
   private credential(id: ProviderId) { return this.connections.resolveCredential(id); }
@@ -158,10 +396,56 @@ export class ModelGateway {
     return this.status();
   }
   private cloudOrigin() { return this.connections.baseUrl('opendesign'); }
-  async agents(refresh = false) {
-    if (!refresh && this.agentCache && Date.now() - this.agentCache.time < 30_000) return this.agentCache.agents;
-    if (!this.detecting) this.detecting = (this.options.detect ?? detectAgents)().then(agents => { this.agentCache = { time: Date.now(), agents }; return agents; }).finally(() => { this.detecting = undefined; });
+  private startAgentDetection(): Promise<Agent[]> {
+    if (!this.detecting) {
+      this.detecting = (this.options.detect ?? detectAgents)().then(detected => {
+        const resolvedAt = Date.now();
+        const graceMs = this.options.agentProbeGraceMs ?? DEFAULT_AGENT_PROBE_GRACE_MS;
+        const negTtlMs = this.options.agentNegativeCacheTtlMs ?? DEFAULT_AGENT_NEGATIVE_CACHE_TTL_MS;
+        let usedShortTtl = false;
+        const effective = detected.map(agent => {
+          if (agent.available) {
+            this.lastAvailableAgents.set(agent.id, { time: resolvedAt, agent });
+            return agent;
+          }
+          if (agent.probeTimedOut) {
+            usedShortTtl = true;
+            const prior = this.lastAvailableAgents.get(agent.id);
+            const activeJob = [...this.active.values()].some(entry => entry.provider === agent.id);
+            if (prior && (resolvedAt - prior.time < graceMs || activeJob)) {
+              return prior.agent;
+            }
+            return agent;
+          }
+          // Definitive non-timeout unavailability (logged out, uninstalled, feature disabled):
+          // clear prior availability immediately so genuine sign-out is never masked.
+          this.lastAvailableAgents.delete(agent.id);
+          if (agent.installed && agent.id === 'codex') usedShortTtl = true;
+          return agent;
+        });
+        this.agentCache = {
+          time: resolvedAt,
+          ttlMs: usedShortTtl ? negTtlMs : AGENT_CACHE_AVAILABLE_TTL_MS,
+          agents: effective,
+        };
+        return effective;
+      }).finally(() => { this.detecting = undefined; });
+    }
     return this.detecting;
+  }
+  async agents(refresh = false, options: { staleWhileRevalidate?: boolean } = {}) {
+    const now = Date.now();
+    if (!refresh && this.agentCache) {
+      const age = now - this.agentCache.time;
+      if (age < this.agentCache.ttlMs) return this.agentCache.agents;
+      // When Codex is logged out or recently timed out, keep non-Codex job starts and
+      // Studio polling non-blocking by returning the cached list while refreshing in background.
+      if (options.staleWhileRevalidate && age < AGENT_CACHE_AVAILABLE_TTL_MS) {
+        void this.startAgentDetection().catch(() => {});
+        return this.agentCache.agents;
+      }
+    }
+    return this.startAgentDetection();
   }
   /** Bind private catalogue metadata to its effective credential, origin and configuration generation. */
   private async cloudContext() {
@@ -169,30 +453,78 @@ export class ModelGateway {
     const state = (await this.config()).providers.opendesign;
     return { key, baseUrl, identity: key && baseUrl && state?.enabled !== false ? hash(JSON.stringify([baseUrl, key, state?.catalogRevision])) : undefined };
   }
-  private async cachedCloudModels(): Promise<Model[]> {
-    const context = await this.cloudContext();
-    const cached = await readJson<{ identity?: string; models?: Model[] }>(path.join(this.root, 'cloud-catalog.json'), {});
+  private cloudCatalogTtlMs(): number {
+    const configured = this.options.cloudCatalogTtlMs;
+    return typeof configured === 'number' && Number.isFinite(configured) && configured >= 0
+      ? configured
+      : DEFAULT_CLOUD_CATALOG_TTL_MS;
+  }
+  private async readCloudCatalogFile(): Promise<{ identity?: string; models?: Model[]; fetchedAt?: number }> {
+    return readJson<{ identity?: string; models?: Model[]; fetchedAt?: number }>(path.join(this.root, 'cloud-catalog.json'), {});
+  }
+  private isCloudCatalogFresh(cached: { identity?: string; models?: Model[]; fetchedAt?: number }, identity: string, now = Date.now()): boolean {
+    return cached.identity === identity
+      && Array.isArray(cached.models)
+      && typeof cached.fetchedAt === 'number'
+      && Number.isFinite(cached.fetchedAt)
+      && cached.fetchedAt > 0
+      && now - cached.fetchedAt < this.cloudCatalogTtlMs();
+  }
+  private isCloudFailureCoolingDown(identity: string, now = Date.now()): boolean {
+    return Boolean(this.cloudFailure?.identity === identity && now - this.cloudFailure.time < 30_000);
+  }
+  private async cachedCloudModels(expectedContext?: { identity?: string }): Promise<Model[]> {
+    const context = expectedContext ?? await this.cloudContext();
+    const cached = await this.readCloudCatalogFile();
     return context.identity && cached.identity === context.identity && Array.isArray(cached.models) && (await this.cloudContext()).identity === context.identity ? cached.models : [];
   }
-  private async syncCloudModels(refresh: boolean): Promise<string | undefined> {
+  private async invalidateCloudCatalogModel(modelId: string, expectedIdentity?: string): Promise<void> {
+    if (!expectedIdentity) return;
+    await this.store.lock(async () => {
+      const context = await this.cloudContext();
+      if (this.closed || !context.identity || context.identity !== expectedIdentity) return;
+      const cached = await this.readCloudCatalogFile();
+      if (cached.identity !== expectedIdentity || !Array.isArray(cached.models)) return;
+      // Bump version so an older in-flight syncCloudModels() cannot overwrite this eviction.
+      this.cloudCatalogVersion++;
+      const filtered = cached.models.filter(model => model.id !== modelId);
+      if (filtered.length !== cached.models.length) this.catalogRevision++;
+      await atomic(path.join(this.root, 'cloud-catalog.json'), {
+        identity: expectedIdentity,
+        models: filtered,
+        fetchedAt: 0,
+      });
+    });
+  }
+  private async syncCloudModels(refresh: boolean, options: { respectFailureCooldown?: boolean } = {}): Promise<string | undefined> {
+    if (this.closed) return;
     const context = await this.store.lock(() => this.cloudContext());
-    if (!context.identity) return;
-    const cached = await readJson<{ identity?: string; models?: Model[] }>(path.join(this.root, 'cloud-catalog.json'), {});
-    if (!refresh && cached.identity === context.identity && Array.isArray(cached.models)) return;
-    if (!refresh && this.cloudFailure?.identity === context.identity && Date.now() - this.cloudFailure.time < 30_000) return 'OpenDesign Cloud catalogue unavailable; sync models to retry';
+    if (!context.identity || this.closed) return;
+    const cached = await this.readCloudCatalogFile();
+    if (!refresh && this.isCloudCatalogFresh(cached, context.identity)) return;
+    if ((!refresh || options.respectFailureCooldown) && this.isCloudFailureCoolingDown(context.identity)) {
+      return 'OpenDesign Cloud catalogue unavailable; sync models to retry';
+    }
     const current = this.cloudReads.get(context.identity);
     if (current) return current;
+    const startVersion = this.cloudCatalogVersion;
     const read = (async (): Promise<string | undefined> => {
       try {
-        const models = await cloudModels(context.baseUrl!, context.key, this.options.fetcher ?? publicProviderFetch);
+        const models = await cloudModels(context.baseUrl!, context.key, this.options.fetcher ?? publicProviderFetch, this.closing.signal);
+        if (this.closed) return undefined;
         return await this.store.lock(async () => {
-          if ((await this.cloudContext()).identity !== context.identity) return undefined;
-          await atomic(path.join(this.root, 'cloud-catalog.json'), { identity: context.identity, models });
+          const latestContext = await this.cloudContext();
+          if (this.closed || this.cloudCatalogVersion !== startVersion || latestContext.identity !== context.identity) return undefined;
+          const prev = await this.readCloudCatalogFile();
+          const changed = prev.identity !== context.identity || !Array.isArray(prev.models) || JSON.stringify(prev.models) !== JSON.stringify(models);
+          await atomic(path.join(this.root, 'cloud-catalog.json'), { identity: context.identity, models, fetchedAt: Date.now() });
+          if (changed) this.catalogRevision++;
           this.cloudFailure = undefined;
           return undefined;
         });
       } catch {
-        if ((await this.cloudContext()).identity !== context.identity) return;
+        const latestContext = await this.cloudContext().catch(() => ({ identity: undefined }));
+        if (this.closed || latestContext.identity !== context.identity) return;
         this.cloudFailure = { identity: context.identity, time: Date.now() };
         return 'OpenDesign Cloud catalogue unavailable; only cached models for the current connection and built-in models are shown';
       }
@@ -200,15 +532,69 @@ export class ModelGateway {
     this.cloudReads.set(context.identity, read);
     try { return await read; } finally { this.cloudReads.delete(context.identity); }
   }
+  /** Refresh OpenDesign Cloud's cached model catalogue when stale (or when official AMR has not synced yet). */
+  async ensureCloudCatalogFresh(refresh = false): Promise<string | undefined> {
+    const context = await this.store.lock(() => this.cloudContext());
+    if (!context.identity) return;
+    if (!refresh && context.baseUrl !== productionApi) {
+      const cached = await this.readCloudCatalogFile();
+      if (cached.identity !== context.identity || !Array.isArray(cached.models)) return;
+    }
+    return this.syncCloudModels(refresh);
+  }
+  /** Non-blocking stale-while-revalidate refresh for general discovery paths that must never stall on Cloud I/O. */
+  refreshCloudCatalogBackground(): void {
+    if (!this.closed) void this.ensureCloudCatalogFresh().catch(() => {});
+  }
+  /** Resolve a requested model ID for both `submit()` and `capabilityRun(dryRun: true)` using one authoritative rule. */
+  async resolveSubmitModel(
+    selected: string | undefined,
+    kind: Modality,
+    mode?: string,
+    cloudCtx?: { identity?: string; baseUrl?: string },
+  ): Promise<Model | undefined> {
+    let model = (await this.models()).find(m => m.id === selected && m.modality === kind);
+    if (model || typeof selected !== 'string') return model;
+    const colon = selected.indexOf(':');
+    const provider = colon > 0 ? mediaProviders.find(id => id === selected.slice(0, colon)) : undefined;
+    const modelId = colon > 0 ? selected.slice(colon + 1) : '';
+    if (!provider) return undefined;
+    validModelId(modelId);
+    const effectiveCloud = cloudCtx ?? await this.store.lock(() => this.cloudContext());
+    if (provider === 'opendesign' && effectiveCloud.identity && effectiveCloud.baseUrl === productionApi) {
+      const cached = await this.readCloudCatalogFile();
+      const hasSyncedCatalog = cached.identity === effectiveCloud.identity && Array.isArray(cached.models);
+      if (
+        (!hasSyncedCatalog || !cached.fetchedAt || Date.now() - cached.fetchedAt >= CLOUD_MISS_RECHECK_COOLDOWN_MS)
+        && !this.isCloudFailureCoolingDown(effectiveCloud.identity)
+      ) {
+        await this.syncCloudModels(true, { respectFailureCooldown: true });
+        model = (await this.models()).find(m => m.id === selected && m.modality === kind);
+        if (model) return model;
+      }
+      // Official AMR is authoritative for opendesign:* models; never fabricate an ad-hoc custom row even if discovery failed.
+      return undefined;
+    }
+    return { id: selected, provider, modelId, label: modelId, modality: kind, mode: mode ?? `text-to-${kind}`, source: 'custom' };
+  }
   async models(): Promise<Model[]> {
     const cached = await readJson<Model[]>(path.join(this.root, 'catalog.json'), []);
     const overrides = await this.connections.modelOverrides();
-    const custom = (await this.config()).customModels, compatible = await this.connections.mediaModels(), account = await this.account.mediaModels();
+    const rawCustom = (await this.config()).customModels, compatible = await this.connections.mediaModels(), account = await this.account.mediaModels();
     // Read bound Cloud rows last: no asynchronous work may revive them after this identity check.
-    const cloud = await this.cachedCloudModels();
+    const cloudCtx = await this.cloudContext();
+    const cloud = await this.cachedCloudModels(cloudCtx);
+    const officialCloud = Boolean(cloudCtx.identity && cloudCtx.baseUrl === productionApi);
+    const custom = officialCloud
+      ? rawCustom.filter(model => model.provider !== 'opendesign' || cloud.some(row => row.id === model.id) || builtinModels.some(row => row.id === model.id))
+      : rawCustom;
     return [...new Map([...builtinModels, ...cached.filter(model => model.provider !== 'opendesign'), ...cloud, ...custom, ...compatible, ...account].map(model => [model.id, model])).values()].map(model => {
       const live = cloud.find(row => row.id === model.id);
-      const merged = { ...model, ...overrides[model.id], ...(live ? { supportsImageReference: live.supportsImageReference, maxInputImages: live.maxInputImages, nativeOptions: live.nativeOptions } : {}) };
+      const merged = {
+        ...model,
+        ...overrides[model.id],
+        ...(live ? { modality: live.modality, mode: live.mode, supportsImageReference: live.supportsImageReference, maxInputImages: live.maxInputImages, nativeOptions: live.nativeOptions } : {}),
+      };
       const normalized = ['opendesign', 'account'].includes(merged.provider) && merged.modality === 'image' && merged.supportsImageReference
         ? { ...merged, maxInputImages: modelReferenceLimit(merged) }
         : merged;
@@ -221,7 +607,13 @@ export class ModelGateway {
     if (input.query !== undefined && (typeof input.query !== 'string' || input.query.length > 200)) throw new Error('Invalid model search');
     if (input.refresh !== undefined && typeof input.refresh !== 'boolean') throw new Error('refresh must be boolean');
     const warnings: string[] = [];
-    if (input.provider === 'opendesign' || input.refresh === true && !input.provider) { const warning = await this.syncCloudModels(input.refresh === true); if (warning) warnings.push(warning); }
+    if (input.provider === 'opendesign' || (input.refresh === true && !input.provider)) {
+      const warning = await this.syncCloudModels(input.refresh === true);
+      if (warning) warnings.push(warning);
+    } else if (!input.provider) {
+      // General discovery never blocks on a pending Cloud network read, while still refreshing stale caches asynchronously.
+      this.refreshCloudCatalogBackground();
+    }
     if (input.refresh && input.provider === 'account') await this.account.models(true);
     if (input.refresh && typeof input.provider === 'string' && input.provider !== 'account' && !providerIds.includes(input.provider)) await this.connections.sync(input.provider);
     if (input.refresh) {
@@ -257,7 +649,8 @@ export class ModelGateway {
     const offset = input.offset ?? 0, limit = input.limit ?? 100;
     if (!Number.isInteger(offset) || Number(offset) < 0 || !Number.isInteger(limit) || Number(limit) < 1 || Number(limit) > 100) throw new Error('Invalid model pagination');
     return { models: all.slice(Number(offset), Number(offset) + Number(limit)), total: all.length,
-      nextOffset: Number(offset) + Number(limit) < all.length ? Number(offset) + Number(limit) : null, warnings };
+      nextOffset: Number(offset) + Number(limit) < all.length ? Number(offset) + Number(limit) : null, warnings,
+      catalogVersion: this.catalogRevision, catalogRefreshing: this.cloudReads.size > 0 };
   }
   async registerModel(input: { provider?: unknown; modelId?: unknown; label?: unknown; modality?: unknown; mode?: unknown; defaults?: unknown }) {
     providerId(input.provider); validModelId(input.modelId); modality(input.modality);
@@ -278,7 +671,7 @@ export class ModelGateway {
   async status(refreshAgents = false, options: { refreshAccount?: boolean } = {}): Promise<GatewayStatus> {
     const accountSummary = this.account.summary(options.refreshAccount === true);
     const [config, agents, models, account] = await Promise.all([
-      this.config(), this.agents(refreshAgents),
+      this.config(), this.agents(refreshAgents, { staleWhileRevalidate: !refreshAgents }),
       // A billing refresh can sync newly entitled models before we calculate media capabilities.
       options.refreshAccount ? accountSummary.then(() => this.models()) : this.models(),
       accountSummary,
@@ -303,11 +696,40 @@ export class ModelGateway {
     }));
     providers.push(...await this.connections.states());
     const accountMedia = accountMediaState(account);
-    providers.push({ id: 'account', label: registeredProvider('account')!.label, enabled: account.state === 'signed-in', configured: account.state === 'signed-in', available: account.state === 'signed-in', credentialSource: 'account', verification: 'unverified', ...accountMedia });
-    const mediaProviders = new Set(providers.filter(p => p.available && !(p.id === 'account' && accountMedia.mediaEntitlement === 'not-included')).map(p => p.id));
+    const fallbackNotIncludedPlan = account.state === 'signed-in' && accountMedia.mediaEntitlement === 'unknown'
+      ? await this.account.confirmedNotIncludedPlan()
+      : undefined;
+    const effectiveAccountMedia = fallbackNotIncludedPlan
+      ? { ...accountMedia, mediaEntitlement: 'not-included' as const }
+      : accountMedia;
+    const entitledAccountModelIds = account.state === 'signed-in' && effectiveAccountMedia.mediaEntitlement === 'not-included'
+      ? await this.account.entitledLiveMediaModelIds(fallbackNotIncludedPlan ?? effectiveAccountMedia.plan)
+      : [];
+    providers.push({
+      id: 'account', label: registeredProvider('account')!.label,
+      enabled: account.state === 'signed-in', configured: account.state === 'signed-in', available: account.state === 'signed-in',
+      credentialSource: 'account', verification: 'unverified',
+      ...effectiveAccountMedia,
+      ...(entitledAccountModelIds.length ? { entitledModelIds: entitledAccountModelIds } : {}),
+    });
     const capabilities = modalities.map(kind => {
-      const available = models.filter(model => model.modality === kind && mediaProviders.has(model.provider));
-      const selected = config.routes[kind] ? available.find(m => m.id === config.routes[kind]) : available.find(m => m.mode.startsWith('text-to-'));
+      const available = models.filter(model => model.modality === kind && isModelRunnableOnProvider(model, providers));
+      const routed = config.routes[kind];
+      const staleOpenDesignProvider = routed?.startsWith('account:')
+        ? 'account'
+        : routed?.startsWith('opendesign:')
+          ? 'opendesign'
+          : undefined;
+      const staleOpenDesignRoute = Boolean(
+        staleOpenDesignProvider
+        && !available.some(m => m.id === routed)
+        && available.some(m => m.provider === staleOpenDesignProvider),
+      );
+      const selected = routed && !staleOpenDesignRoute
+        ? available.find(m => m.id === routed)
+        : (staleOpenDesignRoute ? available.find(m => m.provider === staleOpenDesignProvider && m.mode.startsWith('text-to-')) ?? available.find(m => m.provider === staleOpenDesignProvider) : undefined)
+          ?? available.find(m => m.mode.startsWith('text-to-'))
+          ?? available[0];
       return { modality: kind, available: available.length > 0, modelIds: available.map(m => m.id), selectedModelId: selected?.id };
     });
     return { providers, agents, routes: config.routes, capabilities };
@@ -401,6 +823,8 @@ export class ModelGateway {
       reconnectedCount: details.reconnectedCount,
       remoteTerminal: typeof job.remoteTerminal === 'boolean' ? job.remoteTerminal : undefined,
       hasRemoteId: Boolean(job.remoteId),
+      remoteTaskId: job.remoteId,
+      providerOrigin: job.model.provider === 'account' ? productionApi : job.providerOrigin,
       isResumable: job.state === 'failed' ? resumableJob(job) : undefined,
       savePending: job.state !== 'completed' ? Boolean(job.savePending) : undefined,
       totalOutputBytes,
@@ -454,18 +878,35 @@ export class ModelGateway {
       if (input.referenceAsset !== undefined && (typeof input.referenceAsset !== 'string' || !input.referenceAsset || input.referenceAsset.length > 1024)) failSubmit('REFERENCE_UNREADABLE', 'reference_invalid', 'Invalid reference image path');
       if (input.idempotencyKey !== undefined && (typeof input.idempotencyKey !== 'string' || !/^[\w-]{1,100}$/.test(input.idempotencyKey))) failSubmit('INVALID_IDEMPOTENCY_KEY', 'client_validation', 'Invalid idempotency key');
       if (input.usage && (typeof input.usage !== 'object' || Object.entries(input.usage).some(([key, value]) => !['compositionId', 'elementId', 'property'].includes(key) || typeof value !== 'string' || value.length > 240))) failSubmit('INVALID_USAGE', 'client_validation', 'Invalid editor usage context');
-      const cloudIdentity = await this.store.lock(async () => (await this.cloudContext()).identity);
+      const cloudCtx = await this.store.lock(() => this.cloudContext());
+      const cloudIdentity = cloudCtx.identity;
+      const configuredRoute = input.model === undefined ? (await this.config()).routes[input.modality] : undefined;
+      const targetsOpenDesign = typeof input.model === 'string'
+        ? input.model.startsWith('opendesign:')
+        : Boolean(configuredRoute?.startsWith('opendesign:'));
+      if (cloudIdentity && targetsOpenDesign) {
+        await this.ensureCloudCatalogFresh();
+      }
       const status = await this.status();
       const accountProvider = status.providers.find(p => p.id === 'account');
       resolvedAccountPlan = normalizeAccountPlan(accountProvider?.plan);
-      const selected = input.model ?? status.routes[input.modality] ?? status.capabilities.find(c => c.modality === input.modality)?.selectedModelId;
-      let model = (await this.models()).find(m => m.id === selected && m.modality === input.modality);
-      if (!model && typeof selected === 'string') {
-        const colon = selected.indexOf(':'), provider = mediaProviders.find(id => id === selected.slice(0, colon)), modelId = selected.slice(colon + 1);
-        if (provider) {
-          try { validModelId(modelId); } catch (error) { rejection = { reason: 'MODEL_UNAVAILABLE', category: 'client_validation' }; throw error; }
-          model = { id: selected, provider, modelId, label: modelId, modality: input.modality, mode: input.mode ?? `text-to-${input.modality}`, source: 'custom' };
-        }
+      const capability = status.capabilities.find(c => c.modality === input.modality);
+      const routed = status.routes[input.modality];
+      const staleOpenDesignRoute = Boolean(
+        routed
+        && (routed.startsWith('account:') || routed.startsWith('opendesign:'))
+        && !capability?.modelIds.includes(routed)
+        && capability?.selectedModelId,
+      );
+      const selected = input.model
+        ?? (staleOpenDesignRoute ? capability?.selectedModelId : routed)
+        ?? capability?.selectedModelId;
+      let model: Model | undefined;
+      try {
+        model = await this.resolveSubmitModel(selected, input.modality, input.mode, cloudCtx);
+      } catch (error) {
+        rejection = { reason: 'MODEL_UNAVAILABLE', category: 'client_validation' };
+        throw error;
       }
       resolvedModel = model;
       if (input.mode !== undefined && !['text-to-image', 'text-to-video', 'text-to-audio', 'text-to-speech'].includes(input.mode)) failSubmit('INVALID_MODE', 'client_validation', 'Unsupported generation mode');
@@ -531,6 +972,7 @@ export class ModelGateway {
         try {
           resolvedParameters = resolveGenerationParameters(model, params, referenceCount > 0);
           validateGenerationOptions(model, resolvedParameters, referenceCount > 0, model.generationOptions);
+          assertOpenDesignMediaRequestParameters(model, resolvedParameters, input.prompt);
         } catch (error) { rejection = { reason: 'OPTIONS_INVALID', category: 'client_validation' }; throw error; }
         // Video sends only a first frame; the project-direct referenceAsset route stays image-only as before.
         const referenceLimit = input.referenceAsset && input.modality !== 'image' ? 0 : modelReferenceLimit(model);
@@ -551,7 +993,8 @@ export class ModelGateway {
           if (existingAsset.modality !== input.modality) failSubmit('LIBRARY_INVALID', 'client_validation', 'Asset versions must have the same media type');
         }
         const activeQueueDepth = jobs.filter(j => j.state === 'queued' || j.state === 'running').length;
-        if (activeQueueDepth >= 20) failSubmit('QUEUE_FULL', 'queue_full', 'Generation queue is full (20 jobs)');
+        const queueLimit = this.maxQueueDepth();
+        if (activeQueueDepth >= queueLimit) failSubmit('QUEUE_FULL', 'queue_full', `Generation queue is full (${queueLimit} jobs)`);
         const storedParameters = model.mode === 'text-to-speech' && typeof resolvedParameters.voice === 'string' && !params.voice
           ? { ...params, voice: resolvedParameters.voice }
           : params;
@@ -702,7 +1145,8 @@ export class ModelGateway {
           if (job.providerOrigin !== await this.account.identity()) throw new Error('Account changed; the original task was not resumed');
         } else if (job.providerOrigin !== await this.cloudOrigin()) throw new Error('Provider API origin changed; the original task was not resumed');
         if (job.model.provider === 'opendesign' && !(await this.credential('opendesign')).key || !(await this.status()).providers.find(provider => provider.id === job.model.provider)?.available) throw new Error('Provider is no longer available');
-        if ((await this.listJobs()).filter(item => ['queued', 'running'].includes(item.state)).length >= 20) throw new Error('Generation queue is full (20 jobs)');
+        const queueLimit = this.maxQueueDepth();
+        if ((await this.listJobs()).filter(item => ['queued', 'running'].includes(item.state)).length >= queueLimit) throw new Error(`Generation queue is full (${queueLimit} jobs)`);
       } catch (error) {
         this.recordRetryRejection(job, 'resume', error);
         throw error;
@@ -710,7 +1154,7 @@ export class ModelGateway {
       const now = Date.now();
       job.state = 'queued'; job.phase = 'resuming'; job.attemptKind = 'resume';
       job.attemptCount = (job.attemptCount ?? 1) + 1; job.attemptId = randomUUID(); job.attemptCreatedAt = now;
-      delete job.startedAt; delete job.workerPid;
+      delete job.startedAt; delete job.workerPid; delete job.nextAttemptAt;
       job.updatedAt = now; delete job.error; delete job.errorCode;
       await this.saveJob(job);
       const retryFields = generationTrackingFields(job);
@@ -750,7 +1194,7 @@ export class ModelGateway {
         const phaseBeforeCancel = normalizeCancelPhase(job.phase);
         const liveTimings = job.state === 'running' ? this.active.get(job.id)?.snapshotTimings?.() : undefined;
         const now = Date.now();
-        job.state = 'cancelled'; job.phase = 'cancelled'; job.updatedAt = now;
+        job.state = 'cancelled'; job.phase = 'cancelled'; delete job.nextAttemptAt; job.updatedAt = now;
         await this.saveResult(job, {
           ...liveTimings,
           failurePhase: 'cancelled',
@@ -835,7 +1279,7 @@ export class ModelGateway {
       const now = Date.now();
       job.savePending = true; job.state = 'queued'; job.phase = 'saving'; job.attemptKind = 'retry_save';
       job.attemptCount = (job.attemptCount ?? 1) + 1; job.attemptId = randomUUID(); job.attemptCreatedAt = now;
-      delete job.startedAt; delete job.workerPid;
+      delete job.startedAt; delete job.workerPid; delete job.nextAttemptAt;
       job.updatedAt = now; delete job.error; delete job.errorCode;
       await this.saveJob(job);
       const retryFields = generationTrackingFields(job);
@@ -869,52 +1313,130 @@ export class ModelGateway {
   async tick() {
     if (this.ticking || this.closed) return;
     this.ticking = true;
-    try {
-      if (!(await this.listJobs()).some(job => job.state === 'queued' || job.state === 'running' && !alive(job.workerPid))) return;
-      const claimed = await this.store.lock(async () => {
-        const jobs = await this.listJobs();
-        for (const job of jobs.filter(j => j.state === 'running' && !alive(j.workerPid))) {
-          const lastActivePhase = normalizeCancelPhase(job.phase);
-          job.savePending = !!job.savePending || await lstat(path.join(this.root, 'work', job.id, 'outputs.json')).then(() => true, error => { if (error.code === 'ENOENT') return false; throw error; });
-          job.state = 'failed'; job.phase = job.savePending ? 'save_failed' : 'interrupted'; job.error = job.savePending ? 'Saving was interrupted. Local outputs are retained; retry_save saves them without another model request.' : 'Worker stopped; request was not automatically resubmitted. Check provider history before retrying.'; if (resumableJob(job) && job.model.provider === 'opendesign') job.error += ' Check the original Cloud task with action=resume without paying again.'; job.updatedAt = Date.now();
-          await this.saveResult(job, { failurePhase: job.savePending ? 'saving' : 'interrupted', lastActivePhase });
-          if (!job.savePending && !(job.model.provider === 'account' && resumableJob(job))) await rm(path.join(this.root, 'work', job.id), { recursive: true, force: true });
+    const runTick = (async () => {
+      try {
+        if (this.closed) return;
+        if (!(await this.listJobs()).some(job => job.state === 'queued' || job.state === 'running' && !alive(job.workerPid))) return;
+        if (this.closed) return;
+        const { claimed, earliestWakeAt } = await this.store.lock(async () => {
+          if (this.closed) return { claimed: [] as GenerationJob[], earliestWakeAt: undefined as number | undefined };
+          const jobs = await this.listJobs();
+          for (const job of jobs.filter(j => j.state === 'running' && !alive(j.workerPid))) {
+            const lastActivePhase = normalizeCancelPhase(job.phase);
+            job.savePending = !!job.savePending || await lstat(path.join(this.root, 'work', job.id, 'outputs.json')).then(() => true, error => { if (error.code === 'ENOENT') return false; throw error; });
+            job.state = 'failed'; job.phase = job.savePending ? 'save_failed' : 'interrupted'; job.error = job.savePending ? 'Saving was interrupted. Local outputs are retained; retry_save saves them without another model request.' : 'Worker stopped; request was not automatically resubmitted. Check provider history before retrying.'; if (resumableJob(job) && job.model.provider === 'opendesign') job.error += ' Check the original Cloud task with action=resume without paying again.'; job.updatedAt = Date.now();
+            await this.saveResult(job, { failurePhase: job.savePending ? 'saving' : 'interrupted', lastActivePhase });
+            if (!job.savePending && !(job.model.provider === 'account' && resumableJob(job))) await rm(path.join(this.root, 'work', job.id), { recursive: true, force: true });
+          }
+          if (this.closed) return { claimed: [] as GenerationJob[], earliestWakeAt: undefined as number | undefined };
+          const now = Date.now();
+          const running = jobs.filter(j => j.state === 'running');
+          const maxTotal = Math.max(1, Math.min(20, this.options.maxConcurrentJobs ?? DEFAULT_MAX_CONCURRENT_JOBS));
+          const maxOther = Math.min(maxTotal, DEFAULT_MAX_CONCURRENT_OTHER_JOBS);
+          let totalSlots = Math.max(0, maxTotal - running.length);
+          let otherSlots = Math.max(0, maxOther - running.filter(j => !isOpenDesignConcurrencyProvider(j.model.provider)).length);
+          const runningByLane = new Map<string, number>();
+          for (const job of running) {
+            const lane = jobLane(job);
+            runningByLane.set(lane, (runningByLane.get(lane) ?? 0) + 1);
+          }
+          // Group queued jobs by (provider, modality) lane in FIFO order and schedule across
+          // least-loaded ready lanes so a burst in one modality never starves other modalities.
+          const laneBuckets = new Map<string, GenerationJob[]>();
+          let earliestWakeAt: number | undefined;
+          const noteWake = (at: number) => {
+            if (earliestWakeAt === undefined || at < earliestWakeAt) earliestWakeAt = at;
+          };
+          for (const job of jobs.filter(j => j.state === 'queued' && !this.active.has(j.id)).reverse()) {
+            if (typeof job.nextAttemptAt === 'number' && job.nextAttemptAt > now) {
+              noteWake(job.nextAttemptAt);
+              continue;
+            }
+            const lane = jobLane(job);
+            const bucket = laneBuckets.get(lane);
+            if (bucket) bucket.push(job);
+            else laneBuckets.set(lane, [job]);
+          }
+          const next: GenerationJob[] = [];
+          while (totalSlots > 0) {
+            let chosenLane: string | undefined;
+            let chosenRunning = Infinity;
+            let chosenCreatedAt = Infinity;
+            for (const [lane, bucket] of laneBuckets) {
+              if (!bucket.length) continue;
+              const candidate = bucket[0];
+              const isOpenDesign = isOpenDesignConcurrencyProvider(candidate.model.provider);
+              if (!isOpenDesign && otherSlots <= 0) continue;
+              const throttle = this.getActiveLaneThrottle(lane, now);
+              if (throttle && throttle.cooldownUntil > now) {
+                noteWake(throttle.cooldownUntil);
+                continue;
+              }
+              const laneCap = throttle ? throttle.maxConcurrent : (isOpenDesign ? maxTotal : maxOther);
+              const inLane = runningByLane.get(lane) ?? 0;
+              if (inLane >= laneCap) continue;
+              if (inLane < chosenRunning || (inLane === chosenRunning && candidate.createdAt < chosenCreatedAt)) {
+                chosenLane = lane;
+                chosenRunning = inLane;
+                chosenCreatedAt = candidate.createdAt;
+              }
+            }
+            if (!chosenLane) break;
+            const job = laneBuckets.get(chosenLane)!.shift()!;
+            next.push(job);
+            totalSlots--;
+            if (!isOpenDesignConcurrencyProvider(job.model.provider)) otherSlots--;
+            runningByLane.set(chosenLane, (runningByLane.get(chosenLane) ?? 0) + 1);
+          }
+          if (this.closed) return { claimed: [] as GenerationJob[], earliestWakeAt: undefined as number | undefined };
+          for (const job of next) {
+            job.state = 'running';
+            job.phase = 'starting';
+            job.startedAt = Date.now();
+            job.updatedAt = Date.now();
+            job.workerPid = process.pid;
+            delete job.nextAttemptAt;
+            await this.saveJob(job);
+          }
+          return { claimed: next, earliestWakeAt };
+        });
+        if (!this.closed && earliestWakeAt !== undefined) this.scheduleRetryTick(earliestWakeAt);
+        for (const job of claimed) {
+          const controller = new AbortController();
+          const claimSeq = ++this.claimSeq;
+          const entry: { controller: AbortController; done: Promise<void>; snapshotTimings?: () => LiveTimings; provider: ProviderId; lane: string; claimSeq: number } = {
+            controller,
+            done: Promise.resolve(),
+            provider: job.model.provider,
+            lane: jobLane(job),
+            claimSeq,
+          };
+          this.active.set(job.id, entry);
+          let requeuedAt: number | undefined;
+          entry.done = this.run(job, controller, entry, claimSeq).then(wakeAt => {
+            requeuedAt = wakeAt;
+          }, () => {
+            // A storage failure must not become an unhandled rejection or retry a paid request.
+            console.error(`Model gateway could not persist job ${job.id}; check local data storage`);
+          }).finally(() => {
+            this.active.delete(job.id);
+            if (!this.closed && requeuedAt !== undefined) this.scheduleRetryTick(requeuedAt);
+          });
         }
-        const running = jobs.filter(j => j.state === 'running');
-        const maxTotal = Math.max(1, Math.min(20, this.options.maxConcurrentJobs ?? DEFAULT_MAX_CONCURRENT_JOBS));
-        const maxOther = Math.min(maxTotal, DEFAULT_MAX_CONCURRENT_OTHER_JOBS);
-        let totalSlots = Math.max(0, maxTotal - running.length);
-        let otherSlots = Math.max(0, maxOther - running.filter(j => !isOpenDesignConcurrencyProvider(j.model.provider)).length);
-        const next: GenerationJob[] = [];
-        for (const job of jobs.filter(j => j.state === 'queued' && !this.active.has(j.id)).reverse()) {
-          if (totalSlots <= 0) break;
-          const isOpenDesign = isOpenDesignConcurrencyProvider(job.model.provider);
-          if (!isOpenDesign && otherSlots <= 0) continue;
-          next.push(job);
-          totalSlots--;
-          if (!isOpenDesign) otherSlots--;
-        }
-        for (const job of next) { job.state = 'running'; job.phase = 'starting'; job.startedAt = Date.now(); job.updatedAt = Date.now(); job.workerPid = process.pid; await this.saveJob(job); }
-        return next;
-      });
-      for (const job of claimed) {
-        const controller = new AbortController();
-        const entry: { controller: AbortController; done: Promise<void>; snapshotTimings?: () => LiveTimings } = {
-          controller,
-          done: Promise.resolve(),
-        };
-        this.active.set(job.id, entry);
-        entry.done = this.run(job, controller, entry).catch(() => {
-          // A storage failure must not become an unhandled rejection or retry a paid request.
-          console.error(`Model gateway could not persist job ${job.id}; check local data storage`);
-        }).finally(() => this.active.delete(job.id));
+      } finally {
+        this.ticking = false;
+        this.tickPromise = undefined;
       }
-    } finally { this.ticking = false; }
+    })();
+    this.tickPromise = runTick;
+    return runTick;
   }
-  private async run(job: GenerationJob, controller: AbortController, activeEntry?: { snapshotTimings?: () => LiveTimings }) {
+  private async run(job: GenerationJob, controller: AbortController, activeEntry?: { snapshotTimings?: () => LiveTimings }, claimSeq = 0): Promise<number | undefined> {
     const dir = path.join(this.root, 'work', job.id);
     let key = '';
+    let jobCloudIdentity: string | undefined;
     let retained = !!job.savePending;
+    let requeuedAt: number | undefined;
     const priorErrorCode = job.attemptKind && job.attemptKind !== 'initial' ? job.lastErrorCode : undefined;
     const priorFailurePhase = job.attemptKind && job.attemptKind !== 'initial' ? job.lastFailurePhase : undefined;
     const stages = createStageTimingTracker(retained ? 'saving' : 'precheck');
@@ -923,9 +1445,22 @@ export class ModelGateway {
     }
     const timeout = setTimeout(() => controller.abort(new Error('Generation timed out')), (job.modality === 'video' ? 30 : 15) * 60_000);
     let checking = false;
+    let cancelPollFailures = 0;
     const cancelPoll = setInterval(() => {
       if (checking) return; checking = true;
-      void this.getJob(job.id).then(latest => { if (latest.state === 'cancelled') controller.abort(); }).catch(() => controller.abort(new Error('Cancel status poll failed'))).finally(() => { checking = false; });
+      void this.getJob(job.id).then(
+        latest => {
+          cancelPollFailures = 0;
+          if (latest.state === 'cancelled') controller.abort();
+        },
+        error => {
+          const missing = error instanceof Error && error.message === 'Generation job not found';
+          cancelPollFailures++;
+          if (missing || cancelPollFailures >= 5) {
+            controller.abort(new Error('Worker interrupted: cancel status poll failed', { cause: error }));
+          }
+        },
+      ).finally(() => { checking = false; });
     }, 500);
     const progress = async (phase: string, remoteId?: string, download?: GenerationJob['download']) => {
       const now = Date.now();
@@ -945,10 +1480,30 @@ export class ModelGateway {
       if (!files) {
         stages.setActiveStage('precheck');
         if (job.projectId && !this.store.projectCatalog().projects.some(project => project.id === job.projectId)) throw new Error('Project not found');
-        key = (await this.credential(job.model.provider)).key;
         const provider = (await this.status()).providers.find(p => p.id === job.model.provider);
-        if (!provider?.available) throw new Error('Provider is no longer available');
-        if (job.model.provider === 'opendesign' && job.providerOrigin !== await this.cloudOrigin()) throw new Error('Provider API origin changed; the queued task was not submitted');
+        let providerAvailable = Boolean(provider?.available);
+        // For Codex jobs specifically, if status() returned a stale negative cache hit,
+        // wait for a fresh probe once so a just-completed login is picked up without stalling other providers.
+        if (!providerAvailable && job.model.provider === 'codex' && provider?.enabled !== false) {
+          const freshCodex = (await this.agents(false)).find(agent => agent.id === 'codex');
+          providerAvailable = Boolean(freshCodex?.available);
+        }
+        if (!providerAvailable) {
+          if (job.model.provider === 'account') {
+            throw new Error('OpenDesign account sign-in was rejected or signed out; sign in again');
+          }
+          throw new Error('Provider is no longer available');
+        }
+        if (job.model.provider === 'opendesign') {
+          // Read key, origin, and identity in one atomic lock snapshot so key rotation between reads can never evict the wrong catalog.
+          const snapshot = await this.store.lock(() => this.cloudContext());
+          if (!snapshot.key) throw new Error('Provider is no longer available');
+          if (job.providerOrigin !== snapshot.baseUrl) throw new Error('Provider API origin changed; the queued task was not submitted');
+          key = snapshot.key;
+          jobCloudIdentity = snapshot.identity;
+        } else {
+          key = (await this.credential(job.model.provider)).key;
+        }
         if (job.model.provider !== 'account' && !isGatewayProvider(job.model.provider) && job.providerOrigin !== await this.connections.baseUrl(job.model.provider)) throw new Error('Provider API origin changed; the queued task was not submitted');
         if (job.model.provider !== 'account' && !isGatewayProvider(job.model.provider) && (job.providerRevision !== await this.connections.identity(job.model.provider) || !(await this.connections.mediaModels()).some(model => model.id === job.model.id))) throw new Error('Provider or model configuration changed; the queued task was not submitted');
         await requireLibraryMediaRuntime();
@@ -1039,15 +1594,7 @@ export class ModelGateway {
               try {
                 const { filename } = await library.resolve(current.libraryAssets[index], true);
                 await copyFile(filename, snapshot);
-                try { await link(snapshot, target); }
-                catch (error) {
-                  if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
-                  const existing = await open(target, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-                  try {
-                    const info = await existing.stat();
-                    if (!info.isFile() || info.size !== file.bytes || hash(await existing.readFile()) !== file.sha256) throw new Error('Project output changed; refusing to overwrite it');
-                  } finally { await existing.close(); }
-                }
+                await installProjectOutputFile(snapshot, target, { bytes: file.bytes, sha256: file.sha256 });
               } finally { await rm(snapshot, { force: true }); }
               current.assets[index] = { path: file.path, mimeType: file.mimeType, bytes: file.bytes };
             }
@@ -1055,17 +1602,24 @@ export class ModelGateway {
           const doneAt = Date.now();
           const finalTimings = stages.finish(doneAt);
           const totalOutputBytes = files.reduce((sum, f) => sum + f.bytes, 0);
-          current.state = 'completed'; current.phase = 'completed'; current.savePending = false; delete current.error; current.updatedAt = doneAt;
+          const reconnectedCount = (finalTimings.reconnectedCount ?? 0) + (current.busyRequeueCount ?? 0);
+          current.state = 'completed'; current.phase = 'completed'; current.savePending = false; delete current.error; delete current.nextAttemptAt; current.updatedAt = doneAt;
           await this.saveResult(current, {
             ...finalTimings,
+            ...(reconnectedCount ? { reconnectedCount } : {}),
             totalOutputBytes,
             previousErrorCode: priorErrorCode,
             previousFailurePhase: priorFailurePhase,
           });
+          this.recordLaneSuccess(job, claimSeq);
           retained = false;
         });
       } finally { await Promise.all(prepared.map(file => rm(file.file, { force: true }))); }
     } catch (error) {
+      // Snapshot abort state immediately before awaiting verifyKey / lock so a later gateway.close()
+      // cannot overwrite a job that already timed out or failed with an upstream HTTP error.
+      const abortedAtCatch = controller.signal.aborted;
+      const abortReason = controller.signal.reason;
       // Only mark an API key rejected on confirmed API credential rejections (HTTP 401 or explicit 403 unauthorized) —
       // never on CDN/content download 403, presigned storage PUT 403, model/plan entitlement 403, or empty/unknown 403.
       if (
@@ -1076,28 +1630,87 @@ export class ModelGateway {
       ) {
         await this.connections.verifyKey(job.model.provider, key, 'rejected', job.providerOrigin);
       }
+      // If official AMR confirms the model itself is unknown/unavailable (not e.g. edits unsupported),
+      // evict it from the local cache scoped to this job's exact credential/account identity.
+      if (
+        !abortedAtCatch
+        && (error as { status?: number; invalidReason?: string; errorSource?: string })?.status === 400
+        && (error as { errorSource?: string })?.errorSource !== 'local'
+        && extractUpstreamErrorCode(error) === 'invalid_request'
+        && (error as { invalidReason?: string })?.invalidReason === 'model_unavailable'
+      ) {
+        if (job.model.provider === 'opendesign' && job.providerOrigin === productionApi && jobCloudIdentity) {
+          await this.invalidateCloudCatalogModel(job.model.id, jobCloudIdentity).catch(() => {});
+        } else if (job.model.provider === 'account') {
+          const removed = await this.account.invalidateMediaModel(job.model.modelId, job.providerOrigin).catch(() => false);
+          if (removed) this.catalogRevision++;
+        }
+      }
       await this.store.lock(async () => {
         const current = await this.getJob(job.id); if (current.state !== 'running') return;
+        const busy = this.classifyBusyFailure(job, error, current);
+        const cooldownUntil = busy.isBusy && !abortedAtCatch
+          ? this.recordLaneBackpressure(job, claimSeq, busy.retryAfterMs)
+          : undefined;
+        // Safe bounded auto-requeue ONLY for confirmed OpenDesign/Account rate-limit or
+        // server-busy rejections where no unconfirmed paid work could be duplicated.
+        if (
+          busy.canRequeue
+          && cooldownUntil !== undefined
+          && !this.closed
+          && !abortedAtCatch
+          && !retained
+          && (current.busyRequeueCount ?? 0) < this.maxBusyRequeues()
+        ) {
+          current.state = 'queued';
+          current.phase = 'queued';
+          current.busyRequeueCount = (current.busyRequeueCount ?? 0) + 1;
+          current.nextAttemptAt = cooldownUntil;
+          delete current.startedAt;
+          delete current.workerPid;
+          delete current.error;
+          delete current.errorCode;
+          if (busy.kind === 'remote_terminal_busy') {
+            delete current.remoteId;
+            delete current.remoteTerminal;
+            delete current.result;
+            current.submitIdempotencyKey = randomUUID();
+          }
+          current.updatedAt = Date.now();
+          await this.saveJob(current);
+          requeuedAt = cooldownUntil;
+          return;
+        }
         const failedAt = Date.now();
         const finalTimings = stages.finish(failedAt);
         const unavailable = error instanceof Error && error.message.startsWith('SAVE_NOT_AVAILABLE:');
-        current.state = 'failed'; current.phase = unavailable ? 'save_unavailable' : retained ? 'save_failed' : 'failed'; current.savePending = retained && !unavailable; current.updatedAt = failedAt;
-        let message = controller.signal.aborted ? 'Generation stopped or timed out; no automatic retry was made' : error instanceof Error ? error.message : 'Generation failed';
+        const cause = abortedAtCatch && abortReason instanceof Error ? abortReason : error;
+        const interruptedByShutdown = (abortedAtCatch && abortReason instanceof Error && /^Worker (stopped|interrupted)\b/i.test(abortReason.message))
+          || (error instanceof Error && /^Worker (stopped|interrupted)\b/i.test(error.message));
+        current.state = 'failed';
+        current.phase = unavailable ? 'save_unavailable' : retained ? 'save_failed' : interruptedByShutdown ? 'interrupted' : 'failed';
+        current.savePending = retained && !unavailable;
+        delete current.nextAttemptAt;
+        current.updatedAt = failedAt;
+        let message = abortedAtCatch ? 'Generation stopped or timed out; no automatic retry was made' : error instanceof Error ? error.message : 'Generation failed';
         if (key) message = message.replaceAll(key, '[redacted]');
         if (resumableJob(current) && current.model.provider === 'opendesign') message += ' Check the original Cloud task with action=resume without paying again.';
         current.error = message.slice(0, 500);
         const failurePhase: MediaGenerationFailurePhase = unavailable
           ? 'save_unavailable'
-          : retained || stages.activeStage === 'saving'
-            ? 'saving'
-            : stages.activeStage === 'remote_task' || current.remoteTerminal
-              ? 'remote_task'
-              : stages.activeStage;
-        const cause = controller.signal.aborted && controller.signal.reason instanceof Error ? controller.signal.reason : error;
+          : interruptedByShutdown
+            ? 'interrupted'
+            : retained || stages.activeStage === 'saving'
+              ? 'saving'
+              : stages.activeStage === 'remote_task' || current.remoteTerminal
+                ? 'remote_task'
+                : stages.activeStage;
+        const reconnectedCount = (finalTimings.reconnectedCount ?? 0) + (current.busyRequeueCount ?? 0);
         await this.saveResult(current, {
           cause,
           failurePhase,
           ...finalTimings,
+          ...(reconnectedCount ? { reconnectedCount } : {}),
           previousErrorCode: priorErrorCode,
           previousFailurePhase: priorFailurePhase,
         });
@@ -1106,10 +1719,37 @@ export class ModelGateway {
       clearTimeout(timeout); clearInterval(cancelPoll);
       const current = await this.getJob(job.id);
       const keepDownload = current.model.provider === 'account' && (current.modality === 'image' || current.modality === 'audio') && resumableJob(current);
-      if (!retained && !keepDownload) await rm(dir, { recursive: true, force: true });
+      if (!retained && !keepDownload && current.state !== 'queued') await rm(dir, { recursive: true, force: true });
+    }
+    return requeuedAt;
+  }
+  async close() {
+    this.closed = true;
+    this.closing.abort();
+    if (this.retryTickTimer) {
+      clearTimeout(this.retryTickTimer);
+      this.retryTickTimer = undefined;
+      this.retryTickTargetAt = undefined;
+    }
+    this.account.close();
+    // Wait for any in-flight tick() to finish claiming or exiting before aborting active workers,
+    // so no worker can start after close() resolves.
+    if (this.tickPromise) await this.tickPromise.catch(() => {});
+    const shutdownError = new Error('Worker stopped: gateway closed');
+    for (const task of this.active.values()) task.controller.abort(shutdownError);
+    await Promise.allSettled([...this.active.values()].map(task => task.done));
+    if (this.cloudReads.size > 0) {
+      let drainTimer: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([
+        Promise.allSettled([...this.cloudReads.values()]),
+        new Promise<void>(resolve => {
+          drainTimer = setTimeout(resolve, 1_000);
+          drainTimer.unref?.();
+        }),
+      ]);
+      if (drainTimer) clearTimeout(drainTimer);
     }
   }
-  async close() { this.closed = true; this.account.close(); for (const task of this.active.values()) task.controller.abort(); await Promise.allSettled([...this.active.values()].map(task => task.done)); }
 }
 const gateways = new WeakMap<WorkspaceStore, ModelGateway>();
 export function gatewayFor(store: WorkspaceStore, tracking?: OmTracking) {

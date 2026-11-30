@@ -147,7 +147,7 @@ it('localizes the banner and the Pricing label in every supported language', () 
     const messages = campaignUi[locale];
     act(() => root.render(<I18nProvider key={locale} initialLocale={locale}><BlackFridayTopBanner trackingPage="explore" onClose={() => {}} /><PricingEntry trackingPage="studio" /></I18nProvider>));
     expect(container.textContent).toContain(messages['Claim offer']);
-    expect(container.textContent).toContain(messages['7-day unlimited image gen']);
+    expect(container.textContent).toContain(messages['Unlimited Seedream 5.5, DeepSeek v4.1 Flash & more']);
     expect(container.querySelector('aside')!.getAttribute('aria-label')).toBe(messages['Black Friday campaign banner']);
     // Signed out (the account request fails here): the entry is the localized Pricing label.
     const pricing = [...container.querySelectorAll('a[href*="pricing"]')].at(-1)!;

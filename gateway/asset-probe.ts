@@ -1,6 +1,8 @@
 import { spawn } from 'node:child_process';
 import { open, readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
+import { promisify } from 'node:util';
+import { crc32, inflate } from 'node:zlib';
 import { execute, pluginRoot } from '../hyperframes.ts';
 import { verificationBinaries } from '../scripts/verify-export.ts';
 import { requireNativeRuntime } from '../scripts/npm-runtime.mjs';
@@ -104,6 +106,128 @@ async function isGlbHeader(file: string, size: number): Promise<boolean> {
   }
 }
 
+const inflateAsync = promisify(inflate);
+const MAX_STATIC_PNG_FAST_PROBE_BYTES = 64 * 1024 * 1024;
+const MAX_STATIC_IMAGE_DIMENSION = 65_536;
+const MAX_PNG_INFLATE_BYTES = 64 * 1024 * 1024;
+
+type StaticImageProbeResult = {
+  modality: 'image';
+  mimeType: string;
+  extension: string;
+  bytes: number;
+  width: number;
+  height: number;
+};
+
+/** Sniff the first 8 bytes to avoid reading non-PNG media (MP4/WebM/MP3/WAV/JPEG/WebP/GIF/AVIF) into RAM. */
+async function hasPngMagic(file: string, size: number): Promise<boolean> {
+  if (size < 33) return false;
+  const handle = await open(file, 'r');
+  try {
+    const header = Buffer.alloc(8);
+    const { bytesRead } = await handle.read(header, 0, 8, 0);
+    return bytesRead === 8
+      && header[0] === 0x89 && header[1] === 0x50 && header[2] === 0x4e && header[3] === 0x47
+      && header[4] === 0x0d && header[5] === 0x0a && header[6] === 0x1a && header[7] === 0x0a;
+  } finally {
+    await handle.close();
+  }
+}
+
+function directPngSamplesPerPixel(colorType: number): number | undefined {
+  // Direct sample formats (Grayscale, RGB, Gray+Alpha, RGBA): every filtered byte 0..255 is valid once
+  // scanline filter bytes (0..4) and exact decompressed byte count are verified. Indexed PNGs (colorType=3)
+  // defer to ffprobe/ffmpeg so palette index bounds are fully validated.
+  switch (colorType) {
+    case 0: return 1;
+    case 2: return 3;
+    case 4: return 2;
+    case 6: return 4;
+    default: return undefined;
+  }
+}
+
+function validDirectPngBitDepth(colorType: number, bitDepth: number): boolean {
+  switch (colorType) {
+    case 0: return bitDepth === 1 || bitDepth === 2 || bitDepth === 4 || bitDepth === 8 || bitDepth === 16;
+    case 2: case 4: case 6: return bitDepth === 8 || bitDepth === 16;
+    default: return false;
+  }
+}
+
+/**
+ * Strict async pure-JS validation for canonical non-interlaced, non-animated, non-EXIF static PNGs.
+ * Verifies every chunk CRC-32, IHDR invariants, exact IEND EOF, async zlib IDAT decompression to the
+ * exact scanline byte length, and every scanline's filter byte (0..4).
+ * All other formats (JPEG, WebP, GIF, AVIF, APNG, interlaced/indexed/EXIF PNG, or corrupt files)
+ * return `undefined` and fall through to `ffprobe` + `ffmpeg -err_detect explode`.
+ */
+export async function probeStaticImageBuffer(buf: Buffer, bytes: number): Promise<StaticImageProbeResult | undefined> {
+  if (
+    buf.length < 33
+    || buf[0] !== 0x89 || buf[1] !== 0x50 || buf[2] !== 0x4e || buf[3] !== 0x47
+    || buf[4] !== 0x0d || buf[5] !== 0x0a || buf[6] !== 0x1a || buf[7] !== 0x0a
+  ) return undefined;
+
+  let offset = 8;
+  let width = 0;
+  let height = 0;
+  let bitDepth = 0;
+  let colorType = -1;
+  const idatChunks: Buffer[] = [];
+  while (offset + 12 <= buf.length) {
+    const len = buf.readUInt32BE(offset);
+    const type = buf.toString('ascii', offset + 4, offset + 8);
+    const dataStart = offset + 8;
+    const crcOffset = dataStart + len;
+    const chunkEnd = crcOffset + 4;
+    if (chunkEnd > buf.length) return undefined;
+    if (crc32(buf.subarray(offset + 4, crcOffset)) !== buf.readUInt32BE(crcOffset)) return undefined;
+    if (offset === 8) {
+      if (type !== 'IHDR' || len !== 13) return undefined;
+      width = buf.readUInt32BE(dataStart);
+      height = buf.readUInt32BE(dataStart + 4);
+      bitDepth = buf[dataStart + 8];
+      colorType = buf[dataStart + 9];
+      const compression = buf[dataStart + 10];
+      const filter = buf[dataStart + 11];
+      const interlace = buf[dataStart + 12];
+      // Require non-interlaced (`interlace === 0`) canonical direct-color PNG; interlaced/indexed defer to ffmpeg.
+      if (
+        !width || !height || width > MAX_STATIC_IMAGE_DIMENSION || height > MAX_STATIC_IMAGE_DIMENSION
+        || !validDirectPngBitDepth(colorType, bitDepth)
+        || compression !== 0 || filter !== 0 || interlace !== 0
+      ) return undefined;
+    } else if (type === 'eXIf' || type === 'acTL' || type === 'fcTL' || type === 'fdAT') {
+      // Defer EXIF-oriented PNGs and APNG animations to ffprobe/ffmpeg.
+      return undefined;
+    } else if (type === 'IDAT') {
+      if (len > 0) idatChunks.push(buf.subarray(dataStart, crcOffset));
+    } else if (type === 'IEND') {
+      if (len !== 0 || chunkEnd !== buf.length || !idatChunks.length) return undefined;
+      const spp = directPngSamplesPerPixel(colorType);
+      if (!spp) return undefined;
+      const rowBytes = Math.ceil((width * spp * bitDepth) / 8);
+      const stride = rowBytes + 1;
+      const expectedBytes = stride * height;
+      if (expectedBytes > MAX_PNG_INFLATE_BYTES) return undefined;
+      try {
+        const inflated = await inflateAsync(Buffer.concat(idatChunks), { maxOutputLength: MAX_PNG_INFLATE_BYTES });
+        if (inflated.length !== expectedBytes) return undefined;
+        for (let row = 0; row < height; row++) {
+          if (inflated[row * stride] > 4) return undefined;
+        }
+      } catch {
+        return undefined;
+      }
+      return { modality: 'image', mimeType: 'image/png', extension: 'png', bytes, width, height };
+    }
+    offset = chunkEnd;
+  }
+  return undefined;
+}
+
 /** Inspect and decode local media before accepting it into the reusable library. */
 export async function probeLibraryMedia(file: string): Promise<{
   modality: AssetModality;
@@ -133,6 +257,10 @@ export async function probeLibraryMedia(file: string): Promise<{
       bytes: info.size,
       result: { glb },
     };
+  }
+  if (info.size <= MAX_STATIC_PNG_FAST_PROBE_BYTES && await hasPngMagic(file, info.size)) {
+    const staticImage = await probeStaticImageBuffer(await readFile(file), info.size);
+    if (staticImage) return staticImage;
   }
   await requireNativeRuntime(pluginRoot, 'media');
   const binaries = verificationBinaries();

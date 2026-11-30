@@ -18,6 +18,7 @@
     "package:phase1": "npm run build:studio && node --experimental-strip-types scripts/package.ts --mcp-profile=phase1",
     "package:test": "node scripts/test-package.mjs",
     "package:npm": "npm run build:studio && node scripts/package-npm.mjs",
+    "prepare:account": "node --experimental-strip-types scripts/prepare-account.ts",
     "build:studio": "npm run build:inline && npm run build:template-cards && vite build --config studio/vite.config.ts && node scripts/build-template-guide.mjs",
     "build:tracking": "tsc -p tracking/tsconfig.json",
     "typecheck:studio": "tsc -p studio/tsconfig.json",
@@ -61,6 +62,7 @@
     "desktop:pack:linux": "npm run build:studio && npm run desktop:build && npm run desktop:stage && npm --prefix desktop run pack:linux"
   },
   "dependencies": {
+    "@google/model-viewer": "4.4.0",
     "@hyperframes/core": "0.9.7",
     "@hyperframes/parsers": "0.9.7",
     "@hyperframes/player": "0.9.7",
@@ -75,7 +77,8 @@
     "miniprogram-ci": "2.1.31",
     "pptxgenjs": "4.0.1",
     "puppeteer-core": "25.16.0",
-    "qrcode-generator": "2.0.4"
+    "qrcode-generator": "2.0.4",
+    "three": "0.183.2"
   },
   "overrides": {
     "undici": "7.30.1",
@@ -99,12 +102,13 @@
     "@mcp-b/global": "5.0.1",
     "@modelcontextprotocol/ext-apps": "2.0.4",
     "@phosphor-icons/react": "2.1.10",
-    "@powerformer/vela-cli": "0.1.10",
+    "@powerformer/vela-cli": "0.1.12",
     "@tailwindcss/vite": "4.3.3",
     "@tanstack/react-virtual": "3.14.25",
     "@types/node": "22.19.1",
     "@types/react": "19.2.7",
     "@types/react-dom": "19.2.3",
+    "@types/three": "0.183.1",
     "@vitejs/plugin-react": "4.7.0",
     "cn": "0.2.4",
     "dockview-react": "8.3.1",

@@ -158,7 +158,11 @@ function publishedDurations(raw: unknown): { values: number[]; default?: number;
 }
 
 type PublishedImageProfile = { aspect_ratio: string; resolution: string };
-type PublishedImageProfiles = { profiles: PublishedImageProfile[]; default?: PublishedImageProfile };
+type PublishedImageProfiles = {
+  profiles: PublishedImageProfile[];
+  default?: PublishedImageProfile;
+  legacyAliases?: Record<string, PublishedImageProfile>;
+};
 
 function parseProfileEnvelope(raw: unknown): PublishedImageProfiles | undefined {
   if (!isRecord(raw) || !Array.isArray(raw.profiles)) return undefined;
@@ -175,7 +179,23 @@ function parseProfileEnvelope(raw: unknown): PublishedImageProfiles | undefined 
   const def = rawDefault && typeof rawDefault.aspect_ratio === 'string' && typeof rawDefault.resolution === 'string'
     ? profiles.find(p => p.aspect_ratio === rawDefault.aspect_ratio && p.resolution === rawDefault.resolution)
     : undefined;
-  return { profiles, ...(def ? { default: def } : {}) };
+  let legacyAliases: Record<string, PublishedImageProfile> | undefined;
+  if (isRecord(raw.legacyAliases)) {
+    const aliases: Record<string, PublishedImageProfile> = {};
+    for (const [token, target] of Object.entries(raw.legacyAliases)) {
+      if (!token.trim() || !isRecord(target) || typeof target.aspect_ratio !== 'string' || typeof target.resolution !== 'string') continue;
+      const matched = profiles.find(p => p.aspect_ratio === target.aspect_ratio && p.resolution === target.resolution);
+      if (matched) aliases[token] = matched;
+    }
+    if (Object.keys(aliases).length) legacyAliases = aliases;
+  }
+  return { profiles, ...(def ? { default: def } : {}), ...(legacyAliases ? { legacyAliases } : {}) };
+}
+
+function exactOperationImageProfiles(model: Model, isEdit = false): PublishedImageProfiles | undefined {
+  if (!isOpenDesignMedia(model) || model.modality !== 'image' || !isRecord(model.nativeOptions?.profiles)) return undefined;
+  const profiles = model.nativeOptions.profiles;
+  return isEdit ? parseProfileEnvelope(profiles.edits) : parseProfileEnvelope(profiles.generations);
 }
 
 function publishedImageProfiles(model: Model, isEdit = false): PublishedImageProfiles | undefined {
@@ -183,6 +203,49 @@ function publishedImageProfiles(model: Model, isEdit = false): PublishedImagePro
   const profiles = model.nativeOptions.profiles;
   const primary = isEdit ? parseProfileEnvelope(profiles.edits) : parseProfileEnvelope(profiles.generations);
   return primary ?? parseProfileEnvelope(profiles.generations) ?? parseProfileEnvelope(profiles.edits);
+}
+
+function supportsAutoVideoDuration(model: Model): boolean {
+  return model.modality === 'video' && (
+    model.nativeOptions?.supports_auto_duration === true
+    || (Array.isArray((model.nativeOptions?.durations as { values?: unknown[] } | undefined)?.values)
+      && (model.nativeOptions!.durations as { values: unknown[] }).values.includes(-1))
+    || (Array.isArray(model.nativeOptions?.durations) && model.nativeOptions!.durations.includes(-1))
+  );
+}
+
+/** Shared AMR-aligned check for OpenDesign image `size`, using the exact operation's profile envelope without cross-operation fallback. */
+function openDesignImageSizeError(
+  model: Model,
+  size: unknown,
+  opProfiles: PublishedImageProfiles | undefined,
+): string | undefined {
+  if (typeof size !== 'string' || !size.trim()) {
+    return 'parameters.size must be a non-empty string.';
+  }
+  const publishedSizes = publishedStrings(model.nativeOptions?.sizes);
+  if (publishedSizes && !publishedSizes.values.includes(size)) {
+    const hint = opProfiles ? ' (or use aspect_ratio and resolution)' : '';
+    return `Size ${size} is not supported for ${model.id}. Supported sizes: ${publishedSizes.values.join(', ')}${hint}.`;
+  }
+  if (opProfiles) {
+    if (opProfiles.legacyAliases) {
+      if (!Object.hasOwn(opProfiles.legacyAliases, size)) {
+        return `Size ${size} is not supported for ${model.id}. Supported sizes: ${Object.keys(opProfiles.legacyAliases).join(', ')} (or use aspect_ratio and resolution).`;
+      }
+    } else {
+      return `Model ${model.id} requires aspect_ratio and resolution instead of legacy size.`;
+    }
+  }
+  if (!publishedSizes && !opProfiles) {
+    if (model.modelId === 'seedream-5.0-flash' && !['1K', '1.5K', '2K'].includes(size)) {
+      return `Size ${size} is not supported for ${model.id}. Supported sizes: 1K, 1.5K, 2K.`;
+    }
+    if (model.modelId === 'seedream-5.5' && !['1K', '2K'].includes(size)) {
+      return `Size ${size} is not supported for ${model.id}. Supported sizes: 1K, 2K.`;
+    }
+  }
+  return undefined;
 }
 
 /** Published resolutions valid for a chosen image aspect ratio, when the catalogue publishes profile pairs. */
@@ -196,36 +259,71 @@ function hasMultiRatioProfiles(imageProfiles: PublishedImageProfiles | undefined
   return Boolean(imageProfiles && new Set(imageProfiles.profiles.map(p => p.aspect_ratio)).size > 1);
 }
 
-/** Fail-fast check for unsupported geometry/output fields on OpenDesign image models before queueing remote jobs.
+function seedreamSizes(model: Model): { values: string[]; default: string } {
+  const published = publishedStrings(model.nativeOptions?.sizes);
+  if (published) return { values: published.values, default: published.default ?? published.values[0] };
+  const values = model.modelId === 'seedream-5.0-flash' ? ['1K', '1.5K', '2K'] : ['1K', '2K'];
+  return { values, default: '1K' };
+}
+
+/** Reject unsupported geometry/output fields on fixed-shape OpenDesign image models BEFORE any profile
+ * auto-completion or pair-required checks so callers never receive contradictory error messages.
  * Defers to live catalogue `profiles` once the backend publishes multi-ratio output profiles for a model. */
-function assertOpenDesignImageParameters(model: Model, resolved: Record<string, unknown>, imageProfiles: PublishedImageProfiles | undefined) {
-  if (!isOpenDesignMedia(model) || model.modality !== 'image') return;
-  if (!hasMultiRatioProfiles(imageProfiles)) {
-    if (/^gpt-image-2\.6-/.test(model.modelId)) {
-      const unsupported = ['output', 'aspect_ratio', 'resolution', 'size', 'image_size'].filter(key => resolved[key] !== undefined);
-      if (unsupported.length) {
-        throw new Error(`Model ${model.id} does not support ${unsupported.join(', ')}. Supported parameters: quality (low|medium|high) and optional background ("transparent").`);
-      }
-      return;
+function assertUnsupportedFixedOpenDesignImageParameters(
+  model: Model,
+  resolved: Record<string, unknown>,
+  imageProfiles: PublishedImageProfiles | undefined,
+  opProfiles: PublishedImageProfiles | undefined,
+): boolean {
+  if (!isOpenDesignMedia(model) || model.modality !== 'image' || hasMultiRatioProfiles(imageProfiles)) return false;
+  if (/^gpt-image-2\.6-/.test(model.modelId)) {
+    const unsupported = ['output', 'aspect_ratio', 'resolution', 'size', 'image_size', 'ratio'].filter(key => resolved[key] !== undefined);
+    if (unsupported.length) {
+      const published = publishedStrings(model.nativeOptions?.quality);
+      const qualities = sortQualityValues(published?.values ?? [...qualityChoiceOrder]).join('|');
+      throw new Error(`Model ${model.id} does not support ${unsupported.join(', ')}. Supported parameters: quality (${qualities}) and optional background ("transparent").`);
     }
-    if (model.modelId === 'seedream-5.0-flash' || model.modelId === 'seedream-5.5') {
-      const unsupported = ['output', 'aspect_ratio', 'resolution', 'background', 'image_size'].filter(key => resolved[key] !== undefined);
-      if (unsupported.length) {
-        const sizes = model.modelId === 'seedream-5.0-flash' ? '1K|1.5K|2K' : '1K|2K';
-        throw new Error(`Model ${model.id} does not support ${unsupported.join(', ')}. Supported parameters: size (${sizes}).`);
-      }
-      return;
-    }
+    return true;
   }
+  if (model.modelId === 'seedream-5.0-flash' || model.modelId === 'seedream-5.5') {
+    const unsupported = ['output', 'aspect_ratio', 'resolution', 'background', 'image_size', 'ratio'].filter(key => resolved[key] !== undefined);
+    if (unsupported.length) {
+      const sizes = seedreamSizes(model).values.join('|');
+      throw new Error(`Model ${model.id} does not support ${unsupported.join(', ')}. Supported parameters: size (${sizes}).`);
+    }
+    if (resolved.size !== undefined) {
+      const sizeError = openDesignImageSizeError(model, resolved.size, opProfiles);
+      if (sizeError) throw new Error(sizeError);
+    }
+    return true;
+  }
+  return false;
+}
+
+/** Fail-fast check for unsupported geometry/output fields and legacy size aliases on OpenDesign image models before queueing remote jobs. */
+function assertOpenDesignImageParameters(
+  model: Model,
+  resolved: Record<string, unknown>,
+  imageProfiles: PublishedImageProfiles | undefined,
+  opProfiles: PublishedImageProfiles | undefined,
+) {
+  if (!isOpenDesignMedia(model) || model.modality !== 'image') return;
+  if (assertUnsupportedFixedOpenDesignImageParameters(model, resolved, imageProfiles, opProfiles)) return;
   if (resolved.output !== undefined) {
     const out = resolved.output;
-    if (!isRecord(out) || typeof out.aspect_ratio !== 'string' || !out.aspect_ratio.trim()
+    const extraKeys = isRecord(out) ? Object.keys(out).filter(key => key !== 'aspect_ratio' && key !== 'resolution') : [];
+    if (!isRecord(out) || extraKeys.length > 0 || typeof out.aspect_ratio !== 'string' || !out.aspect_ratio.trim()
       || typeof out.resolution !== 'string' || !out.resolution.trim()) {
       throw new Error('parameters.output must be an object with non-empty aspect_ratio and resolution strings.');
     }
     if (imageProfiles && !imageProfiles.profiles.some(p => p.aspect_ratio === out.aspect_ratio && p.resolution === out.resolution)) {
-      throw new Error(`Output profile ${out.aspect_ratio} / ${out.resolution} is not available for this model.`);
+      const available = imageProfiles.profiles.map(p => `${p.aspect_ratio}/${p.resolution}`).join(', ');
+      throw new Error(`Output profile ${out.aspect_ratio} / ${out.resolution} is not available for this model (available: ${available}).`);
     }
+  }
+  if (resolved.size !== undefined) {
+    const sizeError = openDesignImageSizeError(model, resolved.size, opProfiles);
+    if (sizeError) throw new Error(sizeError);
   }
 }
 
@@ -238,9 +336,49 @@ export function resolveGenerationParameters(model: Model, parameters: Record<str
     if (parameters.ratio !== undefined && parameters.ratio !== 'adaptive') throw new Error('First-frame video follows the input image ratio. Remove parameters.ratio or set it to "adaptive".');
     if (resolved.ratio !== 'adaptive') delete resolved.ratio;
   }
+  if (isOpenDesignMedia(model) && model.modality === 'video') {
+    const ratios = publishedStrings(model.nativeOptions?.ratios, true);
+    if (resolved.ratio !== undefined && parameters.ratio === undefined) {
+      if (typeof resolved.ratio !== 'string' || !resolved.ratio.trim() || (ratios && !ratios.values.includes(resolved.ratio))) {
+        delete resolved.ratio;
+      }
+    }
+    const resolutions = publishedStrings(model.nativeOptions?.resolutions, true);
+    if (resolved.resolution !== undefined && parameters.resolution === undefined) {
+      if (typeof resolved.resolution !== 'string' || !resolved.resolution.trim() || (resolutions && !resolutions.values.includes(resolved.resolution))) {
+        delete resolved.resolution;
+      }
+    }
+    const durations = publishedDurations(model.nativeOptions?.durations);
+    const autoAllowed = resolved.duration === -1 && supportsAutoVideoDuration(model);
+    if (resolved.duration !== undefined && parameters.duration === undefined && !autoAllowed) {
+      const validBasic = typeof resolved.duration === 'number' && Number.isInteger(resolved.duration) && resolved.duration > 0;
+      if (!validBasic || (durations && !durations.values.includes(resolved.duration as number))) {
+        delete resolved.duration;
+      }
+    }
+  }
+  if (isOpenDesignMedia(model) && model.modality === 'audio' && model.mode !== 'text-to-speech' && !isSfxModel(model)) {
+    // Let an explicit per-request duration or music_length_ms override a saved default of the other unit
+    // instead of triggering a false conflict when both are not supplied together.
+    if (parameters.music_length_ms !== undefined && parameters.duration === undefined) {
+      delete resolved.duration;
+    } else if (parameters.duration !== undefined && parameters.music_length_ms === undefined) {
+      delete resolved.music_length_ms;
+    }
+  }
   const isEdit = hasInputImage || (Array.isArray(resolved.images) && resolved.images.length > 0);
   const imageProfiles = publishedImageProfiles(model, isEdit);
+  const opImageProfiles = exactOperationImageProfiles(model, isEdit);
   if (isOpenDesignMedia(model) && model.modality === 'image') {
+    if (resolved.size !== undefined && parameters.size === undefined && openDesignImageSizeError(model, resolved.size, opImageProfiles)) {
+      delete resolved.size;
+    }
+    // Validate fixed-shape models (gpt-image-2.6-*, seedream-5.0-flash, seedream-5.5) first so unsupported
+    // aspect_ratio/resolution/size inputs never fall through to contradictory pair-required or profile-completion errors.
+    if (assertUnsupportedFixedOpenDesignImageParameters(model, resolved, imageProfiles, opImageProfiles)) {
+      return resolved;
+    }
     if (resolved.size !== undefined && resolved.output !== undefined) throw new Error('Cannot combine size with output.');
     if (imageProfiles && (resolved.aspect_ratio !== undefined || resolved.resolution !== undefined)) {
       if (resolved.size !== undefined) throw new Error('Cannot combine size with aspect_ratio or resolution.');
@@ -248,14 +386,20 @@ export function resolveGenerationParameters(model: Model, parameters: Record<str
       if (resolved.aspect_ratio !== undefined) {
         const validRatio = typeof resolved.aspect_ratio === 'string' && imageProfiles.profiles.some(p => p.aspect_ratio === resolved.aspect_ratio);
         if (!validRatio) {
-          if (parameters.aspect_ratio !== undefined) throw new Error(`Aspect ratio ${String(resolved.aspect_ratio)} is not available for this model.`);
+          if (parameters.aspect_ratio !== undefined) {
+            const availableRatios = [...new Set(imageProfiles.profiles.map(p => p.aspect_ratio))].join(', ');
+            throw new Error(`Aspect ratio ${String(resolved.aspect_ratio)} is not available for this model (available: ${availableRatios}).`);
+          }
           delete resolved.aspect_ratio;
         }
       }
       if (resolved.resolution !== undefined) {
         const validRes = typeof resolved.resolution === 'string' && imageProfiles.profiles.some(p => p.resolution === resolved.resolution);
         if (!validRes) {
-          if (parameters.resolution !== undefined) throw new Error(`Resolution ${String(resolved.resolution)} is not available for this model.`);
+          if (parameters.resolution !== undefined) {
+            const availableResolutions = [...new Set(imageProfiles.profiles.map(p => p.resolution))].join(', ');
+            throw new Error(`Resolution ${String(resolved.resolution)} is not available for this model (available: ${availableResolutions}).`);
+          }
           delete resolved.resolution;
         }
       }
@@ -263,7 +407,8 @@ export function resolveGenerationParameters(model: Model, parameters: Record<str
       if (hasRatio && hasResolution) {
         if (!imageProfiles.profiles.some(p => p.aspect_ratio === resolved.aspect_ratio && p.resolution === resolved.resolution)) {
           if (parameters.aspect_ratio !== undefined || parameters.resolution !== undefined) {
-            throw new Error(`Resolution ${String(resolved.resolution)} is not available for aspect ratio ${String(resolved.aspect_ratio)}.`);
+            const availableForRatio = [...new Set(imageProfiles.profiles.filter(p => p.aspect_ratio === resolved.aspect_ratio).map(p => p.resolution))].join(', ');
+            throw new Error(`Resolution ${String(resolved.resolution)} is not available for aspect ratio ${String(resolved.aspect_ratio)}${availableForRatio ? ` (available: ${availableForRatio})` : ''}.`);
           }
           delete resolved.aspect_ratio;
           delete resolved.resolution;
@@ -286,7 +431,7 @@ export function resolveGenerationParameters(model: Model, parameters: Record<str
           : 'OpenDesign Cloud image requests require both aspect_ratio and resolution together, or an explicit output object.');
       }
     }
-    assertOpenDesignImageParameters(model, resolved, imageProfiles);
+    assertOpenDesignImageParameters(model, resolved, imageProfiles, opImageProfiles);
   }
   return resolved;
 }
@@ -358,6 +503,17 @@ export function defaultVideoAudioEnabled(model: Model): boolean {
 
 const qualityChoiceOrder = ['low', 'medium', 'high'] as const;
 
+function sortQualityValues(values: string[]): string[] {
+  return [...values].sort((a, b) => {
+    const ia = qualityChoiceOrder.indexOf(a as (typeof qualityChoiceOrder)[number]);
+    const ib = qualityChoiceOrder.indexOf(b as (typeof qualityChoiceOrder)[number]);
+    if (ia !== -1 && ib !== -1) return ia - ib;
+    if (ia !== -1) return -1;
+    if (ib !== -1) return 1;
+    return 0;
+  });
+}
+
 /** TODO(OPEND-5839): interim fallback until expand=schema publishes background/profiles for GPT Image 2.6 & Seedream.
  * The fields each production OpenDesign image model honours, measured 2026-11-20 ("OpenDesign API image model
  * capabilities, tested"). GPT Image 2.6 ignores sizes and ratios; Seedream rejects any ratio but 1:1, so neither
@@ -365,21 +521,16 @@ const qualityChoiceOrder = ['low', 'medium', 'high'] as const;
 function openDesignImageFields(model: Model): GenerationOption[] | undefined {
   if (/^gpt-image-2\.6-/.test(model.modelId)) {
     const published = publishedStrings(model.nativeOptions?.quality);
-    const values = [...(published?.values ?? qualityChoiceOrder)].sort((a, b) => {
-      const ia = qualityChoiceOrder.indexOf(a as (typeof qualityChoiceOrder)[number]);
-      const ib = qualityChoiceOrder.indexOf(b as (typeof qualityChoiceOrder)[number]);
-      if (ia !== -1 && ib !== -1) return ia - ib;
-      if (ia !== -1) return -1;
-      if (ib !== -1) return 1;
-      return 0;
-    });
+    const values = sortQualityValues(published?.values ?? [...qualityChoiceOrder]);
     return [
       choice('quality', 'Quality', values, published?.default ?? 'low'),
       { ...choice('background', 'Background', []), choices: [{ value: 'transparent', label: 'Transparent' }] },
     ];
   }
-  if (model.modelId === 'seedream-5.0-flash') return [choice('size', 'Resolution', ['1K', '1.5K', '2K'], '1K')];
-  if (model.modelId === 'seedream-5.5') return [choice('size', 'Resolution', ['1K', '2K'], '1K')];
+  if (model.modelId === 'seedream-5.0-flash' || model.modelId === 'seedream-5.5') {
+    const sizes = seedreamSizes(model);
+    return [choice('size', 'Resolution', sizes.values, sizes.default)];
+  }
   return undefined;
 }
 
@@ -451,7 +602,7 @@ export function generationOptions(model: Model, hasInputImage = false): Generati
       }
     }
     const quality = publishedStrings(model.nativeOptions?.quality);
-    if (quality) imageFields.push(choice('quality', 'Quality', quality.values, quality.default));
+    if (quality) imageFields.push(choice('quality', 'Quality', sortQualityValues(quality.values), quality.default));
     // TODO(OPEND-5839): interim fallback until GPT Image 2.6 publishes background="transparent" in schema.
     if (/^gpt-image-2\.6-/.test(model.modelId)) {
       imageFields.push({ ...choice('background', 'Background', []), choices: [{ value: 'transparent', label: 'Transparent' }] });
@@ -488,6 +639,23 @@ export function generationOptions(model: Model, hasInputImage = false): Generati
   return fields ? enrichGenerationOptionsWithSSOT(model.modality, { delivery: 'provider', fields }) : undefined;
 }
 
+function formatInvalidOptionError(field: GenerationOption): string {
+  const base = `Invalid ${field.label}: ${field.key}`;
+  if (field.kind === 'choice' && field.choices?.length) {
+    return `${base} (allowed: ${field.choices.map(c => String(c.value)).join(', ')})`;
+  }
+  if (field.kind === 'boolean') return `${base} (expected boolean)`;
+  if (field.kind === 'text') return `${base} (expected non-empty string)`;
+  if (field.kind === 'number') {
+    const typeLabel = field.step === 1 ? 'integer' : 'number';
+    if (field.min !== undefined && field.max !== undefined) return `${base} (expected ${typeLabel} between ${field.min} and ${field.max})`;
+    if (field.min !== undefined) return `${base} (expected ${typeLabel} >= ${field.min})`;
+    if (field.max !== undefined) return `${base} (expected ${typeLabel} <= ${field.max})`;
+    return `${base} (expected ${typeLabel})`;
+  }
+  return base;
+}
+
 /** Validate maintained fields; preserve the advanced provider-native escape hatch. */
 export function validateGenerationOptions(
   model: Model,
@@ -507,19 +675,14 @@ export function validateGenerationOptions(
     }
     if (field.allowCustom && typeof value === 'string' && value.trim() && !field.choices?.some(c => c.value === value)) continue;
     // Allow auto duration (-1) when the backend explicitly advertises supports_auto_duration or includes -1 in durations.
-    if (
-      field.key === 'duration' && value === -1 && model.modality === 'video'
-      && (model.nativeOptions?.supports_auto_duration === true
-        || (Array.isArray((model.nativeOptions?.durations as { values?: unknown[] } | undefined)?.values)
-          && (model.nativeOptions!.durations as { values: unknown[] }).values.includes(-1)))
-    ) {
+    if (field.key === 'duration' && value === -1 && supportsAutoVideoDuration(model)) {
       continue;
     }
     const valid = field.kind === 'choice' ? field.choices?.some(c => c.value === value)
       : field.kind === 'boolean' ? typeof value === 'boolean'
       : field.kind === 'text' ? typeof value === 'string' && (!field.required || !!value.trim())
       : typeof value === 'number' && Number.isFinite(value) && (field.step !== 1 || Number.isInteger(value)) && (field.min === undefined || value >= field.min) && (field.max === undefined || value <= field.max);
-    if (!valid) throw new Error(`Invalid ${field.label}: ${field.key}`);
+    if (!valid) throw new Error(formatInvalidOptionError(field));
     const requires = field.choices?.find(c => c.value === value)?.requires;
     if (requires) for (const [key, required] of Object.entries(requires)) {
       if (parameters[key] !== required) throw new Error(`${field.label} ${value} requires ${key} ${required}`);
@@ -529,10 +692,106 @@ export function validateGenerationOptions(
     throw new Error(`Model ${model.id} permanently generates native audio and does not support generate_audio=false.`);
   }
   const imageProfiles = publishedImageProfiles(model, isEdit);
-  assertOpenDesignImageParameters(model, parameters, imageProfiles);
+  const opImageProfiles = exactOperationImageProfiles(model, isEdit);
+  assertOpenDesignImageParameters(model, parameters, imageProfiles, opImageProfiles);
   if (imageProfiles && typeof parameters.aspect_ratio === 'string' && typeof parameters.resolution === 'string') {
     if (!imageProfiles.profiles.some(p => p.aspect_ratio === parameters.aspect_ratio && p.resolution === parameters.resolution)) {
-      throw new Error(`Resolution ${parameters.resolution} is not available for aspect ratio ${parameters.aspect_ratio}.`);
+      const availableForRatio = [...new Set(imageProfiles.profiles.filter(p => p.aspect_ratio === parameters.aspect_ratio).map(p => p.resolution))].join(', ');
+      throw new Error(`Resolution ${parameters.resolution} is not available for aspect ratio ${parameters.aspect_ratio}${availableForRatio ? ` (available: ${availableForRatio})` : ''}.`);
+    }
+  }
+}
+
+/** Validate OpenDesign (account + Cloud) request-level media guards shared by pre-queue `submit()`, dry-run preflight, and both adapters. */
+export function assertOpenDesignMediaRequestParameters(
+  model: Model,
+  resolvedParameters: Record<string, unknown>,
+  prompt: string,
+): void {
+  if (!isOpenDesignMedia(model)) return;
+  const audio = model.modality === 'audio';
+  const speech = audio && model.mode === 'text-to-speech';
+  const music = audio && !speech;
+  const soundEffects = music && isSfxModel(model);
+  if (model.provider === 'account' && resolvedParameters.images !== undefined) {
+    throw new Error('Account reference images must use pinned references');
+  }
+  if (music && resolvedParameters.voice !== undefined) {
+    throw new Error(
+      model.provider === 'account'
+        ? 'Unsupported account model parameter: voice is only supported for speech models'
+        : 'Unsupported model parameter: voice is only supported for speech models',
+    );
+  }
+  if (soundEffects) {
+    if (prompt.trim().length > 450) {
+      throw new Error('Sound effects prompt must be at most 450 characters');
+    }
+    const wrongDurationKeys = ['duration', 'music_length_ms'].filter(key => resolvedParameters[key] !== undefined);
+    if (wrongDurationKeys.length) {
+      throw new Error(`Model ${model.id} uses parameters.duration_seconds (0.5–30), not ${wrongDurationKeys.join(', ')}.`);
+    }
+  }
+  if (music && !soundEffects) {
+    if (!prompt.trim()) {
+      throw new Error('Music generation requires a non-empty prompt');
+    }
+    if (resolvedParameters.duration_seconds !== undefined) {
+      throw new Error(`Model ${model.id} uses parameters.duration (seconds) or parameters.music_length_ms, not duration_seconds.`);
+    }
+    if (resolvedParameters.duration !== undefined && resolvedParameters.music_length_ms !== undefined) {
+      throw new Error('Cannot combine duration with music_length_ms for music generation.');
+    }
+    if (resolvedParameters.music_length_ms !== undefined) {
+      const ms = resolvedParameters.music_length_ms;
+      if (typeof ms !== 'number' || !Number.isInteger(ms) || ms <= 0) {
+        throw new Error('Invalid Music length: music_length_ms (expected positive integer milliseconds).');
+      }
+    }
+  }
+  if (speech && (typeof resolvedParameters.voice !== 'string' || !resolvedParameters.voice.trim())) {
+    throw new Error(model.provider === 'account' ? 'Choose a voice in parameters.voice' : 'Choose a provider voice ID in parameters.voice');
+  }
+  if (model.modality === 'video') {
+    if (resolvedParameters.aspect_ratio !== undefined) {
+      throw new Error('OpenDesign video models use parameters.ratio (not aspect_ratio).');
+    }
+    if (resolvedParameters.duration_seconds !== undefined) {
+      throw new Error('OpenDesign video models use parameters.duration (integer seconds), not duration_seconds.');
+    }
+    if (resolvedParameters.generate_audio !== undefined && typeof resolvedParameters.generate_audio !== 'boolean') {
+      throw new Error(
+        model.provider === 'account'
+          ? 'Invalid account model parameter: generate_audio must be boolean'
+          : 'Invalid model parameter: generate_audio must be boolean',
+      );
+    }
+    if (videoAudioAlwaysOn(model) && resolvedParameters.generate_audio === false) {
+      throw new Error(`Model ${model.id} permanently generates native audio and does not support generate_audio=false.`);
+    }
+    if (resolvedParameters.ratio !== undefined && (typeof resolvedParameters.ratio !== 'string' || !resolvedParameters.ratio.trim())) {
+      throw new Error(
+        model.provider === 'account'
+          ? 'Invalid account model parameter: ratio must be a non-empty string'
+          : 'Invalid model parameter: ratio must be a non-empty string',
+      );
+    }
+    if (resolvedParameters.resolution !== undefined && (typeof resolvedParameters.resolution !== 'string' || !resolvedParameters.resolution.trim())) {
+      throw new Error(
+        model.provider === 'account'
+          ? 'Invalid account model parameter: resolution must be a non-empty string'
+          : 'Invalid model parameter: resolution must be a non-empty string',
+      );
+    }
+    if (resolvedParameters.duration !== undefined) {
+      const autoAllowed = resolvedParameters.duration === -1 && supportsAutoVideoDuration(model);
+      if (!autoAllowed && (typeof resolvedParameters.duration !== 'number' || !Number.isInteger(resolvedParameters.duration) || resolvedParameters.duration <= 0)) {
+        throw new Error(
+          model.provider === 'account'
+            ? 'Invalid account model parameter: duration must be a positive integer'
+            : 'Invalid model parameter: duration must be a positive integer',
+        );
+      }
     }
   }
 }

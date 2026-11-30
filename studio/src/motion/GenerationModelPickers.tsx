@@ -1,6 +1,6 @@
 import { useMemo, useState, type ReactNode } from 'react';
 import { Button } from 'open-design-ui/button';
-import type { Model, ProviderState } from '../../../shared/gateway';
+import { isModelRunnableOnProvider, type Model, type ProviderState } from '../../../shared/gateway';
 import { rankSearchResults } from '../../../shared/fuzzy-search';
 import { cn } from '../components/ui/cn';
 import { FieldInput, FieldTrigger } from '../components/ui/FormField';
@@ -49,8 +49,10 @@ export function CreationModelPicker({ models, providers, selected, providerHeadi
     return [...new Set(models.map(model => model.provider))].sort((a, b) => (tier(a) - tier(b)) || (rank(a) - rank(b)));
   }, [models, providers, accountPrompt]);
   const currentProvider = selected?.provider ?? providerIds[0];
-  const accountLabel = accountPrompt && currentProvider === 'account'
-    ? t(accountPrompt === 'sign-in' ? 'Plus and above' : 'Requires upgrade to Plus') : undefined;
+  const isLockedAccountModel = (model?: Model) => Boolean(accountPrompt && model?.provider === 'account' && !isModelRunnableOnProvider(model, providers));
+  const lockedLabel = accountPrompt ? t(accountPrompt === 'sign-in' ? 'Plus and above' : 'Requires upgrade to Plus') : undefined;
+  const selectedLocked = selected ? isLockedAccountModel(selected) : Boolean(accountPrompt && currentProvider === 'account');
+  const accountLabel = selectedLocked ? lockedLabel : undefined;
   const signInStatus = accountPrompt === 'sign-in' && currentProvider === 'account' ? t('Signed out') : undefined;
   const accountBadge = accountLabel && <AccountOfferBadge label={accountLabel} appearance="compact" />;
   const providerModels = models.filter(model => model.provider === currentProvider);
@@ -78,7 +80,7 @@ export function CreationModelPicker({ models, providers, selected, providerHeadi
   const chooseProvider = (providerId: string) => {
     const candidates = models.filter(model => model.provider === providerId);
     const same = selected && candidates.find(model => modelFamilyKey(model) === modelFamilyKey(selected));
-    const next = same ?? candidates[0];
+    const next = same ?? candidates.find(model => isModelRunnableOnProvider(model, providers)) ?? candidates[0];
     if (next && next.id !== selected?.id) onChoose(next.id);
   };
   const visibleProviders = open === 'provider' && needle
@@ -131,11 +133,14 @@ export function CreationModelPicker({ models, providers, selected, providerHeadi
       {visibleModels.length === 0 && <p className="om-muted om-picker-empty">{t('No matching models')}</p>}
       {visibleModels.map(model => {
         const chosen = model.id === selected?.id, badge = imageModelBadge(model);
+        const rowAccountBadge = isLockedAccountModel(model) && lockedLabel
+          ? <AccountOfferBadge label={lockedLabel} appearance="compact" />
+          : undefined;
         return <Button key={model.id} variant="plain" role="option" aria-selected={chosen} className="om-nav-item om-picker-option" data-ready={currentReady || undefined}
           onClick={() => { close(); if (!chosen) onChoose(model.id); }}>
           <ModelAvatar name={label(model)} modelId={model.modelId} provider={{ id: model.provider, custom: model.source === 'custom' }} />
           <span className="om-picker-option-copy"><strong>{label(model)}</strong></span>
-          {accountBadge || (badge && <span className="om-image-menu-badge" data-tone={badge === 'New' ? 'new' : 'top'}>{t(badge)}</span>)}
+          {rowAccountBadge || (badge && <span className="om-image-menu-badge" data-tone={badge === 'New' ? 'new' : 'top'}>{t(badge)}</span>)}
           {chosen && <RemixIcon name="check-line" size={15} />}
         </Button>;
       })}

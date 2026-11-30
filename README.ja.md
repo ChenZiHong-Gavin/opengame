@@ -1,6 +1,6 @@
 <p align="center"><img src="docs/readme/opengame-logo.svg" width="400" alt="OpenGame"></p>
 
-<p align="center"><strong>世界初の Super Game Agent —— オープンソース・フルスタック AI ゲームスタジオ</strong></p>
+<p align="center"><strong>世界初の Super Game Agent —— 最初の $100K ゲームを世に送り出す</strong></p>
 
 <p align="center">
   <img src="docs/readme/opengame-hero.webp" width="100%" alt="OpenGame — 世界初の Super Game Agent。22種類のローカル AI Agent と25本の内蔵ゲームテンプレートから、3D・アニメ・ドット絵・9:16 縦型ミニゲームを制作・リミックス・検証・公開。">
@@ -35,7 +35,7 @@ OpenGame は**世界初のオープンソース・フルスタック Super Game 
 
 - 🚀 **Agent で AAA 級の 3D ゲームを構築。** **DeepSeek（DSH）**・**Claude**・**Codex**・**Gemini** からコード・3D シーン・アート・BGM・ボイスを丸ごと駆動し、一言のプロンプトから遊べる 3D アクション・レース・オープンワールドを制作。
 - 🎮 **あらゆるゲームをワンクリックでリミックス＆スタイル変換。** **25 本のプレイ可能な内蔵テンプレート**（3D・ボクセル・ドット絵・アニメ・9:16 ヒットミニゲーム／プレイアブル広告）を完全オープンソースで搭載し、検証済みゲームループのまま数分で画風や世界観を刷新。
-- 💰 **稼げるゲームを届ける：制作 → 検証 → 配信・収益化。** ロジック検証・バランスシミュレーション・実機プレイテスト・カバー撮影・トレーラー録画まで自動化し、Web 共有リンクや単一ファイル **9:16 プレイアブル広告**、**WeChat ミニゲーム / TikTok / Douyin** 向けの配信・収益化パスへ接続。
+- 💰 **最初の $100K ゲームを届ける：制作 → 検証 → 配信・収益化。** ロジック検証・バランスシミュレーション・実機プレイテスト・カバー撮影・トレーラー録画まで自動化し、**8 つのゲームプラットフォーム**（公式 CLI による **TapTap Agent 自動公開**、**WeChat / Douyin / QQ ミニゲーム**、**Xiaohongshu**、**Telegram**、**itch.io** など）および **9 つのプレイアブル広告ネットワーク**（AppLovin、Google Ads、Unity、Meta、TikTok / Pangle、Mintegral、Moloco、Liftoff、MRAID）へ直結。
 - 🔓 **フルスタック・オープンソース（BYOA + BYOK）。** コード・アート・映像・BGM・ボイス・効果音・Three.js 3D まですべてオープンソース。普段お使いの [ローカル Agent](#agent-wall) と API キー、または [OpenDesign Go](https://go.open-design.ai/?utm_source=github&utm_medium=referral&utm_campaign=opengame&utm_content=readme_ja)（ブラックフライデー期間中は最安割引・**DeepSeek V4.1 Flash** や **Seedream** などのモデルが無料）にすぐ接続できます。
 
 <a id="quick-start"></a> <a id="クイックスタート"></a>
@@ -320,14 +320,15 @@ openmotion-game を使って、霧深い夕暮れの竹林の崖を舞台にし�
 
 ## 🚀 配信から収益化までのエンドツーエンド経路
 
-プレイ可能なプロトタイプを、そのまま共有・配信・収益化できる完成品へとつなげます。
+プレイ可能なプロトタイプを実際の収益へつなげます。**TapTap**、**WeChat / Douyin / QQ ミニゲーム**、**Xiaohongshu**、**Telegram**、**itch.io**、さらに獲得施策向けの **9 つのモバイル・プレイアブル広告ネットワーク**まで、OpenGame は個人クリエイターが一言から最初の **$100K ゲーム** へ到達するためのパイプラインです。
 
 | ステージ | 現在利用可能 | ロードマップ（開発中） |
 | --- | --- | --- |
 | **ローカルカタログ & 試遊** | ローカルの OpenGame Studio カタログへ即時公開（`openmotion_game_publish`）。プレイ回数記録・お気に入り・ワンクリック Remix 対応 | ジャンル別・収益モデル別に厳選した **Top 100 収益化ミニゲームテンプレート** |
 | **ワンクリック Web 公開** | OpenDesign Cloud 経由で静的バンドル化＆公開リンク発行（`openmotion_assets_use action="web_publish"`）。ローカル素材 URL の自動書換・圧縮対応 | カスタムドメイン＆埋め込み用ゲームウィジェットカード |
-| **モバイル・プレイアブル広告** | **9:16 プレイアブル広告モード**（`playableAd: true`）標準搭載：初手即プレイ・指チュートリアル・短尺ループ・単一インライン HTML・App Store / Google Play CTA カード | 主要アドネットワーク向け自動パッケージプリセット（AppLovin / Unity Ads / Meta / TikTok） |
-| **ミニゲームプラットフォーム & 収益化** | そのまま各プラットフォームへラップ可能な自己完結型 HTML5/JS プロジェクト出力、および宣伝用の自動録画 MP4 トレーラー | **L1–L4 ガイド付きストア公開支援**（パッケージスクリプト・審査チェックリスト・Skill）：**WeChat ミニゲーム**、**Douyin ミニゲーム**、**TikTok**、**itch.io / Poki / CrazyGames** |
+| **モバイル・プレイアブル広告（9 ネットワーク）** | **9:16 プレイアブル広告モード**（`playableAd: true`）に加え、公開パネル上に **9 つの広告ネットワークタイル**（**MRAID**、**AppLovin**、**Google Ads**、**Unity**、**Meta**、**TikTok / Pangle**、**Mintegral**、**Moloco**、**Liftoff**）を直接配置。ネットワークを選んでストア URL を入力するだけで各規格準拠の単一 HTML / Zip・CTA フック・容量チェック済みパッケージを出力し、主要 8 ネットワークの管理画面リンクへ直行可能（MRAID は汎用コンソール向け仕様に対応） | 複数ネットワーク一括エクスポート & クリエイティブ A/B バリアント自動生成 |
+| **TapTap（公式 CLI による Agent 公開）** | 公開パネルで **TapTap** を選ぶと、Agent が公式 **`@taptap/cli`** を引き継いで実行（[ガイド](skills/openmotion-game/references/taptap-h5-publish.md)）：CLI 未導入なら自動インストール → ログインリンク提示・ユーザー承認 → ゲーム作成 → H5 Zip ビルド＆プリフライト検証（64 MiB 超過時は素材圧縮を案内して一時停止）→ アップロード＆メインパッケージ紐付け → 512×512 アイコン・1920×1080 宣材画像・ストア情報の登録 → 横画面ゲームは Agent がヘッドレスプレイテスト 1 回でプレイ画面スクリーンショット 3 枚を自動撮影（縦画面ゲームはユーザーに縦画面スクリーンショット 3 枚を依頼）し、ユーザー自身の Agent または OpenDesign 画像生成でキャッチコピー付きストア画像と 16:9 キーアートに仕上げる提案まで対応。規約同意・資格入力・最終審査提出はユーザー管理のまま | 審査前チェック拡張 |
+| **ゲームプラットフォーム & ミニゲーム（8 対象）** | 統一公開パネルで **8 つのゲームプラットフォーム** に対応——**WeChat ミニゲーム**（QR プレビュー＆アップロード対応 3 ステップウィザード）、**TapTap**（H5 自動パッケージ + 公式 CLI Agent 公開）、**Xiaohongshu**、**Douyin インタラクティブスペース**、**itch.io** は自動パッケージングとプリフライトに対応；**Douyin ミニゲーム**・**QQ ミニゲーム**は DevTools / 管理画面向けステップガイドを提供；**Telegram** は OpenDesign 公開リンクを BotFather で紐付けて接続（自動録画 MP4 トレーラー対応） | Douyin ミニゲーム・QQ ミニゲーム向けの自動パッケージングとさらなる Agent 自動公開、および Poki / CrazyGames など海外 Web ポータル対応 |
 | **AI ゲームアリーナ** | ローカル単人プレイおよび既存のルーム型プレイテスト | **マルチモデル対戦アリーナ** — 複数の最先端 LLM 同士をリアルタイムのゲーム内で直接対決 |
 
 <a id="technical-guide"></a>
@@ -463,6 +464,7 @@ OpenGame は、ゲーム開発・クリエイティブツール・AI Agent の�
 | **[DSH Game Studio](https://github.com/ZSeven-W/dsh-game-studio)** & **[dsh-games](https://github.com/finiking/dsh-games)**（作者：[@FiniYang](https://x.com/FiniYang)） | Open Source | DeepSeek Harness（DSH）上の AI ネイティブゲーム制作ワークショップ、自動プレイテスト、プレイアブルゲームウォールの設計着想・参考 |
 | **[OpenDesign](https://github.com/nexu-io/open-design)** & **[OpenMotion](https://github.com/nexu-io/openmotion)** | Apache-2.0 | 共通オープンソース基盤（デザインシステム、マルチモーダル Model Gateway、ワークスペース設計、MCP ツール契約） |
 | **[Three.js](https://github.com/mrdoob/three.js)** | MIT | 3D テンプレートおよび Agent 生成 3D ゲームを支える同梱オフライン 3D レンダリングエンジン（[LICENSE-three.txt](templates/game-kits/vendor/LICENSE-three.txt)） |
+| **[OpenDCAI/GameFactory-3A](https://github.com/OpenDCAI/GameFactory-3A)** | Apache-2.0 | [templates/game-kits/vendor/](templates/game-kits/vendor/) に同梱した 4 つのオフライン Three.js 3D ランタイム補助キット（`VfxKit.js`・`CollisionProbe.js`・`GameFeel.js`・`VisualKit.js`、固定リビジョン [`889fcac`](https://github.com/OpenDCAI/GameFactory-3A/commit/889fcac0dd974cf8eab64a507ece3d5c6ecba7ff)）の移植・改変元（[NOTICE-GameFactory-3A.md](templates/game-kits/vendor/NOTICE-GameFactory-3A.md) · [LICENSE-GameFactory-3A.txt](templates/game-kits/vendor/LICENSE-GameFactory-3A.txt)） |
 | **[KayKit Adventurers Character Pack](https://www.kaylousberg.com/)**（作者：Kay Lousberg） | CC0 | [templates/game-kits/characters/](templates/game-kits/characters/) に同梱したリグ済み 3D キャラクター（Mage・Knight）（[LICENSE-KayKit.txt](templates/game-kits/characters/LICENSE-KayKit.txt)） |
 | **[Cocos Creator / Cocos Engine](https://github.com/cocos/cocos-engine)** | MIT | オフラインプレイ可能なミニゲームテンプレートを支えるオープンソースゲームエンジンランタイム |
 | **[Model Context Protocol (MCP) SDK](https://github.com/modelcontextprotocol/typescript-sdk)** & **[Vercel Skills CLI](https://github.com/vercel-labs/skills)** | MIT / Apache-2.0 | 22 のローカル AI Agent 接続プロトコルおよび軽量 Skill 配布基盤 |

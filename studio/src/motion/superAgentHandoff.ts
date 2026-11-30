@@ -11,6 +11,11 @@ export function queueSuperAgentHandoff(payload: SuperAgentHandoffPayload): void 
   }
 }
 
+/** Put a consumed handoff back without announcing it, so it applies once its conversation is routed. */
+export function holdSuperAgentHandoff(payload: SuperAgentHandoffPayload): void {
+  if (!pendingHandoff) pendingHandoff = payload;
+}
+
 export function consumeSuperAgentHandoff(): SuperAgentHandoffPayload | null {
   const next = pendingHandoff;
   pendingHandoff = null;

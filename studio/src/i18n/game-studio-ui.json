@@ -151,7 +151,18 @@
     "Local link copied. It only opens on this computer — use Share to publish online.": "本地链接已复制，仅限本机打开——点击“分享”即可发布到线上。",
     "Local link copied. It only opens on this computer.": "本地链接已复制，仅限本机打开。",
     "Art style": "画风",
-    "Playing": "试玩中"
+    "Playing": "试玩中",
+    "Start the local game service to publish and share online.": "请先启动本地游戏服务，再发布并分享在线链接。",
+    "Sign in to create, remix, and generate AI assets for your games.": "登录后即可在游戏工作室创建、二创并生成游戏 AI 素材。",
+    "Your OpenDesign session expired. Sign in again to continue building in Game Studio.": "你的 OpenDesign 登录已过期，请重新登录以继续在游戏工作室创作。",
+    "OpenDesign Account": "OpenDesign 账号",
+    "Play it now — your changes are on the way": "可以先玩着，正在按你的要求修改",
+    "Reading the game": "读取游戏",
+    "Applying your changes": "修改内容",
+    "Testing the game": "试玩自测",
+    "Finishing up": "收尾",
+    "Publish and earn on": "支持上架并赚钱",
+    "More platforms": "更多平台"
   },
   "ja": {
     "3D": "3D",
@@ -305,7 +316,18 @@
     "Local link copied. It only opens on this computer — use Share to publish online.": "ローカルリンクをコピーしました。このパソコンでのみ開けます。オンライン公開には「共有」を使用してください。",
     "Local link copied. It only opens on this computer.": "ローカルリンクをコピーしました。このパソコンでのみ開けます。",
     "Art style": "画風",
-    "Playing": "プレイ中"
+    "Playing": "プレイ中",
+    "Start the local game service to publish and share online.": "オンラインで公開・共有するには、ローカルゲームサービスを起動してください。",
+    "Sign in to create, remix, and generate AI assets for your games.": "サインインして、ゲームの作成、リミックス、AIアセット生成を利用しましょう。",
+    "Your OpenDesign session expired. Sign in again to continue building in Game Studio.": "OpenDesignセッションの有効期限が切れました。Game Studioで続行するには再度サインインしてください。",
+    "OpenDesign Account": "OpenDesign アカウント",
+    "Play it now — your changes are on the way": "今すぐ遊べます。変更を反映中です",
+    "Reading the game": "ゲームを読み込み中",
+    "Applying your changes": "変更を適用中",
+    "Testing the game": "テスト中",
+    "Finishing up": "仕上げ中",
+    "Publish and earn on": "公開して収益化",
+    "More platforms": "その他のプラットフォーム"
   },
   "ko": {
     "3D": "3D",
@@ -459,7 +481,18 @@
     "Local link copied. It only opens on this computer — use Share to publish online.": "로컬 링크를 복사했습니다. 이 컴퓨터에서만 열 수 있으며, 온라인 게시는 공유를 사용하세요.",
     "Local link copied. It only opens on this computer.": "로컬 링크를 복사했습니다. 이 컴퓨터에서만 열 수 있습니다.",
     "Art style": "화풍",
-    "Playing": "플레이 중"
+    "Playing": "플레이 중",
+    "Start the local game service to publish and share online.": "온라인으로 게시하고 공유하려면 로컬 게임 서비스를 시작하세요.",
+    "Sign in to create, remix, and generate AI assets for your games.": "로그인하여 게임을 만들고 리믹스하며 AI 에셋을 생성하세요.",
+    "Your OpenDesign session expired. Sign in again to continue building in Game Studio.": "OpenDesign 세션이 만료되었습니다. Game Studio에서 계속하려면 다시 로그인하세요.",
+    "OpenDesign Account": "OpenDesign 계정",
+    "Play it now — your changes are on the way": "지금 바로 플레이하세요. 변경 사항을 반영하는 중입니다",
+    "Reading the game": "게임 읽는 중",
+    "Applying your changes": "변경 사항 적용 중",
+    "Testing the game": "테스트 중",
+    "Finishing up": "마무리 중",
+    "Publish and earn on": "게시하고 수익 창출",
+    "More platforms": "더 많은 플랫폼"
   },
   "de": {
     "3D": "3D",
@@ -613,7 +646,18 @@
     "Local link copied. It only opens on this computer — use Share to publish online.": "Lokaler Link kopiert. Er öffnet sich nur auf diesem Computer – nutze Teilen zum Veröffentlichen im Web.",
     "Local link copied. It only opens on this computer.": "Lokaler Link kopiert. Er öffnet sich nur auf diesem Computer.",
     "Art style": "Grafikstil",
-    "Playing": "Läuft"
+    "Playing": "Läuft",
+    "Start the local game service to publish and share online.": "Starte den lokalen Spieldienst, um online zu veröffentlichen und zu teilen.",
+    "Sign in to create, remix, and generate AI assets for your games.": "Melde dich an, um Spiele zu erstellen, zu remixen und KI-Assets zu generieren.",
+    "Your OpenDesign session expired. Sign in again to continue building in Game Studio.": "Deine OpenDesign-Sitzung ist abgelaufen. Melde dich erneut an, um im Game Studio weiterzubauen.",
+    "OpenDesign Account": "OpenDesign-Konto",
+    "Play it now — your changes are on the way": "Jetzt schon spielen – deine Änderungen sind unterwegs",
+    "Reading the game": "Spiel wird gelesen",
+    "Applying your changes": "Änderungen werden übernommen",
+    "Testing the game": "Test läuft",
+    "Finishing up": "Wird abgeschlossen",
+    "Publish and earn on": "Veröffentlichen und verdienen auf",
+    "More platforms": "Weitere Plattformen"
   },
   "fr": {
     "3D": "3D",
@@ -767,7 +811,18 @@
     "Local link copied. It only opens on this computer — use Share to publish online.": "Lien local copié. Il ne s’ouvre que sur cet ordinateur : utilisez Partager pour le publier en ligne.",
     "Local link copied. It only opens on this computer.": "Lien local copié. Il ne s’ouvre que sur cet ordinateur.",
     "Art style": "Style visuel",
-    "Playing": "En cours"
+    "Playing": "En cours",
+    "Start the local game service to publish and share online.": "Démarrez le service de jeu local pour publier et partager en ligne.",
+    "Sign in to create, remix, and generate AI assets for your games.": "Connectez-vous pour créer, remixer et générer des ressources IA pour vos jeux.",
+    "Your OpenDesign session expired. Sign in again to continue building in Game Studio.": "Votre session OpenDesign a expiré. Reconnectez-vous pour continuer dans Game Studio.",
+    "OpenDesign Account": "Compte OpenDesign",
+    "Play it now — your changes are on the way": "Jouez dès maintenant — vos modifications arrivent",
+    "Reading the game": "Lecture du jeu",
+    "Applying your changes": "Application de vos modifications",
+    "Testing the game": "Test en cours",
+    "Finishing up": "Finalisation",
+    "Publish and earn on": "Publiez et gagnez sur",
+    "More platforms": "Autres plateformes"
   },
   "ru": {
     "3D": "3D",
@@ -921,7 +976,18 @@
     "Local link copied. It only opens on this computer — use Share to publish online.": "Локальная ссылка скопирована. Она открывается только на этом компьютере — используйте «Поделиться» для публикации онлайн.",
     "Local link copied. It only opens on this computer.": "Локальная ссылка скопирована. Она открывается только на этом компьютере.",
     "Art style": "Стиль графики",
-    "Playing": "Игра запущена"
+    "Playing": "Игра запущена",
+    "Start the local game service to publish and share online.": "Запустите локальный игровой сервис, чтобы опубликовать и поделиться онлайн.",
+    "Sign in to create, remix, and generate AI assets for your games.": "Войдите, чтобы создавать, ремиксить игры и генерировать ИИ-ассеты.",
+    "Your OpenDesign session expired. Sign in again to continue building in Game Studio.": "Сессия OpenDesign истекла. Войдите снова, чтобы продолжить работу в Game Studio.",
+    "OpenDesign Account": "Аккаунт OpenDesign",
+    "Play it now — your changes are on the way": "Играйте уже сейчас — изменения в пути",
+    "Reading the game": "Чтение игры",
+    "Applying your changes": "Применение изменений",
+    "Testing the game": "Тестирование",
+    "Finishing up": "Завершение",
+    "Publish and earn on": "Публикуйте и зарабатывайте в",
+    "More platforms": "Другие платформы"
   },
   "es": {
     "3D": "3D",
@@ -1075,7 +1141,18 @@
     "Local link copied. It only opens on this computer — use Share to publish online.": "Enlace local copiado. Solo se abre en este ordenador; usa Compartir para publicarlo en línea.",
     "Local link copied. It only opens on this computer.": "Enlace local copiado. Solo se abre en este ordenador.",
     "Art style": "Estilo visual",
-    "Playing": "Jugando"
+    "Playing": "Jugando",
+    "Start the local game service to publish and share online.": "Inicia el servicio local de juegos para publicar y compartir en línea.",
+    "Sign in to create, remix, and generate AI assets for your games.": "Inicia sesión para crear, remezclar y generar recursos de IA para tus juegos.",
+    "Your OpenDesign session expired. Sign in again to continue building in Game Studio.": "Tu sesión de OpenDesign ha caducado. Vuelve a iniciar sesión para seguir creando en Game Studio.",
+    "OpenDesign Account": "Cuenta de OpenDesign",
+    "Play it now — your changes are on the way": "Juega ya: tus cambios están en camino",
+    "Reading the game": "Leyendo el juego",
+    "Applying your changes": "Aplicando tus cambios",
+    "Testing the game": "Probando",
+    "Finishing up": "Terminando",
+    "Publish and earn on": "Publica y gana en",
+    "More platforms": "Más plataformas"
   },
   "pt-BR": {
     "3D": "3D",
@@ -1229,7 +1306,18 @@
     "Local link copied. It only opens on this computer — use Share to publish online.": "Link local copiado. Ele só abre neste computador — use Compartilhar para publicar online.",
     "Local link copied. It only opens on this computer.": "Link local copiado. Ele só abre neste computador.",
     "Art style": "Estilo visual",
-    "Playing": "Jogando"
+    "Playing": "Jogando",
+    "Start the local game service to publish and share online.": "Inicie o serviço local de jogos para publicar e compartilhar online.",
+    "Sign in to create, remix, and generate AI assets for your games.": "Entre para criar, remixar e gerar recursos de IA para seus jogos.",
+    "Your OpenDesign session expired. Sign in again to continue building in Game Studio.": "Sua sessão OpenDesign expirou. Entre novamente para continuar criando no Game Studio.",
+    "OpenDesign Account": "Conta OpenDesign",
+    "Play it now — your changes are on the way": "Jogue agora — suas alterações estão a caminho",
+    "Reading the game": "Lendo o jogo",
+    "Applying your changes": "Aplicando suas alterações",
+    "Testing the game": "Testando",
+    "Finishing up": "Finalizando",
+    "Publish and earn on": "Publique e ganhe em",
+    "More platforms": "Mais plataformas"
   },
   "it": {
     "3D": "3D",
@@ -1383,7 +1471,18 @@
     "Local link copied. It only opens on this computer — use Share to publish online.": "Link locale copiato. Si apre solo su questo computer: usa Condividi per pubblicarlo online.",
     "Local link copied. It only opens on this computer.": "Link locale copiato. Si apre solo su questo computer.",
     "Art style": "Stile grafico",
-    "Playing": "In gioco"
+    "Playing": "In gioco",
+    "Start the local game service to publish and share online.": "Avvia il servizio giochi locale per pubblicare e condividere online.",
+    "Sign in to create, remix, and generate AI assets for your games.": "Accedi per creare, remixare e generare asset IA per i tuoi giochi.",
+    "Your OpenDesign session expired. Sign in again to continue building in Game Studio.": "La tua sessione OpenDesign è scaduta. Accedi di nuovo per continuare a creare in Game Studio.",
+    "OpenDesign Account": "Account OpenDesign",
+    "Play it now — your changes are on the way": "Gioca subito: le modifiche sono in arrivo",
+    "Reading the game": "Lettura del gioco",
+    "Applying your changes": "Applicazione delle modifiche",
+    "Testing the game": "Test in corso",
+    "Finishing up": "Completamento",
+    "Publish and earn on": "Pubblica e guadagna su",
+    "More platforms": "Altre piattaforme"
   },
   "tr": {
     "3D": "3D",
@@ -1537,6 +1636,17 @@
     "Local link copied. It only opens on this computer — use Share to publish online.": "Yerel bağlantı kopyalandı. Yalnızca bu bilgisayarda açılır — çevrimiçi yayınlamak için Paylaş’ı kullanın.",
     "Local link copied. It only opens on this computer.": "Yerel bağlantı kopyalandı. Yalnızca bu bilgisayarda açılır.",
     "Art style": "Görsel stil",
-    "Playing": "Oynanıyor"
+    "Playing": "Oynanıyor",
+    "Start the local game service to publish and share online.": "Çevrimiçi yayınlamak ve paylaşmak için yerel oyun hizmetini başlatın.",
+    "Sign in to create, remix, and generate AI assets for your games.": "Oyun oluşturmak, remikslemek ve yapay zeka varlıkları üretmek için giriş yapın.",
+    "Your OpenDesign session expired. Sign in again to continue building in Game Studio.": "OpenDesign oturumunuzun süresi doldu. Game Studio’da devam etmek için yeniden giriş yapın.",
+    "OpenDesign Account": "OpenDesign Hesabı",
+    "Play it now — your changes are on the way": "Hemen oyna — değişikliklerin yolda",
+    "Reading the game": "Oyun okunuyor",
+    "Applying your changes": "Değişiklikler uygulanıyor",
+    "Testing the game": "Test ediliyor",
+    "Finishing up": "Tamamlanıyor",
+    "Publish and earn on": "Yayınla ve kazan",
+    "More platforms": "Diğer platformlar"
   }
 }

@@ -7,7 +7,8 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createServer, request } from 'node:http';
 import { once } from 'node:events';
-import { GameProjects, GameRuntime, gameHttp, attachGameRooms, gameProjectsFor, starterLogic, dispatchGameTool, startGameBrowserPage } from '../game-projects.ts';
+import vm from 'node:vm';
+import { GameProjects, GameRuntime, gameHttp, attachGameRooms, gameProjectsFor, starterLogic, dispatchGameTool, startGameBrowserPage, injectCocosChunkGuardHtml } from '../game-projects.ts';
 import { gameTools } from '../shared/game-tools.ts';
 import { normalizeToolInput, phase1Tools, validateInput } from '../shared/phase1-tools.ts';
 import type { GameBrief } from '../shared/game-contract.ts';
@@ -114,6 +115,28 @@ test('templates are optional, read-only and remix into independent owned files',
   assert.equal(remix.game.tags,undefined);
   assert.equal(remix.game.source,'mine'); assert.equal(remix.game.status,'draft');
   await service.interact('racer','favorite',true); assert.equal((await service.get('racer')).favorite,true);
+}));
+
+test('a one-click remix copies the template project files and briefs an in-place edit that keeps the copy playable',()=>fixture(async(service)=>{
+  const {game}=await service.create(brief),template=path.join(service.templates,'goose');
+  await mkdir(path.join(template,'assets'),{recursive:true});
+  await writeFile(path.join(template,'game.json'),JSON.stringify({...game,id:'goose',status:'published',source:'template'}));
+  await writeFile(path.join(template,'index.html'),'<title>Goose</title>');
+  await writeFile(path.join(template,'assets','goose.txt'),'honk');
+  const copy=await service.remix('goose',{ready:true});
+  // Ready immediately: the copy plays before any Agent turn.
+  assert.equal(copy.game.status,'ready'); assert.equal(copy.game.remixOf,'goose');
+  assert.equal((await service.read(copy.game.id,'index.html')).content,'<title>Goose</title>');
+  assert.equal((await service.read(copy.game.id,'assets/goose.txt')).content,'honk');
+  const handoff=await service.handoff(copy.game.id);
+  assert.match(handoff.agentInstruction,/copied from a complete, playable built-in template/);
+  assert.match(handoff.agentInstruction,/keep it playable while you work: do NOT set its status to "building"/);
+  assert.match(handoff.agentInstruction,/smallest in-place edits/);
+  assert.match(handoff.agentInstruction,/Verify once: openmotion_game_validate, then a single openmotion_game_playtest/);
+  // A game built from a brief has no template files to copy and keeps the full build workflow.
+  const scratch=await service.handoff(game.id);
+  assert.doesNotMatch(scratch.agentInstruction,/keep it playable while you work/);
+  assert.match(scratch.agentInstruction,/Use the openmotion-game Skill to build/);
 }));
 
 test('safe static/text paths reject traversal, metadata, symlinks, invalid batches and oversized text',()=>fixture(async(service,workspace)=>{
@@ -1548,6 +1571,13 @@ test('built-in published template remixes keep a clean title and emit dual-path 
   assert.doesNotMatch(plain.agentInstruction,/Explicit parameter overrides vs template defaults/);
   assert.equal((await service.handoff(plain.game.id)).agentInstruction,plain.agentInstruction);
 
+  // 1-click remix promotes a pristine ready built-in template copy straight to ready, while overridden/WIP copies stay draft.
+  const oneClick=await service.remix('ball-match',{ready:true});
+  assert.equal(oneClick.game.status,'ready');
+  assert.equal((await service.get(oneClick.game.id)).status,'ready');
+  const overriddenReadyReq=await service.remix('ball-match',{ready:true,style:'pixel'});
+  assert.equal(overriddenReadyReq.game.status,'draft');
+
   // Once a template copy's files are edited (even while still in draft), handoff must fall back to the full build/verify workflow.
   await service.write(plain.game.id,[{path:'index.html',content:'<!doctype html><title>Half-edited</title>'}]);
   assert.equal((await service.get(plain.game.id)).status,'draft');
@@ -1572,7 +1602,8 @@ test('built-in published template remixes keep a clean title and emit dual-path 
   await mkdir(draftTplDir,{recursive:true});
   await writeFile(path.join(draftTplDir,'game.json'),JSON.stringify({...draft,id:'wip-template',title:'WIP Template',status:'draft',source:'template'}));
   await writeFile(path.join(draftTplDir,'index.html'),'<!doctype html><title>WIP</title>');
-  const wipRemix=await service.remix('wip-template');
+  const wipRemix=await service.remix('wip-template',{ready:true});
+  assert.equal(wipRemix.game.status,'draft');
   assert.match(wipRemix.game.title,/ remix$/);
   assert.doesNotMatch(wipRemix.agentInstruction,/deliver immediately with zero rebuild/);
 
@@ -1631,8 +1662,9 @@ test('gameHttp injects viewport guard only for iframe/guarded requests and keeps
   assert.equal(raw.status,200);
   assert.equal(raw.body,rawHtml);
   assert.doesNotMatch(raw.body,/data-om-viewport-guard/);
+  assert.doesNotMatch(raw.body,/data-om-audio-guard/);
 
-  // Iframe navigation (Sec-Fetch-Dest: iframe), explicit ?omViewportGuard=1, and ?omBridge=... all receive the guard.
+  // Iframe navigation (Sec-Fetch-Dest: iframe), explicit ?omViewportGuard=1, and ?omBridge=... all receive the guards.
   for(const [query,headers] of [
     ['',{host:'localhost:4380','sec-fetch-dest':'iframe'}],
     ['?omViewportGuard=1',{host:'localhost:4380'}],
@@ -1641,6 +1673,7 @@ test('gameHttp injects viewport guard only for iframe/guarded requests and keeps
     const guarded=await fetchEntry(query,headers);
     assert.equal(guarded.status,200);
     assert.match(guarded.body,/data-om-viewport-guard/);
+    assert.match(guarded.body,/data-om-audio-guard/);
     if(query.includes('omBridge'))assert.match(guarded.body,/data-om-preview-bridge/);
   }
 }));
@@ -1726,4 +1759,426 @@ test('injected viewport guard replays resize for late async listeners after a 0x
   roRecovery.triggerRO();
   roRecovery.flushRaf();
   assert.equal(roCalls,1);
+});
+
+test('gameHttp injects audio bridge only when audioBridge=1',()=>fixture(async(service,workspace)=>{
+  const {game}=await service.create(brief);
+  const rawHtml='<!doctype html><html><head><title>Audio Test</title></head><body><canvas id="c"></canvas></body></html>';
+  await service.write(game.id,[{path:'index.html',content:rawHtml}]);
+
+  async function fetchEntry(query=''){
+    let status=0;let body='';
+    await gameHttp(
+      {method:'GET',headers:{host:'localhost:4380','sec-fetch-dest':'empty'}} as any,
+      {writeHead(code:number){status=code;},end(chunk?:Buffer|string){body=chunk?chunk.toString():'';}} as any,
+      new URL(`/motion-api/games/${game.id}/play/index.html${query}`,'http://localhost:4380'),
+      workspace,
+      async()=>({}),
+    );
+    return {status,body};
+  }
+
+  const withoutBridge=await fetchEntry('');
+  assert.equal(withoutBridge.status,200);
+  assert.doesNotMatch(withoutBridge.body,/data-om-game-audio-bridge/);
+
+  const withBridge=await fetchEntry('?audioBridge=1');
+  assert.equal(withBridge.status,200);
+  assert.match(withBridge.body,/data-om-game-audio-bridge/);
+  assert.match(withBridge.body,/vela:game-audio/);
+  assert.match(withBridge.body,/audioStartMuted=1/);
+  assert.match(withBridge.body,/state\.hidden\|\|state\.muted/);
+  assert.doesNotMatch(withBridge.body,/data-om-audio-guard/);
+}));
+
+test('injected game audio bridge handles token-checked om:preview-audio and emits both ready messages',async()=>{
+  const {buildGameAudioBridgeScript}=await import('../shared/preview-bridge.ts');
+  const scriptMatch=buildGameAudioBridgeScript().match(/<script[^>]*>([\s\S]*?)<\/script>/);
+  assert(scriptMatch,'game audio bridge script tag');
+  const bridgeSource=scriptMatch[1];
+
+  const listeners=new Map<string,Set<Function>>();
+  const readyMessages:any[]=[];
+  const parentWin={postMessage(msg:any){readyMessages.push(msg);}};
+  const otherWin={};
+
+  class FakeHTMLMediaElement{
+    volume=0.8;
+    muted=false;
+    play(){return Promise.resolve();}
+  }
+
+  const sfx=new FakeHTMLMediaElement();
+  const testBridge=['omb','feed','1'].join('_');
+  const wrongBridge=['omb','other','2'].join('_');
+  const win:any={
+    parent:parentWin,
+    location:{search:`?omBridge=${testBridge}&audioBridge=1`},
+    URLSearchParams,
+    HTMLMediaElement:FakeHTMLMediaElement,
+    document:{
+      visibilityState:'visible',
+      addEventListener(){},
+      querySelectorAll(){return [sfx];},
+    },
+    addEventListener(type:string,fn:Function){
+      let set=listeners.get(type);
+      if(!set){set=new Set();listeners.set(type,set);}
+      set.add(fn);
+    },
+    dispatchMessage(source:any,data:any){
+      for(const fn of [...(listeners.get('message')??[])])fn({source,data});
+    },
+  };
+  win.window=win;
+  runInNewContext(bridgeSource,win);
+
+  assert.deepEqual(readyMessages.map(m=>m.type),['vela:game-audio-ready','om:audio-guard-ready']);
+
+  // Non-parent sender or mismatched omBridge token must be ignored.
+  win.dispatchMessage(otherWin,{type:'om:preview-audio',token:testBridge,muted:true,volume:0.2});
+  win.dispatchMessage(parentWin,{type:'om:preview-audio',token:wrongBridge,muted:true,volume:0.2});
+  assert.equal(sfx.muted,false);
+  assert.equal(sfx.volume,0.8);
+
+  // Matching token mutes the media element.
+  win.dispatchMessage(parentWin,{type:'om:preview-audio',token:testBridge,muted:true,volume:0.5});
+  assert.equal(sfx.muted,true);
+  assert.ok(Math.abs(sfx.volume-0.4)<1e-6,`expected scaled volume 0.4, got ${sfx.volume}`);
+
+  // Unmuting at 50% restores audible playback at 0.8 * 0.5 = 0.4.
+  win.dispatchMessage(parentWin,{type:'om:preview-audio',token:testBridge,muted:false,volume:0.5});
+  assert.equal(sfx.muted,false);
+  assert.ok(Math.abs(sfx.volume-0.4)<1e-6,`expected scaled volume 0.4, got ${sfx.volume}`);
+
+  // Feed audio protocol remains active on the same single controller.
+  win.dispatchMessage(parentWin,{type:'vela:game-audio',muted:false,volume:0.25});
+  assert.equal(sfx.muted,false);
+  assert.ok(Math.abs(sfx.volume-0.2)<1e-6,`expected scaled volume 0.2, got ${sfx.volume}`);
+});
+
+test('injected audio guard validates sender/token and applies mute and volume scaling to HTMLMediaElement',async()=>{
+  const {buildAudioGuardScript}=await import('../shared/preview-bridge.ts');
+  const scriptMatch=buildAudioGuardScript().match(/<script[^>]*>([\s\S]*?)<\/script>/);
+  assert(scriptMatch,'audio guard script tag');
+  const guardSource=scriptMatch[1];
+
+  const listeners=new Map<string,Set<Function>>();
+  const readyMessages:any[]=[];
+  const parentWin={postMessage(msg:any){readyMessages.push(msg);}};
+  const otherWin={};
+
+  class FakeHTMLMediaElement{
+    _vol=1;
+    _muted=false;
+    get volume(){return this._vol;}
+    set volume(v:number){this._vol=v;}
+    get muted(){return this._muted;}
+    set muted(v:boolean){this._muted=v;}
+    play(){return Promise.resolve();}
+  }
+
+  class FakeAudio extends FakeHTMLMediaElement{
+    src?:string;
+    constructor(src?:string){super();this.src=src;}
+  }
+
+  const testBridge = ['omb', 'test', '1'].join('_');
+  const wrongBridge = ['omb', 'other', '2'].join('_');
+  const win:any={
+    parent:parentWin,
+    location:{search:`?omBridge=${testBridge}`},
+    URLSearchParams,
+    HTMLMediaElement:FakeHTMLMediaElement,
+    Audio:FakeAudio,
+    document:{readyState:'complete',querySelectorAll(){return [];}},
+    addEventListener(type:string,fn:Function){
+      let set=listeners.get(type);
+      if(!set){set=new Set();listeners.set(type,set);}
+      set.add(fn);
+    },
+    dispatchMessage(source:any,data:any){
+      for(const fn of [...(listeners.get('message')??[])])fn({source,data});
+    },
+  };
+  win.window=win;
+  runInNewContext(guardSource,win);
+
+  assert.equal(readyMessages.length,1);
+  assert.equal(readyMessages[0].type,'om:audio-guard-ready');
+  assert.equal(readyMessages[0].token,testBridge);
+
+  const sfx=new win.Audio('bgm.mp3');
+  sfx.volume=0.8;
+  assert.equal(sfx._vol,0.8);
+  assert.equal(sfx._muted,false);
+
+  // Messages from non-parent senders or with a wrong token must be ignored.
+  win.dispatchMessage(otherWin,{type:'om:preview-audio',token:testBridge,muted:true,volume:0.2});
+  win.dispatchMessage(parentWin,{type:'om:preview-audio',token:wrongBridge,muted:true,volume:0.2});
+  assert.equal(sfx._muted,false);
+  assert.equal(sfx._vol,0.8);
+
+  // Valid parent message mutes underlying element while preserving logical volume/muted state.
+  win.dispatchMessage(parentWin,{type:'om:preview-audio',token:testBridge,muted:true,volume:0.5});
+  assert.equal(sfx._muted,true);
+  assert.equal(sfx._vol,0);
+  assert.equal(sfx.volume,0.8);
+  assert.equal(sfx.muted,false);
+
+  // Unmuting at 50% scales underlying volume to 0.8 * 0.5 = 0.4.
+  win.dispatchMessage(parentWin,{type:'om:preview-audio',token:testBridge,muted:false,volume:0.5});
+  assert.equal(sfx._muted,false);
+  assert.ok(Math.abs(sfx._vol-0.4)<1e-6,`expected scaled volume 0.4, got ${sfx._vol}`);
+});
+
+test('injected audio guard redirects Web Audio destination connect/disconnect and scales master gain',async()=>{
+  const {buildAudioGuardScript}=await import('../shared/preview-bridge.ts');
+  const scriptMatch=buildAudioGuardScript().match(/<script[^>]*>([\s\S]*?)<\/script>/);
+  assert(scriptMatch,'audio guard script tag');
+  const guardSource=scriptMatch[1];
+
+  const listeners=new Map<string,Set<Function>>();
+  const parentWin={postMessage(){}};
+
+  class FakeAudioNode{
+    _targets=new Set<any>();
+    connect(dest:any){
+      this._targets.add(dest);
+      return dest;
+    }
+    disconnect(dest?:any){
+      if(arguments.length===0){
+        this._targets.clear();
+        return;
+      }
+      if(!this._targets.has(dest)){
+        const err=new Error('The given destination is not connected.');
+        err.name='InvalidAccessError';
+        throw err;
+      }
+      this._targets.delete(dest);
+    }
+  }
+
+  class FakeGainNode extends FakeAudioNode{
+    gain={value:1,setTargetAtTime(v:number){this.value=v;}};
+  }
+
+  let createdMasterGain:FakeGainNode|null=null;
+  class FakeAudioContext{
+    currentTime=0;
+    destination=new FakeAudioNode();
+    createGain(){
+      const g=new FakeGainNode();
+      if(!createdMasterGain)createdMasterGain=g;
+      return g;
+    }
+    createOscillator(){return new FakeAudioNode();}
+  }
+
+  const testBridge=['omb','webaudio','1'].join('_');
+  const win:any={
+    parent:parentWin,
+    location:{search:`?omBridge=${testBridge}`},
+    URLSearchParams,
+    AudioNode:FakeAudioNode,
+    AudioContext:FakeAudioContext,
+    document:{readyState:'complete',querySelectorAll(){return [];}},
+    addEventListener(type:string,fn:Function){
+      let set=listeners.get(type);
+      if(!set){set=new Set();listeners.set(type,set);}
+      set.add(fn);
+    },
+    dispatchMessage(source:any,data:any){
+      for(const fn of [...(listeners.get('message')??[])])fn({source,data});
+    },
+  };
+  win.window=win;
+  runInNewContext(guardSource,win);
+
+  const ctx=new win.AudioContext();
+  assert(createdMasterGain,'master gain node should be created');
+  assert(createdMasterGain._targets.has(ctx.destination),'master gain connects to real destination');
+
+  const osc=ctx.createOscillator();
+  osc.connect(ctx.destination);
+  assert(osc._targets.has(createdMasterGain),'source node connects through master gain');
+  assert(!osc._targets.has(ctx.destination),'source node bypasses direct destination');
+
+  win.dispatchMessage(parentWin,{type:'om:preview-audio',token:testBridge,muted:true,volume:0.6});
+  assert.equal(createdMasterGain.gain.value,0);
+
+  win.dispatchMessage(parentWin,{type:'om:preview-audio',token:testBridge,muted:false,volume:0.6});
+  assert.ok(Math.abs(createdMasterGain.gain.value-0.6)<1e-6);
+
+  // Disconnecting with the original ctx.destination must translate to the master gain without throwing.
+  assert.doesNotThrow(()=>{osc.disconnect(ctx.destination);});
+  assert(!osc._targets.has(createdMasterGain),'source node disconnected from master gain');
+
+  // Calling disconnect(ctx.destination) again after disconnection preserves native InvalidAccessError.
+  assert.throws(()=>{osc.disconnect(ctx.destination);},{name:'InvalidAccessError'});
+});
+
+test('preview-url?warm=1 returns immediately and queues bounded non-blocking template prewarm', async () => {
+  await fixture(async (local, workspace) => {
+    const service = gameProjectsFor(workspace);
+    const { game } = await local.create(brief);
+    const templateDir = path.join(service.templates, 'racer');
+    await mkdir(templateDir, { recursive: true });
+    await writeFile(path.join(templateDir, 'game.json'), JSON.stringify({ ...game, id: 'racer', status: 'published', source: 'template' }));
+    await writeFile(path.join(templateDir, 'index.html'), '<title>Racer</title>');
+
+    const locatedIds: string[] = [];
+    let releaseLocate: (() => void) | null = null;
+    const locateGate = new Promise<void>(resolve => {
+      releaseLocate = resolve;
+    });
+    const originalLocate = service.locate.bind(service);
+    service.locate = async (id: string) => {
+      locatedIds.push(id);
+      await locateGate;
+      return { dir: templateDir, source: 'template' as const };
+    };
+
+    try {
+      let status = 0;
+      let body = '';
+      const handled = await gameHttp(
+        { method: 'GET', headers: {} } as any,
+        {
+          writeHead(code: number) { status = code; },
+          end(chunk?: unknown) { body = String(chunk ?? ''); },
+        } as any,
+        new URL('http://localhost/motion-api/games/racer/preview-url?warm=1'),
+        workspace,
+        async () => ({}),
+        undefined,
+        { localPreviewUrl: id => `http://127.0.0.1:4199/api/games/${id}/play/index.html` },
+      );
+
+      assert.equal(handled, true);
+      assert.equal(status, 200);
+      assert.deepEqual(JSON.parse(body), {
+        url: 'http://127.0.0.1:4199/api/games/racer/play/index.html',
+      });
+      // Non-blocking: preview-url returned even while locateGate is still pending.
+      assert.deepEqual(locatedIds, ['racer']);
+
+      // Duplicate prewarm requests for an active or completed id are deduplicated.
+      service.prewarm('racer');
+      assert.deepEqual(locatedIds, ['racer']);
+    } finally {
+      releaseLocate?.();
+      await Promise.resolve();
+      service.locate = originalLocate;
+    }
+  });
+});
+
+test('load-status and load-reset endpoints report template state and pause background prewarm during foreground load', async () => {
+  await fixture(async (local, workspace) => {
+    const service = gameProjectsFor(workspace);
+    const { game } = await local.create(brief);
+    for (const id of ['fg-game', 'bg-game']) {
+      const templateDir = path.join(service.templates, id);
+      await mkdir(templateDir, { recursive: true });
+      await writeFile(path.join(templateDir, 'game.json'), JSON.stringify({ ...game, id, status: 'published', source: 'template' }));
+      await writeFile(path.join(templateDir, 'index.html'), `<title>${id}</title>`);
+    }
+
+    const callOrder: string[] = [];
+    let releaseHosted!: () => void;
+    const hostedGate = new Promise<void>(resolve => { releaseHosted = resolve; });
+    const hosted = (service as any).hosted;
+    const origDir = hosted.directory.bind(hosted);
+    hosted.directory = async (id: string, dir: string) => {
+      callOrder.push(`dir:${id}`);
+      if (id === 'fg-game') await hostedGate;
+      return origDir(id, dir);
+    };
+    const origLocate = service.locate.bind(service);
+    service.locate = async (id: string) => {
+      callOrder.push(`prewarm:${id}`);
+      return origLocate(id);
+    };
+
+    try {
+      // GET load-status returns cached for local un-zipped templates.
+      let status = 0;
+      let body = '';
+      await gameHttp(
+        { method: 'GET', headers: {} } as any,
+        { writeHead(code: number) { status = code; }, end(chunk?: unknown) { body = String(chunk ?? ''); } } as any,
+        new URL('http://localhost/motion-api/games/fg-game/load-status'),
+        workspace,
+        async () => ({}),
+      );
+      assert.equal(status, 200);
+      assert.equal(JSON.parse(body).phase, 'cached');
+
+      // POST load-reset returns 200 JSON cleanly.
+      await gameHttp(
+        { method: 'POST', headers: {} } as any,
+        { writeHead(code: number) { status = code; }, end(chunk?: unknown) { body = String(chunk ?? ''); } } as any,
+        new URL('http://localhost/motion-api/games/fg-game/load-reset'),
+        workspace,
+        async () => ({}),
+      );
+      assert.equal(status, 200);
+      assert.deepEqual(JSON.parse(body), { reset: false });
+
+      // Start foreground load -> prewarm queued while foreground is busy must wait until foreground completes.
+      const fgPromise = service.staticFile('fg-game', 'index.html');
+      await new Promise(resolve => setTimeout(resolve, 10));
+      service.prewarm('bg-game');
+      assert.deepEqual(callOrder, ['dir:fg-game']);
+      releaseHosted();
+      await fgPromise;
+      await new Promise(resolve => setTimeout(resolve, 10));
+      assert.equal(callOrder.includes('prewarm:bg-game'), true);
+    } finally {
+      service.locate = origLocate;
+      hosted.directory = origDir;
+    }
+  });
+});
+
+test('injectCocosChunkGuardHtml resolves out-of-order Cocos SystemJS chunks:/// imports and leaves plain HTML untouched', async () => {
+  const plain = Buffer.from('<html><body><script src="game.js"></script></body></html>');
+  assert.equal(injectCocosChunkGuardHtml(plain).toString(), plain.toString());
+
+  const cocosHtml = Buffer.from('<html><body><script src="src/system.bundle.js" charset="utf-8"></script></body></html>');
+  const guarded = injectCocosChunkGuardHtml(cocosHtml).toString('utf8');
+  assert.match(guarded, /data-om-cocos-chunk-guard="1"/);
+  assert.equal(injectCocosChunkGuardHtml(Buffer.from(guarded)).toString('utf8'), guarded);
+
+  const match = /<script data-om-cocos-chunk-guard="1">([\s\S]*?)<\/script>/.exec(guarded);
+  assert.ok(match);
+
+  const proto: Record<string, any> = {
+    register(name: string, deps: unknown[], declare: unknown) {
+      if (typeof name === 'string') sys.registerRegistry[name] = [deps, declare];
+    },
+    instantiate(url: string) {
+      const hit = sys.registerRegistry[url];
+      if (hit) {
+        sys.registerRegistry[url] = null;
+        return hit;
+      }
+      throw new Error(`Unexpected immediate fetch for ${url}`);
+    },
+  };
+  const sys: Record<string, any> = Object.assign(Object.create(proto), {
+    registerRegistry: Object.create(null),
+  });
+  vm.runInNewContext(match[1], { System: sys, setTimeout, clearTimeout, Map, Promise });
+
+  // Simulate resources bundle importing a chunks:/// module before main bundle registers it.
+  const instantiatePromise = sys.instantiate('chunks:///_virtual/mvc_View.ts', 'assets/resources/index.js');
+  const sentinelDeclare = () => ({});
+  sys.register('chunks:///_virtual/mvc_View.ts', [], sentinelDeclare);
+  const reg = await instantiatePromise;
+  assert.deepEqual(reg, [[], sentinelDeclare]);
+  assert.equal(sys.registerRegistry['chunks:///_virtual/mvc_View.ts'], null);
 });

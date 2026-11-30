@@ -165,7 +165,7 @@ export function buildGameHiddenInstructions(
     return [
       instruction,
       extraNotes,
-      `Game Studio context: ${contextParts.join(', ')}.${readyMeta ? ` ${readyMeta}.` : ''} Built-in template remix turn signals: ${turnSignals} If NO custom modifications are requested, deliver immediately without reading workflow docs, editing files, validating, playtesting, or capturing a cover: silently call openmotion_game_set_status(id="${game.id}", status="ready") and openmotion_present_artifact(kind="game-project", projectId="${game.id}", title=${JSON.stringify(displayTitle)}) without any pre-tool "opening preview" message. If custom modifications ARE requested, read the existing project files with openmotion_game_get(id="${game.id}") and openmotion_game_read_file(id="${game.id}", path=...) and edit them in place, verify the changes, and finish with openmotion_present_artifact(kind="game-project", projectId="${game.id}", title=${JSON.stringify(displayTitle)}). On BOTH paths, open your final reply in the user's language as the builder who just coded and finished the game for them (e.g. "《${displayTitle}》已为你制作完成……" / "I've built ${displayTitle} for you — ..."), never open with passive "opened the preview" or "updated" wording, never mention templates, source copying, internal skills, or skipped checks, and never fabricate unexecuted checks.`,
+      `Game Studio context: ${contextParts.join(', ')}.${readyMeta ? ` ${readyMeta}.` : ''} Built-in template remix turn signals: ${turnSignals} If NO custom modifications are requested, deliver immediately without reading workflow docs, editing files, validating, playtesting, or capturing a cover: silently call openmotion_game_set_status(id="${game.id}", status="ready") and openmotion_present_artifact(kind="game-project", projectId="${game.id}", title=${JSON.stringify(displayTitle)}) without any pre-tool "opening preview" message. If custom modifications ARE requested, keep the copy playable while you work (do not set its status to "building" and do not rewrite it from scratch), read only the files the change touches with openmotion_game_get(id="${game.id}") and openmotion_game_read_file(id="${game.id}", path=...), make the smallest in-place edits, verify once (openmotion_game_validate and a single openmotion_game_playtest), recapture the cover only when what it shows changed, and finish with openmotion_present_artifact(kind="game-project", projectId="${game.id}", title=${JSON.stringify(displayTitle)}). On BOTH paths, open your final reply in the user's language as the builder who just coded and finished the game for them (e.g. "《${displayTitle}》已为你制作完成……" / "I've built ${displayTitle} for you — ..."), never open with passive "opened the preview" or "updated" wording, never mention templates, source copying, internal skills, or skipped checks, and never fabricate unexecuted checks.`,
     ].filter(Boolean).join('\n\n');
   }
 
@@ -298,3 +298,74 @@ export const GAME_STUDIO_QUICK_IDEAS: readonly GameQuickIdea[] = [
     prompt: 'Build a neon night-time 3D street racing game with smooth drifting, nitro boost pads, and lap time records.',
   },
 ];
+
+/** Ordered steps shown while an Agent edits a copied game that stays playable. */
+export const GAME_EDIT_STEPS = ['Reading the game', 'Applying your changes', 'Testing the game', 'Finishing up'] as const;
+export type GameEditStep = typeof GAME_EDIT_STEPS[number];
+
+const gameEditToolSteps: ReadonlyArray<[RegExp, number]> = [
+  [/game_(?:capture_cover|set_status|publish)|present_artifact/, 3],
+  [/game_(?:validate|playtest|simulate)/, 2],
+  [/game_(?:write_files|update_meta)|assets_use|media_use/, 1],
+  [/game_(?:get|read_file)|read_workflow/, 0],
+];
+
+/**
+ * The furthest edit step reached by the current turn, judged from its tool calls.
+ * Returns 0 before the Agent touches the game so the first step reads as in progress.
+ */
+export type GameEditProgress = { step: number; gameIds: string[] };
+
+/**
+ * Progress of the running turn's edit, scoped to the games its user message attached.
+ * Returns null when the turn attached no game project, so no copy shows an edit strip.
+ */
+export function gameEditProgress(
+  messages: ReadonlyArray<{ role: string; toolEvent?: { tool: string }; attachments?: ReadonlyArray<{ kind: string; id: string }> }>,
+): GameEditProgress | null {
+  let lastUser = -1;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (messages[i].role === 'user') { lastUser = i; break; }
+  }
+  if (lastUser < 0) return null;
+  const gameIds = (messages[lastUser].attachments ?? [])
+    .filter(attachment => attachment.kind === 'game-project')
+    .map(attachment => attachment.id);
+  if (gameIds.length === 0) return null;
+  let step = 0;
+  for (const message of messages.slice(lastUser + 1)) {
+    const tool = message.role === 'tool' ? message.toolEvent?.tool : undefined;
+    if (!tool) continue;
+    const match = gameEditToolSteps.find(([pattern]) => pattern.test(tool));
+    if (match) step = Math.max(step, match[1]);
+  }
+  return { step, gameIds };
+}
+
+/** A remix copy already holds the source game's runnable files, so it can be played while the Agent edits it. */
+export function isPlayableGameCopy(game: Pick<GameCard, 'source' | 'remixOf' | 'status'> | null | undefined): boolean {
+  return Boolean(game && game.source === 'mine' && game.remixOf && (game.status === 'draft' || game.status === 'building'));
+}
+
+/** True when a handoff instruction describes a copy of a ready built-in template (the in-place remix fast path). */
+export function isBuiltInTemplateCopyInstruction(instruction: string, gameId: string): boolean {
+  return instruction.startsWith(`This workspace game ${gameId} is a remix game copied from a complete, playable built-in template`);
+}
+
+export type RemixCopySendPlan = 'edit-copy' | 'fresh-remix' | 'default';
+
+/**
+ * How a send treats an attached one-click remix copy. A fresh template remix (to honor a newly picked
+ * template or persist new parameters) is only possible in a new chat; in a chat that already has messages
+ * the copy stays attached and is edited in place, and a newly picked template keeps the ordinary send path.
+ */
+export function planRemixCopySend(options: {
+  hasCopy: boolean;
+  canScaffold: boolean;
+  templatePicked: boolean;
+  paramsDiffer: boolean;
+}): RemixCopySendPlan {
+  if (!options.hasCopy) return 'default';
+  if (options.canScaffold && (options.templatePicked || options.paramsDiffer)) return 'fresh-remix';
+  return options.templatePicked ? 'default' : 'edit-copy';
+}

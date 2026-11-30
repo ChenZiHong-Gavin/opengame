@@ -20,8 +20,10 @@ import { webPublishTargetKinds, type WebPublishMode, type WebPublishTargetKind }
 import { createAutomationHost } from './gateway/automation-host.ts';
 import { MCP_HTTP_PATH } from './shared/mcp-http.ts';
 import { superAgentConversations } from './gateway/super-agent.ts';
+import { searchModels } from './gateway/model-catalog.ts';
 import { collectWorkspaceResources } from './gateway/super-agent-resources.ts';
-import { listTaskWorkspaceEntries, readTaskWorkspaceFile, resolveBrowsableRoots } from './gateway/super-agent-workspace.ts';
+import { pipeline } from 'node:stream/promises';
+import { listTaskWorkspaceEntries, openTaskWorkspaceFile, resolveBrowsableRoots, workspaceFileMetadata, workspaceFileRange } from './gateway/super-agent-workspace.ts';
 import { assetHttp } from './gateway/asset-http.ts';
 import { capabilityDiscover, capabilityRun, loadCapabilityCatalog, syncCapabilityRemoteConfig } from './gateway/capability-center.ts';
 import { extractRequestReferenceMeta, isMediaTelemetryModality, recordPreGatewayRejection, spatialKindForCapability } from './gateway/media-telemetry.ts';
@@ -34,6 +36,8 @@ import { createReadStream } from 'node:fs';
 import { access, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { repairSnapshotFont } from './shared/export-font-repair.ts';
+import { diagnoseFailedRender, exportLintErrors } from './shared/export-lint-diagnostics.ts';
 import { WorkspaceStore, Conflict, createBlankProject, validateProjectTitle, interruptedExport, trackExportResult } from './workspace.ts';
 import type { ExportJob } from './workspace.ts';
 import { cliPath, ensureRuntime, execute, HYPERFRAMES_VERSION, inspectProject, pluginRoot, runHyperframes, startStudio, stopCommands } from './hyperframes.ts';
@@ -59,6 +63,8 @@ import { WorkspaceBrowser } from './browser.ts';
 import { Phase1Service } from './phase1.ts';
 import { phase1McpCapabilities } from './shared/phase1-tools.ts';
 import { recoverProjectTransactions } from './phase1-versions.ts';
+import { classifyRenderFailure } from './shared/render-failure.ts';
+import { exportSystemErrorCodes } from './tracking/tool-fields.ts';
 import { verifyExport } from './scripts/verify-export.ts';
 import { createAppTracking, closeTracking, saveTrackingPreference, trackingPreference, trackingLockReason, type OmTracking } from './shared/tracking.ts';
 import { flushCodexSessionTracking, syncActiveCodexThreads } from './shared/codex-session-tracking.ts';
@@ -82,7 +88,7 @@ import { scenarioHttp } from './gateway/scenario-http.ts';
 import { designHttp } from './design-projects.ts';
 
 const sharedStore = new WorkspaceStore();
-export type Service = { trackingHosts?: Map<string, { host: HostContext; createdAt: number }>; diagnostics?: { running: boolean; lastExport: number; events: number; window: number }; studio?: Studio; runtimeRoot?: string; nativeRoot?: string; ffmpeg?: boolean; ffmpegPromise?: Promise<boolean>; poller?: AdaptivePoller; switching?: boolean; studioPort?: number; browser?: WorkspaceBrowser; editorToken?: string; ensureStudio?: (projectId?: string) => Promise<Studio>; launchStudio?: (directory: string, port: number) => Promise<Studio>; phase1?: Phase1Service; phase1Mutation?: Promise<void>; tracking?: OmTracking; localGamePreview?: (id: string, search?: string) => string };
+export type Service = { trackingHosts?: Map<string, { host: HostContext; createdAt: number }>; diagnostics?: { running: boolean; lastExport: number; events: number; window: number }; studio?: Studio; runtimeRoot?: string; nativeRoot?: string; ffmpeg?: boolean; ffmpegPromise?: Promise<boolean>; poller?: Pick<AdaptivePoller, 'nudge'>; switching?: boolean; studioPort?: number; browser?: WorkspaceBrowser; editorToken?: string; ensureStudio?: (projectId?: string) => Promise<Studio>; launchStudio?: (directory: string, port: number) => Promise<Studio>; phase1?: Phase1Service; phase1Mutation?: Promise<void>; tracking?: OmTracking; localGamePreview?: (id: string, search?: string) => string };
 const service: Service = {};
 const working = new Set<string>();
 const runningExports = new Map<string, AbortController>();
@@ -155,6 +161,7 @@ export async function renderNext(store: WorkspaceStore, runtimeRoot: string, tra
   working.add(key);
   let job;
   let control: AbortController | undefined;
+  let lintFindings: ExportJob['lintFindings'];
   let failure: ExportFailure = { failureStage: 'lint', failureCode: 'EXPORT_LINT_FAILED' };
   try {
     // A queued job whose deadline passed, or a claimed job whose worker vanished, is closed before claiming.
@@ -173,13 +180,25 @@ export async function renderNext(store: WorkspaceStore, runtimeRoot: string, tra
     const stage = async (value: string, verification?: unknown) => store.lock(async () => {
       const current = await store.job(job!.id);
       if (!current || current.state !== 'running') throw new Error('COMMAND_CANCELLED');
+      if (value !== 'verified') current.stageStartedAt = Date.now();
       current.stage = value; if (verification) current.verification = verification;
       await store.saveJob(current);
     });
     const directory = store.snapshotDirectory(job.id);
     await stage('checking');
-    const lint = await inspectProject(runtimeRoot, directory, 'lint', control.signal);
-    if (lint.exitCode) throw new Error('Hyperframes lint 失败：' + JSON.stringify(lint.result));
+    let lint = await inspectProject(runtimeRoot, directory, 'lint', control.signal);
+    if (lint.exitCode && Array.isArray(lint.result?.findings)
+      && await repairSnapshotFont(runtimeRoot, directory, lint.result.findings, job.compositionPath).catch(() => false)) {
+      lint = await inspectProject(runtimeRoot, directory, 'lint', control.signal);
+    }
+    if (lint.exitCode) {
+      const findings = lint.result?.findings?.filter((entry: { severity: string }) => entry.severity === 'error');
+      if (job.phase1 && findings) lintFindings = exportLintErrors(directory, findings);
+      const finding = findings?.[0];
+      if (findings) failure.ruleCount = findings.length;
+      if (typeof finding?.code === 'string' && /^[a-z][a-z0-9_]{0,63}$/.test(finding.code)) failure.checkCode = finding.code;
+      throw new Error('Hyperframes lint 失败：' + JSON.stringify(lint.result));
+    }
     failure = { failureStage: 'output', failureCode: 'EXPORT_OUTPUT_INVALID' };
     const output = store.exportPath(job);
     await mkdir(path.dirname(output), { recursive: true });
@@ -189,7 +208,15 @@ export async function renderNext(store: WorkspaceStore, runtimeRoot: string, tra
     // Let the engine read the snapshot's exact data-fps (including rational rates).
     const result = await runHyperframes(runtimeRoot, directory, ['render', '.', ...(job.compositionPath ? ['--composition', job.compositionPath] : []), '--output', output, '--format', 'mp4', '--json'], 25 * 60_000, { HYPERFRAMES_RENDER_DETACHED: '1' }, control.signal);
     await writeFile(path.join(store.directory, 'jobs', job.id, 'render.log'), result.stdout + '\n' + result.stderr, { mode: 0o600 });
-    if (result.code) throw new Error('Hyperframes render 失败：' + (result.stderr || result.stdout).slice(-1800));
+    if (result.code) {
+      if (result.signal) failure.terminalSignal = (['SIGKILL', 'SIGTERM', 'SIGINT', 'SIGABRT', 'SIGSEGV'] as const).find(signal => signal === result.signal) ?? 'other';
+      else failure.rendererExitCode = result.code;
+      failure.renderReason = result.signal ? 'process_signalled' : classifyRenderFailure(result.stderr + '\n' + result.stdout);
+      if (job.phase1 && !control.signal.aborted) {
+        lintFindings = await diagnoseFailedRender(runtimeRoot, directory, job.compositionPath ?? 'index.html', control.signal).catch(() => undefined);
+      }
+      throw new Error('Hyperframes render 失败：' + (result.stderr || result.stdout).slice(-1800));
+    }
     // Never label an absent or non-MP4 output as completed, even after exit code 0.
     failure = { failureStage: 'output', failureCode: 'EXPORT_OUTPUT_INVALID' };
     const file = await (await import('node:fs/promises')).open(output, 'r');
@@ -203,8 +230,12 @@ export async function renderNext(store: WorkspaceStore, runtimeRoot: string, tra
       const report = await verifyExport(output, job.expected!, undefined, control.signal);
       await stage('verified', report);
       if (report.status !== 'passed') {
+        const check = report.checks.find(check => check.status === 'failed') ?? report.checks.find(check => check.status === 'not_run');
+        failure.checkCode = check?.name;
+        failure.verificationReason = check?.reason;
         if (report.status === 'blocked') failure.failureCode = 'EXPORT_VERIFICATION_BLOCKED';
-        throw new Error('EXPORT_VERIFICATION_FAILED: ' + JSON.stringify(report.checks));
+        const reason = check ? `${check.name}: ${check.details}` : JSON.stringify(report.checks);
+        throw new Error(`${failure.failureCode}: ${reason}`);
       }
     }
     failure = { failureStage: 'finalize', failureCode: 'EXPORT_FINALIZE_FAILED' };
@@ -213,16 +244,25 @@ export async function renderNext(store: WorkspaceStore, runtimeRoot: string, tra
   } catch (error) {
     if (!job) throw error;
     const code = (error as NodeJS.ErrnoException | undefined)?.code;
+    if (code && exportSystemErrorCodes.includes(code)) failure.systemError = code;
     if (failure.failureStage === 'render' && code === 'COMMAND_TIMEOUT') failure.failureCode = 'EXPORT_RENDER_TIMEOUT';
     if (failure.failureStage === 'output' && code === 'ENOENT') failure.failureCode = 'EXPORT_OUTPUT_MISSING';
     await recordDiagnostic(store.directory, { kind: 'export_failed', jobId: job.id, projectId: job.projectId,
       message: error instanceof Error ? error.message : 'Render failed' });
-    await rm(store.exportPath(job), { force: true });
+    // A final-state write can fail after the validated MP4 and per-job record reached disk.
+    if (failure.failureStage !== 'finalize') await rm(store.exportPath(job), { force: true }).catch(() => {});
     const current = await store.job(job.id);
     if (current && ['running', 'cancelling'].includes(current.state)) {
-      try { await store.finishExport(job.id, job.token!, error instanceof Error ? error.message : '渲染失败', failure); }
-      catch {
-        tracking?.track('incident_confirmed', { incident_id: job.id, incident_type: 'other', severity: 'sev1', subject_id: job.id, evidence_ref: 'terminal_persist_failed' }, undefined, 'worker', validHostContext(job.trackingHost) ? job.trackingHost : undefined);
+      try {
+        const finished = await store.finishExport(job.id, job.token!, error instanceof Error ? error.message : '渲染失败', { ...failure, ...(lintFindings && { lintFindings }) });
+        if (finished.state === 'cancelled' && failure.failureStage === 'finalize') await rm(store.exportPath(job), { force: true }).catch(() => {});
+      }
+      catch (persistError) {
+        const errno = (persistError as NodeJS.ErrnoException)?.code;
+        const reason = errno === 'ENOSPC' ? 'out_of_space' : errno === 'ENOENT' ? 'missing_file'
+          : errno === 'EACCES' || errno === 'EPERM' ? 'permission_denied'
+          : persistError instanceof Error && persistError.message === '无效的导出任务凭据' ? 'ownership_changed' : 'unknown';
+        tracking?.track('incident_confirmed', { incident_id: job.id, incident_type: 'other', severity: 'sev1', subject_id: job.id, evidence_ref: 'terminal_persist_failed', persist_reason: reason }, undefined, 'worker', validHostContext(job.trackingHost) ? job.trackingHost : undefined);
       }
     }
   } finally {
@@ -317,7 +357,9 @@ async function invokePhase1WithTracking(
     mcpChannel,
     emitUpgradeLinkResult,
   });
-  if (host.host_agent !== 'unknown' && context.tracking?.enabled() && (result.previewUrl || result.previewHandoff)) {
+  // The page context also tells Studio which app opened it so it can preselect that app's Agent.
+  // It stays in memory on this machine; events and sign-in attribution still require tracking consent.
+  if (host.host_agent !== 'unknown' && (result.previewUrl || result.previewHandoff)) {
     const hosts = context.trackingHosts ??= new Map();
     for (const [key, value] of hosts) if (Date.now() - value.createdAt > 86_400_000) hosts.delete(key);
     let token = uuid.test(data.trackingContext) ? data.trackingContext : crypto.randomUUID();
@@ -846,6 +888,18 @@ export async function handler(req: IncomingMessage, res: ServerResponse, store =
         return json(res, mapped.status, { error: { code: mapped.code, message: mapped.message } });
       }
     }
+    if (motionRequest && url.pathname.startsWith('/api/model-catalog/')) {
+      if (req.method === 'GET' && url.pathname === '/api/model-catalog/search') return json(res, 200, await searchModels(url.searchParams.get('q'), url.searchParams.get('dimension'), url.searchParams.get('cursor')));
+      if (req.method === 'POST' && ['/api/model-catalog/open', '/api/model-catalog/acquire'].includes(url.pathname)) {
+        const data = await input(req, 8192);
+        const conversations = superAgentConversations(store, context.tracking);
+        const { artifact } = url.pathname === '/api/model-catalog/open'
+          ? await conversations.openModelCatalog(data.conversationId, data.query, data.dimension)
+          : await conversations.acquireModel(data.conversationId, data.id);
+        return json(res, 200, { artifact });
+      }
+      return json(res, 405, { error: 'Unsupported model catalog operation' });
+    }
     if (motionRequest && url.pathname.startsWith('/api/super-agent')) {
       const superAgent = superAgentConversations(store, context.tracking);
       if (url.pathname === '/api/super-agent/resources' && req.method === 'GET') {
@@ -931,42 +985,56 @@ export async function handler(req: IncomingMessage, res: ServerResponse, store =
           items: await listTaskWorkspaceEntries(roots, { query, limit }),
         });
       }
-      if (url.pathname === '/api/super-agent/file-content' && req.method === 'GET') {
+      if (url.pathname === '/api/super-agent/file-content' && (req.method === 'GET' || (req.method === 'HEAD' && url.searchParams.get('raw') === '1'))) {
         const chatId = url.searchParams.get('chatId')?.trim() || undefined;
         const workingDir = url.searchParams.get('workingDir')?.trim() || undefined;
         const rootKey = url.searchParams.get('rootKey')?.trim() || '';
         const relPath = url.searchParams.get('path')?.trim() || '';
         const chat = chatId ? await superAgent.get(chatId).catch(() => null) : null;
+        if (chatId && !chat) throw new Error('FILE_ROOT_NOT_FOUND');
         const roots = await resolveBrowsableRoots(
           (store.workspaceStore ?? store).directory,
           chat,
-          workingDir,
-          process.cwd(),
+          chat ? undefined : workingDir,
+          chat || workingDir ? undefined : process.cwd(),
         );
-        const fileData = await readTaskWorkspaceFile(roots, rootKey, relPath);
-        if (url.searchParams.get('raw') === '1' && fileData.rawBuffer) {
-          res.writeHead(200, {
-            'Content-Type': fileData.mimeType,
-            'Content-Length': fileData.rawBuffer.length,
-            'Cache-Control': 'no-store',
-            'X-Content-Type-Options': 'nosniff',
-            'Content-Security-Policy': "default-src 'none'; sandbox",
+        const file = await openTaskWorkspaceFile(roots, rootKey, relPath);
+        try {
+          if (url.searchParams.get('raw') === '1') {
+            const range = req.headers.range === undefined ? undefined : workspaceFileRange(req.headers.range, file.sizeBytes);
+            if (range === null) {
+              res.writeHead(416, { 'Content-Range': `bytes */${file.sizeBytes}`, 'Content-Length': 0 });
+              res.end();
+              return;
+            }
+            const start = range?.start ?? 0;
+            const end = range?.end ?? file.sizeBytes - 1;
+            res.writeHead(range ? 206 : 200, {
+              'Content-Type': file.mimeType,
+              'Content-Length': end - start + 1,
+              'Accept-Ranges': 'bytes',
+              ...(range ? { 'Content-Range': `bytes ${start}-${end}/${file.sizeBytes}` } : {}),
+              'Cache-Control': 'no-store',
+              'X-Content-Type-Options': 'nosniff',
+              'Content-Security-Policy': "default-src 'none'; sandbox",
+            });
+            if (req.method === 'HEAD' || !file.sizeBytes) res.end();
+            else await pipeline(file.handle.createReadStream({ start, end }), res).catch(() => res.destroy());
+            return;
+          }
+          const previewParams = new URLSearchParams({ rootKey: file.rootKey, path: file.path, raw: '1' });
+          if (chatId) previewParams.set('chatId', chatId);
+          else if (workingDir) previewParams.set('workingDir', workingDir);
+          return json(res, 200, {
+            path: file.path,
+            ...await workspaceFileMetadata(file),
+            sizeBytes: file.sizeBytes,
+            mimeType: file.mimeType,
+            previewUrl: `/motion-api/super-agent/file-content?${previewParams.toString()}`,
           });
-          res.end(fileData.rawBuffer);
-          return;
+        } finally {
+          await file.handle.close();
         }
-        const resolvedRootKey = fileData.rootKey || rootKey;
-        const previewParams = new URLSearchParams({ rootKey: resolvedRootKey, path: fileData.path, raw: '1' });
-        if (chatId) previewParams.set('chatId', chatId);
-        if (workingDir) previewParams.set('workingDir', workingDir);
-        return json(res, 200, {
-          path: fileData.path,
-          ...(fileData.content !== undefined ? { content: fileData.content } : {}),
-          binary: fileData.binary,
-          sizeBytes: fileData.sizeBytes,
-          mimeType: fileData.mimeType,
-          previewUrl: `/motion-api/super-agent/file-content?${previewParams.toString()}`,
-        });
       }
       if (url.pathname === '/api/super-agent/preferences') {
         if (req.method === 'GET') {
@@ -986,12 +1054,13 @@ export async function handler(req: IncomingMessage, res: ServerResponse, store =
         }
       }
       const saBrowser = url.pathname.match(/^\/api\/super-agent\/chats\/([^/]+)\/browser\/([a-z0-9-]{1,80})(?:\/(events|command|resize|input|inspect|screenshot|console))?$/);
-      if (saBrowser) {
-        const [, chatId, tabId, action] = saBrowser;
-        await superAgent.get(chatId);
+      const saPreviewBrowser = saBrowser ? null : url.pathname.match(/^\/api\/super-agent\/browser\/([a-z0-9-]{1,80})\/([a-z0-9-]{1,80})(?:\/(events|command|resize|input|inspect|screenshot|console))?$/);
+      if (saBrowser || saPreviewBrowser) {
+        const [, sessionKey, tabId, action] = (saBrowser ?? saPreviewBrowser)!;
+        if (saBrowser) await superAgent.get(sessionKey);
         if (!context.runtimeRoot) throw new Error('浏览器服务尚未就绪');
         const browser = context.browser ??= new WorkspaceBrowser(context.runtimeRoot);
-        const browserSession = `sa-${chatId}`;
+        const browserSession = saBrowser ? `sa-${sessionKey}` : `sa-preview-${sessionKey}`;
         if (!action && req.method === 'POST') {
           const data = await input(req);
           return json(res, 200, (await browser.open(browserSession, tabId, data.url, { width: data.width, height: data.height, dpr: data.dpr })).state);
@@ -1035,6 +1104,29 @@ export async function handler(req: IncomingMessage, res: ServerResponse, store =
           return;
         }
         return json(res, 405, { error: 'Unsupported Super Agent annotation request' });
+      }
+      const saPreviewAnnotations = url.pathname.match(/^\/api\/super-agent\/preview-annotations\/([a-z0-9-]{1,80})(?:\/([a-z0-9-]{1,80}\.png))?$/);
+      if (saPreviewAnnotations) {
+        const [, sessionId, filename] = saPreviewAnnotations;
+        if (!filename && req.method === 'POST') {
+          const data = await input(req, 12 * 1024 * 1024);
+          const rawUrl = typeof data.dataUrl === 'string' ? data.dataUrl : '';
+          const matched = /^data:image\/png;base64,([a-z0-9+/=]+)$/i.exec(rawUrl);
+          if (!matched) throw new Error('无效标注截图格式');
+          const saved = await superAgent.savePreviewAnnotationImage(sessionId, Buffer.from(matched[1], 'base64'));
+          return json(res, 200, {
+            id: saved.id,
+            screenshotUrl: `/motion-api/super-agent/preview-annotations/${encodeURIComponent(sessionId)}/${saved.filename}`,
+            screenshotPath: saved.path,
+          });
+        }
+        if (filename && req.method === 'GET') {
+          const buf = await superAgent.readPreviewAnnotationImage(sessionId, filename);
+          res.writeHead(200, { 'Content-Type': 'image/png', 'Cache-Control': 'private, max-age=3600' });
+          res.end(buf);
+          return;
+        }
+        return json(res, 405, { error: 'Unsupported Super Agent preview annotation request' });
       }
       const saPreviewSnapshot = url.pathname.match(/^\/api\/super-agent\/chats\/([^/]+)\/preview-snapshot$/);
       if (saPreviewSnapshot) {
@@ -1203,7 +1295,8 @@ export async function handler(req: IncomingMessage, res: ServerResponse, store =
       const root = context.nativeRoot ?? pluginRoot;
       const directory = (store.workspaceStore ?? store).directory;
       const force = url.searchParams.get('force') === '1' || url.searchParams.get('force') === 'true';
-      return json(res, 200, await checkSourceUpdate({ repoRoot: root, dataDirectory: directory, force, automatic: false }));
+      const automatic = url.searchParams.get('automatic') === '1' || url.searchParams.get('automatic') === 'true';
+      return json(res, 200, await checkSourceUpdate({ repoRoot: root, dataDirectory: directory, force, automatic }));
     }
     if (motionRequest && url.pathname === '/api/update/apply' && req.method === 'POST') {
       if (req.headers['sec-fetch-site'] === 'cross-site') return json(res, 403, { error: 'UPDATE_SCOPE_REJECTED' });
@@ -1228,6 +1321,10 @@ export async function handler(req: IncomingMessage, res: ServerResponse, store =
       return json(res, 200, { enabled: context.tracking?.enabled() ?? false, preference: trackingPreference(directory), locked: reason !== null, reason });
     }
     if (motionRequest && url.pathname === '/api/tracking' && req.method === 'GET') return json(res, 200, { enabled: context.tracking?.enabled() ?? false });
+    // Which app opened this page (codex, claude, ...). Only the closed host bucket is returned.
+    if (motionRequest && url.pathname === '/api/launch-host' && req.method === 'GET') {
+      return json(res, 200, { hostAgent: resolveTrackingHost(context, url.searchParams.get('context'))?.host_agent ?? null });
+    }
     if (motionRequest && url.pathname === '/api/tracking' && req.method === 'POST') {
       if (!context.tracking?.enabled()) return json(res, 200, { accepted: 0, enabled: false });
       const data = await input(req, 64 * 1024);
@@ -1253,10 +1350,12 @@ export async function handler(req: IncomingMessage, res: ServerResponse, store =
         const message = error instanceof Error ? error.message : 'Tool failed';
         const { error_code, invalid_field, validation_rule } = toolFailureFields(error);
         const settingsHandoff = (error as { settingsHandoff?: unknown })?.settingsHandoff;
+        const availableAnimations = (error as { availableAnimations?: string[] })?.availableAnimations;
         return json(res, 400, { error: message, ...(error_code !== 'TOOL_FAILED' ? { code: error_code } : {}),
+          ...(availableAnimations ? { availableAnimations } : {}),
           ...(invalid_field ? { invalid_field, validation_rule } : {}),
           ...(settingsHandoff ? { settingsHandoff } : {}),
-          applied: (error as any)?.applied === false || /^(OPENDESIGN_SIGN_IN_REQUIRED|NATIVE_RUNTIME_NOT_READY|INVALID_|VERSION_CONFLICT|VERSION_NOT_RESTORABLE|VERSION_NOT_FOUND|PROJECT_NOT_|PROJECT_SESSION_|PROJECT_TRASHED|PROJECT_VALIDATION_FAILED|REQUEST_ID_CONFLICT|SESSION_NOT_FOUND|MCP_TOOL_NOT_EXPOSED|EXPORT_NOT_|TEMPLATE_NOT_|WORK_CLOSED|WORK_VERSION_MISMATCH|WORK_GENERATION_UNTRACKED|WORK_ID_CONFLICT|WORK_NOT_FOUND|GENERATION_CONTENT_UNCHANGED|GENERATION_ARTIFACT_INVALID|DUPLICATE_ITEM_ID|ITEM_ID_CONFLICT|DUPLICATE_FILE_PATH|CONFLICTING_FILE_PATHS|SOURCE_BATCH_TOO_LARGE|REVIEW_VERSION_MISMATCH|REVIEW_OBJECT_MISMATCH|PREVIEW_TARGET_MISMATCH)(?::|$)/.test(message) ? false : 'unknown' });
+          applied: (error as any)?.applied === false || /^(OPENDESIGN_SIGN_IN_REQUIRED|NATIVE_RUNTIME_NOT_READY|INVALID_|GAME_|VERSION_CONFLICT|VERSION_NOT_RESTORABLE|VERSION_NOT_FOUND|PROJECT_NOT_|PROJECT_SESSION_|PROJECT_TRASHED|PROJECT_VALIDATION_FAILED|REQUEST_ID_CONFLICT|SESSION_NOT_FOUND|MCP_TOOL_NOT_EXPOSED|EXPORT_NOT_|TEMPLATE_NOT_|WORK_CLOSED|WORK_VERSION_MISMATCH|WORK_GENERATION_UNTRACKED|WORK_ID_CONFLICT|WORK_NOT_FOUND|GENERATION_CONTENT_UNCHANGED|GENERATION_ARTIFACT_INVALID|DUPLICATE_ITEM_ID|ITEM_ID_CONFLICT|DUPLICATE_FILE_PATH|CONFLICTING_FILE_PATHS|SOURCE_BATCH_TOO_LARGE|REVIEW_VERSION_MISMATCH|REVIEW_OBJECT_MISMATCH|PREVIEW_TARGET_MISMATCH)(?::|$)/.test(error_code !== 'TOOL_FAILED' ? error_code : message) ? false : 'unknown' });
       }
     }
     if (req.method === 'GET' && ['/api/integration', '/connect/guide', '/connect/config'].includes(url.pathname)) {
@@ -1372,7 +1471,7 @@ export async function handler(req: IncomingMessage, res: ServerResponse, store =
           ?? url.searchParams.get('tracking_context')
           ?? url.searchParams.get('context')
           ?? attribution.trackingContext;
-        const hostContext = resolveTrackingHost(context, trackingToken);
+        const hostContext = context.tracking?.enabled() ? resolveTrackingHost(context, trackingToken) : undefined;
         return json(res, 200, await gateway.account.login({
           hookId: attribution.hookId,
           entryId: attribution.entryId,
@@ -1463,12 +1562,20 @@ export async function handler(req: IncomingMessage, res: ServerResponse, store =
     }
     if (motionRequest && (url.pathname.startsWith('/api/models') || url.pathname.startsWith('/api/generations'))) {
       const gateway = gatewayFor(store, context.tracking);
-      if (url.pathname === '/api/models/capabilities' && req.method === 'GET') return json(res, 200, await gateway.status(url.searchParams.get('refresh') === 'true'));
-      if (url.pathname === '/api/models' && req.method === 'GET') return json(res, 200, await gateway.listModels({
-        provider: url.searchParams.get('provider') ?? undefined, modality: url.searchParams.get('modality') ?? undefined,
-        query: url.searchParams.get('query') ?? '', refresh: url.searchParams.get('refresh') === 'true',
-        offset: Number(url.searchParams.get('offset') ?? 0), limit: Number(url.searchParams.get('limit') ?? 100),
-      }));
+      if (url.pathname === '/api/models/capabilities' && req.method === 'GET') {
+        const result = await gateway.status(url.searchParams.get('refresh') === 'true');
+        res.setHeader('X-Gateway-Catalog-Version', String(gateway.catalogVersion));
+        return json(res, 200, result);
+      }
+      if (url.pathname === '/api/models' && req.method === 'GET') {
+        const result = await gateway.listModels({
+          provider: url.searchParams.get('provider') ?? undefined, modality: url.searchParams.get('modality') ?? undefined,
+          query: url.searchParams.get('query') ?? '', refresh: url.searchParams.get('refresh') === 'true',
+          offset: Number(url.searchParams.get('offset') ?? 0), limit: Number(url.searchParams.get('limit') ?? 100),
+        });
+        res.setHeader('X-Gateway-Catalog-Version', String(gateway.catalogVersion));
+        return json(res, 200, result);
+      }
       const reference = url.pathname.match(/^\/api\/models\/providers\/([a-z0-9-]+)\/reference$/);
       if (reference && req.method === 'GET' && (isMediaProvider(reference[1]) || reference[1] === 'account' || reference[1] === 'compatible')) {
         const guide = await getWorkflow(registeredProvider(reference[1])?.reference ?? 'compatible', 'media');
@@ -1502,7 +1609,11 @@ export async function handler(req: IncomingMessage, res: ServerResponse, store =
         }
         return json(res, 202, { job: await gateway.submit(await input(req), undefined, { entrySurface: 'studio' }) });
       }
-      if (url.pathname === '/api/generations' && req.method === 'GET') return json(res, 200, { jobs: (await gateway.listJobs(url.searchParams.get('projectId') ?? undefined)).slice(0, 50) });
+      if (url.pathname === '/api/generations' && req.method === 'GET') {
+        const jobs = (await gateway.listJobs(url.searchParams.get('projectId') ?? undefined)).slice(0, 50);
+        res.setHeader('X-Gateway-Catalog-Version', String(gateway.catalogVersion));
+        return json(res, 200, { jobs });
+      }
       const generation = url.pathname.match(/^\/api\/generations\/([a-f0-9-]+)(\/cancel)?$/);
       if (generation && req.method === 'GET' && !generation[2]) return json(res, 200, { job: await gateway.getJob(generation[1]) });
       if (generation && req.method === 'POST' && generation[2]) return json(res, 200, { job: await gateway.cancel(generation[1], { source: 'studio' }) });
@@ -1806,6 +1917,18 @@ export async function startServer(store = sharedStore, port = Number(process.env
     phase1: () => ensurePhase1(store, context, origin),
     runtimeRoot,
   });
+  // A model, transcript or automation tick can wait on a remote service. Keep
+  // claiming exports independently so that an unrelated tick cannot starve them.
+  const renderPoller = new AdaptivePoller({
+    activeIntervalMs: 500,
+    idleIntervalsMs: [1500, 3500, 5000],
+    unref: true,
+    run: async () => {
+      await renderNext(store, runtimeRoot, context.tracking);
+      return runningExports.size > 0;
+    },
+    onError: error => console.error('Export queue could not be processed', error),
+  });
   const poller = new AdaptivePoller({
     activeIntervalMs: 500,
     idleIntervalsMs: [1500, 3500, 5000],
@@ -1813,7 +1936,6 @@ export async function startServer(store = sharedStore, port = Number(process.env
     run: async () => {
       let triggeredCount = 0;
       await Promise.allSettled([
-        renderNext(store, runtimeRoot, context.tracking).catch(error => console.error(error.message)),
         gateway.tick().catch(() => console.error('Model gateway queue could not be processed')),
         transcriptsFor(store).tick().catch(() => console.error('Transcription queue could not be processed')),
         (async () => {
@@ -1826,7 +1948,8 @@ export async function startServer(store = sharedStore, port = Number(process.env
       return working.size > 0 || runningExports.size > 0 || gateway.active.size > 0 || triggeredCount > 0;
     },
   });
-  context.poller = poller;
+  context.poller = { nudge() { renderPoller.nudge(); poller.nudge(); } };
+  renderPoller.start();
   poller.start();
 
   const rootDir = (store.workspaceStore ?? store).directory;
@@ -1861,6 +1984,7 @@ export async function startServer(store = sharedStore, port = Number(process.env
       };
     },
     close: async () => {
+      renderPoller.stop();
       poller.stop();
       if (warmupTimer) {
         clearTimeout(warmupTimer);

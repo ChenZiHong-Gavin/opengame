@@ -17,12 +17,12 @@ import {
 import { slug, validField, type EventFields } from '../tracking/core.ts';
 import { accountErrorKinds, accountStages, entitlementHookIds, providerSetupEntries, type EntitlementHookId, type ProviderSetupEntry, type omEvents } from '../tracking/events.ts';
 import { validHostContext, type HostContext } from '../tracking/host.ts';
+import { resolveRemoteTaskUpstreamCode } from '../tracking/tool-fields.ts';
 import { readSettings, writeSettings } from './settings-storage.ts';
 import { planMediaEntitlement } from './account-media.ts';
 import { registeredProvider } from '../shared/provider-registry.ts';
-import { resolveGenerationParameters } from '../shared/generation-options.ts';
-import { isSfxModel } from '../shared/audio-kind.ts';
-import { apiJson, MAX_MEDIA_BYTES, ProviderError, readCappedBytes, readUpstreamErrorCode, retryRead, streamMedia, withErrorMeta, type Fetcher } from './network.ts';
+import { assertOpenDesignMediaRequestParameters, resolveGenerationParameters } from '../shared/generation-options.ts';
+import { apiJson, boundedInvalidParam, classifyInvalidIssueReason, MAX_JSON_BYTES, MAX_MEDIA_BYTES, parseRetryAfterMs, ProviderError, readCappedBytes, readCappedText, readUpstreamErrorCode, retryIdempotentSubmit, retryRead, streamMedia, withErrorMeta, type Fetcher } from './network.ts';
 import {
   buildOpenDesignMediaRequest,
   cloudImageParameters,
@@ -42,7 +42,7 @@ import {
 import { resumableDownload, type DownloadProgress } from './resumable-download.ts';
 import { accountDirectory } from './account-directory.ts';
 import { withProcessLock } from '../shared/process-lock.ts';
-import { connectorRuntime, connectorVersion, ConnectorUnavailable, installConnector, manualInstallCommand, verifyConnector, type ConnectorProblem } from './account-connector.ts';
+import { connectorAdvice, connectorRuntime, connectorVersion, ConnectorUnavailable, installConnector, manualInstallCommand, verifyConnector, type ConnectorProblem } from './account-connector.ts';
 
 const execute = promisify(execFile);
 /** The launcher for the system default browser, which is also where the connector opens sign-in. */
@@ -109,6 +109,14 @@ type Profile = { apiUrl?: string; controlKey?: string; controlKeyId?: string; ru
 type CredentialsFile = { profiles?: Record<string, Profile>; pendingRevocations?: unknown[] };
 type AccountOptions = {
   pollMs?: number; binary?: string; authorizationMs?: number; log?: (line: string) => void;
+  /** Maximum pre-link transient creation retries (default 2). */
+  createRetryLimit?: number;
+  /** Base delay between pre-link creation retries in ms (default 1000). */
+  createRetryDelayMs?: number;
+  /** Duration threshold below which a pre-link failure counts as an instant failure (default 2000). */
+  rapidFailureThresholdMs?: number;
+  /** Base cooldown applied after consecutive rapid pre-link failures (default 3000, exponential cap 30000). */
+  rapidFailureCooldownMs?: number;
   run?: (args: string[], signal?: AbortSignal, envOverrides?: Record<string, string>) => Promise<string>;
   runInWorkspace?: (workspaceId: string, args: string[], signal?: AbortSignal) => Promise<string>;
   workspacePrincipal?: (signal?: AbortSignal) => Promise<OpenDesignWorkspacePrincipal | null>;
@@ -124,6 +132,7 @@ const stagePrefix = 'OPEN_DESIGN_AMR_AUTH_STAGE\t', completionPrefix = 'OPEN_DES
 const stageNames: readonly string[] = accountStages;
 const failureMessages: Record<AccountErrorCode, string> = {
   connector_unavailable: "Couldn't download the OpenDesign sign-in component. Check your network or proxy, then select Retry. If it keeps failing, run this command in a terminal, then select Retry:",
+  interrupted: 'Sign-in was interrupted. Sign in again.',
   setup_failed: "Can't connect to OpenDesign right now. Check your network and try again.",
   authorization_expired: 'Browser authorization expired or was cancelled. Sign in again.',
   credentials_rejected: 'Account credentials could not be verified. Sign in again, and contact us if this keeps happening.',
@@ -131,13 +140,16 @@ const failureMessages: Record<AccountErrorCode, string> = {
 // A connector that cannot be prepared explains why; each message ends with the manual installation command.
 const connectorMessages: Record<ConnectorProblem, string> = {
   npm_missing: "OpenMotion couldn't find npm to set up the OpenDesign sign-in component. Run this command in a terminal, then select Retry:",
+  install_timeout: connectorAdvice.installTimeout,
   install_failed: failureMessages.connector_unavailable,
   start_failed: "The OpenDesign sign-in component couldn't start on this device. Run this command in a terminal to reinstall it, then select Retry:",
 };
 // A connector named by OPENMOTION_ACCOUNT_CLI is used as is, so no install command is offered for it.
 const explicitConnectorMessage = "The OpenDesign sign-in component set by OPENMOTION_ACCOUNT_CLI couldn't start. Check or clear that path, then select Retry.";
+const networkTimeoutMessage = 'Connection to OpenDesign timed out. Check your network or proxy, then try again.';
+const rapidRetryBackoffMessage = 'Sign-in failed repeatedly right away. Wait a moment, check your network or security settings, then try again.';
 /** Sign-in failure messages Studio translates by exact text. */
-export const accountSignInMessages = [...new Set([...Object.values(failureMessages), ...Object.values(connectorMessages), explicitConnectorMessage])];
+export const accountSignInMessages = [...new Set([...Object.values(failureMessages), ...Object.values(connectorMessages), ...Object.values(connectorAdvice), explicitConnectorMessage, networkTimeoutMessage, rapidRetryBackoffMessage])];
 // Billing, media and sign-out use the control key; models use the runtime key. Accept only a complete pair.
 const hasCredentials = (profile?: Profile) => Boolean(profile?.controlKey && profile.controlKeyId && profile.runtimeKey && profile.user?.id);
 const signedInProfile = (profile?: Profile) => hasCredentials(profile) && !profile!.pendingLogin;
@@ -165,33 +177,90 @@ function designPlanQuota(snapshot: unknown, workspaceId: string): AccountSummary
   return tightest;
 }
 
-// Service error codes the connector reports, mapped to fixed (translatable) messages.
-const requestMessages: Record<string, string> = {
-  // A media 401 does not change the account state, so the user has to sign out before signing in again.
-  unauthorized: 'Your OpenDesign sign-in is no longer accepted. Sign out, then sign in again.',
-  invalid_request: 'OpenDesign rejected this request for the selected model. Choose another model or change the options, then try again.',
-  tier_model_not_entitled: 'Your OpenDesign plan does not include this model. Choose another model or upgrade your plan.',
-  tier_request_kind_not_entitled: 'Your OpenDesign plan does not include this model. Choose another model or upgrade your plan.',
-  model_access_denied: 'Your OpenDesign plan does not include this model. Choose another model or upgrade your plan.',
-  insufficient_balance: 'Your OpenDesign balance is too low for this request. Top up, then try again.',
-  tier_limit_exceeded: 'OpenDesign media rate or concurrency limit reached. Wait for running tasks to finish, then try again.',
-  video_concurrency_limit_exceeded: 'OpenDesign media rate or concurrency limit reached. Wait for running tasks to finish, then try again.',
-  provider_error: 'The model provider could not complete this request. Try again later or choose another model.',
-  request_state_unknown: 'OpenDesign could not confirm whether this request ran, so it was not resubmitted. Check your OpenDesign history before retrying.',
-  media_execution_unknown: 'OpenDesign could not confirm whether this request ran, so it was not resubmitted. Check your OpenDesign history before retrying.',
-  asset_too_large: OPEN_DESIGN_UPLOAD_LIMIT_REJECTED_MESSAGE,
-  unsupported_media_type: 'OpenDesign does not accept this reference image format.',
-};
 const jobMessages = {
   connection: 'OpenDesign account request failed. Check your connection and sign in again if needed.',
   service: 'OpenDesign could not complete this request. Try again later, and contact us if this keeps happening.',
   resultUnreadable: 'OpenDesign accepted this task, but its result could not be read. Check the original task before retrying.',
   resultUnauthorized: 'OpenDesign accepted this task, but your sign-in was rejected while reading its result. Sign out, then sign in again, and check the original task before retrying.',
   taskFailed: 'Account media task failed. Check the original task before retrying.',
+  taskBlocked: 'Account media task failed: the prompt or reference was blocked by content safety rules. Adjust your prompt or reference, then try again.',
+  taskBusy: 'Account media task failed: the model service is busy right now. Wait a moment and try again.',
+  taskTimedOut: 'Account media task failed: generation timed out on the model service. Try again or choose a faster model.',
+  taskExpired: 'Account media task failed: the generated output expired before download. Generate a new task to try again.',
   accountChangedBeforeSubmit: 'Account changed; the queued task was not submitted',
   accountChangedAfterSubmit: 'Account changed; check the original task before retrying',
   unknownTaskStatus: 'OpenDesign reported a task status this version does not recognize. Check the original task before retrying.',
 };
+// Service error codes the connector reports, mapped to fixed (translatable) messages.
+const requestMessages: Record<string, string> = {
+  // A media 401 does not change the account state, so the user has to sign out before signing in again.
+  unauthorized: 'Your OpenDesign sign-in is no longer accepted. Sign out, then sign in again.',
+  invalid_request: 'OpenDesign rejected this request for the selected model. Choose another model or change the options, then try again.',
+  model_unavailable_request: 'This model is no longer available on OpenDesign. Refresh models or choose another model.',
+  model_edits_unsupported: 'This model does not support image editing.',
+  tier_model_not_entitled: 'Your OpenDesign plan does not include this model. Choose another model or upgrade your plan.',
+  tier_request_kind_not_entitled: 'Your OpenDesign plan does not include this model. Choose another model or upgrade your plan.',
+  model_access_denied: 'Your OpenDesign plan does not include this model. Choose another model or upgrade your plan.',
+  insufficient_balance: 'Your OpenDesign balance is too low for this request. Top up, then try again.',
+  tier_limit_exceeded: 'OpenDesign media rate or concurrency limit reached. Wait for running tasks to finish, then try again.',
+  video_concurrency_limit_exceeded: 'OpenDesign media rate or concurrency limit reached. Wait for running tasks to finish, then try again.',
+  provider_concurrency_exceeded: 'OpenDesign media rate or concurrency limit reached. Wait for running tasks to finish, then try again.',
+  upstream_rate_limited: 'OpenDesign media rate or concurrency limit reached. Wait for running tasks to finish, then try again.',
+  rate_limit_exceeded: 'OpenDesign media rate or concurrency limit reached. Wait for running tasks to finish, then try again.',
+  provider_error: 'The model provider could not complete this request. Try again later or choose another model.',
+  request_state_unknown: 'OpenDesign could not confirm whether this request ran, so it was not resubmitted. Check your OpenDesign history before retrying.',
+  media_execution_unknown: 'OpenDesign could not confirm whether this request ran, so it was not resubmitted. Check your OpenDesign history before retrying.',
+  audio_outcome_unknown: 'OpenDesign could not confirm whether this request ran, so it was not resubmitted. Check your OpenDesign history before retrying.',
+  asset_too_large: OPEN_DESIGN_UPLOAD_LIMIT_REJECTED_MESSAGE,
+  unsupported_media_type: 'OpenDesign does not accept this reference image format.',
+};
+/** Map a confirmed remote account task error code to a user-actionable, translatable message. */
+export function accountTerminalTaskMessage(code?: string): string {
+  const normalized = code?.trim().toLowerCase();
+  switch (normalized) {
+    case 'content_policy_violation':
+    case 'safety_blocked':
+      return jobMessages.taskBlocked;
+    case 'server_busy':
+    case 'upstream_capacity_unavailable':
+    case 'upstream_rate_limited':
+    case 'provider_concurrency_exceeded':
+    case 'rate_limit_exceeded':
+    case 'tier_limit_exceeded':
+    case 'video_concurrency_limit_exceeded':
+      return jobMessages.taskBusy;
+    case 'timeout':
+    case 'provider_deadline_exceeded':
+    case 'media_link_timeout':
+    case 'media_operation_timeout':
+    case 'upstream_timeout':
+      return jobMessages.taskTimedOut;
+    case 'expired':
+    case 'image_task_expired':
+    case 'video_content_expired':
+    case 'video_task_not_found':
+    case 'content_expired':
+      return jobMessages.taskExpired;
+    case 'insufficient_balance':
+      return requestMessages.insufficient_balance;
+    case 'tier_model_not_entitled':
+    case 'tier_request_kind_not_entitled':
+    case 'model_access_denied':
+      return requestMessages.tier_model_not_entitled;
+    case 'invalid_request':
+      return requestMessages.invalid_request;
+    case 'provider_error':
+    case 'upstream_error':
+    case 'upstream_request_failed':
+      return requestMessages.provider_error;
+    case 'audio_outcome_unknown':
+    case 'request_state_unknown':
+    case 'media_execution_unknown':
+      return requestMessages.request_state_unknown;
+    default:
+      return jobMessages.taskFailed;
+  }
+}
 /** Account media failures from the service or an accepted task (submit validates parameters earlier). Studio translates them by exact text, so each must stay a dictionary key. */
 export const accountMediaMessages = [...new Set([...Object.values(requestMessages), ...Object.values(jobMessages)])];
 /** Connector request failure. Keeps only the HTTP status and service error code; CLI stderr can contain account data. */
@@ -227,8 +296,10 @@ export class AccountRequestError extends Error {
     // Local CLI flag/argument rejections exit without an HTTP status; do not misreport them as connection or sign-in failures.
     const cliInvalid = !status && !code && /(?:^|\n)Error: (?:if any flags in the group |unknown (?:shorthand )?flag:|invalid argument |required flag\(s\) |flag needs an argument:)/.test(stderr);
     const isMediaRequest = options?.media ?? Boolean(media);
+    const normalizedCode = code?.toLowerCase();
     super(
-      (code && requestMessages[code]) || (cliInvalid ? requestMessages.invalid_request : status === 401 ? requestMessages.unauthorized : status === 429 && isMediaRequest ? requestMessages.tier_limit_exceeded : status ? jobMessages.service : jobMessages.connection),
+      (normalizedCode && Object.hasOwn(requestMessages, normalizedCode) ? requestMessages[normalizedCode] : undefined)
+        || (cliInvalid ? requestMessages.invalid_request : status === 401 ? requestMessages.unauthorized : status === 429 && isMediaRequest ? requestMessages.tier_limit_exceeded : status ? jobMessages.service : jobMessages.connection),
       options?.cause !== undefined ? { cause: options.cause } : undefined,
     );
     this.status = status; this.code = code; this.upstreamCode = code;
@@ -255,7 +326,7 @@ function failureCode(attempt: AccountAttempt, cancelled: boolean): AccountErrorC
   if (cancelled || (stage === 'device_authorization_result' && errorKind !== 'network_error')) return 'authorization_expired';
   // Approved in the browser, then stopped before reporting a later stage (for example incomplete issued credentials).
   if (!stage && attempt.stages.includes('device_authorization_result:success')) return 'credentials_rejected';
-  return 'setup_failed';
+  return attempt.interruption === 'process_signal' || attempt.exitCode === 130 ? 'interrupted' : 'setup_failed';
 }
 
 /** The account media catalogue does not list these audio models yet, though `/api/v1/media/audio/speech` and `/audio/music` accept them. */
@@ -313,6 +384,10 @@ export class OpenDesignAccount {
   private rejectedKeyId?: string;
   private cachedModels: DirectoryModel[] = [];
   private cachedIdentity?: string;
+  private cachedCatalogRevision?: string;
+  private catalogPlan?: string;
+  private catalogSyncedKeyId?: string;
+  private catalogBindNextBilling = false;
   private modelRequestId = 0;
   /** In-flight `logout --retry-pending`. The connector rewrites the credentials file, so sign-in and sign-out wait for it. */
   private revoking?: Promise<void>;
@@ -337,6 +412,10 @@ export class OpenDesignAccount {
   private preparing?: Promise<string>;
   /** Attempts already reported; two cancels racing each other must not count one attempt twice. */
   private reported = new WeakSet<AccountAttempt>();
+  /** Backoff guard for instant pre-link failures (e.g. broken local setup or security-blocked launches). */
+  private consecutiveRapidFailures = 0;
+  private retryBlockedUntil = 0;
+  private retryAbort?: AbortController;
   /** Stops a connector installation still running when the service shuts down. */
   private closing = new AbortController();
   private runtime?: string;
@@ -471,19 +550,43 @@ export class OpenDesignAccount {
     });
   }
   /** Support logs omit identities; only successful telemetry may carry the confirmed account ID. */
-  private finish(attempt: AccountAttempt, outcome: SignInRecord['outcome'], errorCode?: AccountErrorCode, amrUserId?: string, connector?: ConnectorUnavailable) {
+  private finish(attempt: AccountAttempt, outcome: SignInRecord['outcome'], errorCode?: AccountErrorCode, amrUserId?: string, connector?: ConnectorUnavailable, cancelSource?: SignInRecord['cancel_source']) {
     if (this.reported.has(attempt)) return;
     this.reported.add(attempt);
+    const durationMs = this.clock ? Math.round(performance.now() - this.clock.start) : undefined;
+    if (outcome === 'success' || outcome === 'cancelled') {
+      this.consecutiveRapidFailures = 0;
+      this.retryBlockedUntil = 0;
+    } else if (outcome === 'failure') {
+      const rapidThresholdMs = this.options.rapidFailureThresholdMs ?? 2000;
+      const isRapidPreLinkFailure = durationMs !== undefined
+        && durationMs < rapidThresholdMs
+        && this.clock?.link === undefined
+        && (errorCode === 'setup_failed' || errorCode === 'connector_unavailable' || errorCode === 'interrupted');
+      if (isRapidPreLinkFailure) {
+        this.consecutiveRapidFailures++;
+        if (this.consecutiveRapidFailures >= 2) {
+          const baseCooldownMs = Math.max(0, this.options.rapidFailureCooldownMs ?? 3000);
+          const cooldownMs = Math.min(30_000, baseCooldownMs * 2 ** (this.consecutiveRapidFailures - 2));
+          this.retryBlockedUntil = Date.now() + cooldownMs;
+        }
+      } else {
+        this.consecutiveRapidFailures = 0;
+        this.retryBlockedUntil = 0;
+      }
+    }
     // The connector detail (npm output or start error) stays in the local log for support; telemetry gets only the problem.
     if (errorCode)(this.options.log ?? console.error)('OpenDesign sign-in failed ' + JSON.stringify({ errorCode, ...attempt, ...(connector ? { connectorProblem: connector.problem, connectorDetail: connector.detail } : {}) }));
     if (!this.options.track || !this.clock) return;
     const { start, prepared, link, approved } = this.clock, since = (mark?: number) => mark === undefined ? undefined : Math.round(mark - start);
     const [lastStage, lastResult] = attempt.stages.at(-1)?.split(':') ?? [];
     // Whether the browser opened is its own field; the error kind belongs to the stage that stopped the attempt.
-    const errorKind = attempt.stages.findLast(entry => entry.split(':')[1] === 'failed' && !entry.startsWith('browser_open_result'))?.split(':')[2];
+    const failedEntry = (attempt.stages.findLast(entry => entry.split(':')[1] === 'failed' && !entry.startsWith('browser_open_result'))
+      ?? attempt.stages.findLast(entry => entry.startsWith('browser_open_result:failed')))?.split(':');
+    const [failedStage, , errorKind] = failedEntry ?? [];
     const browser = attempt.stages.find(entry => entry.startsWith('browser_open_result:'))?.split(':')[1];
     const product = currentProductId();
-    const record = { attempt_id: attempt.id, outcome, error_code: errorCode, connector_problem: connector?.problem, connector_version: connectorVersion, resumed: Boolean(attempt.resumed),
+    const record = { attempt_id: attempt.id, outcome, error_code: errorCode, diagnostics_version: 1, ...(attempt.createRetries ? { create_retry_count: attempt.createRetries } : {}), ...(attempt.pollRetries ? { poll_retry_count: attempt.pollRetries } : {}), cancel_source: cancelSource, interruption: attempt.interruption, failed_stage: failedStage, connector_cause: connector?.causeCode, http_status: attempt.httpStatus, network_reason: attempt.networkReason, connector_problem: connector?.problem, connector_version: connectorVersion, resumed: Boolean(attempt.resumed),
       source_product: product, source_detail: this.clock.hookId ?? `${product}_editor_login`,
       ...(this.clock.hookId ? { hook_id: this.clock.hookId } : {}),
       entry_id: this.clock.entryId, entry_occurred_at: this.clock.occurredAt,
@@ -509,7 +612,7 @@ export class OpenDesignAccount {
     if (!install && this.runtime) return this.runtime;
     // Source installations receive the locked connector with their dependencies; application artifacts omit it.
     try { return this.runtime = await verifyConnector(import.meta.url); } catch { /* Try an installed CLI. */ }
-    try { const { stdout } = await execute('vela', ['--version'], { timeout: 5000 }); if (stdout.trim() === connectorVersion) return this.runtime = 'vela'; } catch { /* Try the private managed installation. */ }
+    try { const { stdout } = await execute('vela', ['--version'], { timeout: 5000, windowsHide: true }); if (stdout.trim() === connectorVersion) return this.runtime = 'vela'; } catch { /* Try the private managed installation. */ }
     const root = connectorRuntime(this.directory);
     if (!install) return this.runtime = await verifyConnector(path.join(root, 'package.json')).catch(() => { throw new Error('Connect your OpenDesign account to prepare the account service.'); });
     return this.runtime = await installConnector(root, { signal: this.closing.signal });
@@ -535,6 +638,7 @@ export class OpenDesignAccount {
         timeout: timeoutMs,
         signal,
         maxBuffer,
+        windowsHide: true,
       });
       return stdout;
     } catch (error) {
@@ -679,10 +783,11 @@ export class OpenDesignAccount {
     if (generation !== this.generation) return this.summary();
     const rejected = signedIn && this.rejectedKeyId === profile!.controlKeyId;
     const browser = this.attempt?.stages.find(entry => entry.startsWith('browser_open_result:'))?.split(':')[1];
+    const syncing = this.syncing || this.attempt?.stages.includes('device_authorization_result:success');
     return { state: this.connecting ? 'authorizing' : rejected ? 'reauth-required' : signedIn ? 'signed-in' : 'signed-out',
       ...(signedIn ? { user: { name: profile?.user?.name, email: profile?.user?.email }, ...(rejected || this.billingUnavailable || this.billing?.keyId !== profile!.controlKeyId ? {} : { plan: this.billing!.plan, balance: this.billing!.balance }), billingUnavailable: this.billingUnavailable, ...(this.billingError ? { billingError: { ...this.billingError } } : {}) } : {}),
       ...(signedIn && !rejected && this.quota?.keyId === profile!.controlKeyId ? { quota: { ...this.quota!.value } } : {}),
-      ...(this.connecting ? { authorizationUrl: this.authorizationUrl, userCode: this.userCode, ...(browser ? { browserOpened: browser === 'success' } : {}), ...(this.syncing ? { syncing: true } : {}) } : {}),
+      ...(this.connecting ? { signInEntryId: this.clock?.entryId, ...(syncing ? { syncing: true } : { authorizationUrl: this.authorizationUrl, userCode: this.userCode }), ...(browser ? { browserOpened: browser === 'success' } : {}) } : {}),
       ...(this.attempt ? { attempt: { ...this.attempt, stages: [...this.attempt.stages] } } : {}),
       error: this.error, errorCode: this.errorCode, consoleUrl,
       // An explicit connector path is used as is, so installing into the private directory would not help it.
@@ -735,6 +840,10 @@ export class OpenDesignAccount {
     if (generation !== this.generation) return;
     const requestId = ++this.billingRequestId;
     const isCurrent = () => generation === this.generation && requestId === this.billingRequestId;
+    // Consume the one-shot login catalog binding upfront so a failed post-login billing read
+    // cannot leave it dangling and later bind a different plan to the sign-in catalog.
+    const bindLoginCatalog = this.catalogBindNextBilling;
+    this.catalogBindNextBilling = false;
     const quota = this.billingQuota(profile);
     try {
       const data = await this.billingSummary(profile);
@@ -746,10 +855,63 @@ export class OpenDesignAccount {
       const plan = tier || 'free';
       // A plan read for another key (another workspace signed in again) is not an upgrade of this one.
       const previous = this.billing?.keyId === profile.controlKeyId ? this.billing?.plan : undefined;
-      const upgraded = planMediaEntitlement(previous) === 'not-included' && planMediaEntitlement(plan) === 'included';
+      const prevNorm = previous?.trim().toLowerCase();
+      const nextNorm = plan.trim().toLowerCase();
+      let session = await this.sessionRecord();
+      if (!isCurrent()) return;
       this.billing = { plan, balance, keyId: profile.controlKeyId };
       this.billingUnavailable = false; this.billingError = undefined; this.rejectedKeyId = undefined;
-      if (upgraded) {
+      if (session.id) {
+        const sid = session.id;
+        const bindSnapshot = bindLoginCatalog
+          && this.catalogSyncedKeyId === profile.controlKeyId
+          && this.catalogPlan === undefined
+          && session.catalogPlan === undefined
+          && session.catalogRevision === this.cachedCatalogRevision;
+        if (bindSnapshot || session.confirmedPlan !== nextNorm) {
+          const expectedRevision = session.catalogRevision;
+          await this.commit(generation, async () => {
+            const latest = await this.sessionRecord();
+            if (latest.id !== sid) return;
+            const canBind = bindSnapshot && latest.catalogRevision === expectedRevision && latest.catalogPlan === undefined;
+            if (canBind) {
+              const snap = await this.catalogSnapshot();
+              if (snap.id === sid && snap.catalogRevision === expectedRevision && Array.isArray(snap.models)) {
+                await writeSettings(path.join(this.root, 'catalog-snapshot.json'), { ...snap, catalogPlan: nextNorm });
+              }
+              this.catalogPlan = nextNorm;
+            }
+            const nextCatalogPlan = canBind ? nextNorm : latest.catalogPlan;
+            await writeSettings(path.join(this.root, 'session.json'), {
+              id: sid,
+              ...(nextCatalogPlan ? { catalogPlan: nextCatalogPlan } : {}),
+              confirmedPlan: nextNorm,
+              ...(latest.catalogRevision ? { catalogRevision: latest.catalogRevision } : {}),
+            });
+          });
+          if (!isCurrent()) return;
+          session = await this.sessionRecord();
+          if (!isCurrent()) return;
+        }
+      }
+      const snapshot = await this.catalogSnapshot();
+      if (!isCurrent()) return;
+      const catalogPlan = snapshot.id && snapshot.id === session.id ? snapshot.catalogPlan : session.catalogPlan;
+      const catalogMismatch = catalogPlan !== nextNorm;
+      let shouldRefreshCatalog = false;
+      if (catalogMismatch && await this.mediaAccess()) {
+        const hasCatalog = this.cachedModels.length > 0
+          || (snapshot.id !== undefined && snapshot.id === session.id)
+          || session.catalogPlan !== undefined
+          || session.catalogRevision !== undefined
+          || await stat(path.join(this.root, 'models.json')).then(info => info.isFile(), () => false);
+        const planUpgraded = prevNorm !== undefined
+          && prevNorm !== nextNorm
+          && (planMediaEntitlement(prevNorm) === 'not-included' || planMediaEntitlement(nextNorm) === 'included');
+        shouldRefreshCatalog = hasCatalog || planUpgraded;
+      }
+      if (!isCurrent()) return;
+      if (shouldRefreshCatalog) {
         const sync = this.models(true).catch(() => {}).finally(() => {
           if (this.billingModelRefresh === sync) this.billingModelRefresh = undefined;
         });
@@ -773,7 +935,11 @@ export class OpenDesignAccount {
     const current = await this.summary();
     if (this.signingOut) throw new Error('Wait for sign-out to finish before connecting an account');
     if (this.connecting || current.state === 'signed-in') return this.summary();
-    this.connecting = true; this.error = undefined; this.errorCode = undefined; this.connectorProblem = undefined; this.cachedModels = [];
+    if (this.retryBlockedUntil > Date.now()) {
+      this.error = rapidRetryBackoffMessage;
+      return this.summary();
+    }
+    this.connecting = true; this.error = undefined; this.errorCode = undefined; this.connectorProblem = undefined; this.cachedModels = []; this.cachedIdentity = undefined; this.cachedCatalogRevision = undefined; this.catalogPlan = undefined; this.catalogSyncedKeyId = undefined; this.catalogBindNextBilling = false;
     this.billing = undefined; this.quota = undefined; this.billingModelRefresh = undefined; this.billingUnavailable = false; this.billingError = undefined; this.rejectedKeyId = undefined;
     this.authorizationUrl = undefined; this.userCode = undefined; this.syncing = false;
     const generation = ++this.generation;
@@ -800,7 +966,11 @@ export class OpenDesignAccount {
       this.errorCode = error instanceof SignInFailure ? error.code : failureCode(this.attempt!, false);
       this.connectorProblem = error instanceof SignInFailure ? error.connector?.problem : undefined;
       // The message offers the manual command only when the summary shows one.
-      this.error = !this.connectorProblem ? failureMessages[this.errorCode] : this.explicitBinary() ? explicitConnectorMessage : connectorMessages[this.connectorProblem];
+      this.error = !this.connectorProblem
+        ? (this.errorCode === 'setup_failed' && this.attempt?.networkReason === 'timeout' && this.attempt?.httpStatus === undefined
+          ? networkTimeoutMessage
+          : failureMessages[this.errorCode])
+        : this.explicitBinary() ? explicitConnectorMessage : (error instanceof SignInFailure && error.connector?.advice) || connectorMessages[this.connectorProblem];
       this.finish(this.attempt!, 'failure', this.errorCode, undefined, error instanceof SignInFailure ? error.connector : undefined);
     });
     return this.summary();
@@ -811,6 +981,7 @@ export class OpenDesignAccount {
     await this.commit(generation, async () => {
       await writeSettings(path.join(this.root, 'session.json'), {});
       await writeSettings(path.join(this.root, 'models.json'), []);
+      await writeSettings(path.join(this.root, 'catalog-snapshot.json'), {});
     });
     const binary = await this.prepare().catch(error => {
       throw new SignInFailure('connector_unavailable', error instanceof ConnectorUnavailable ? error : new ConnectorUnavailable('start_failed', error));
@@ -821,6 +992,38 @@ export class OpenDesignAccount {
     if (generation !== this.generation) return;
     let attempt = this.attempt!, result = await this.connect(binary, generation, attempt);
     if (generation !== this.generation) return;
+    const finishDeclined = () => {
+      this.finish(attempt, 'cancelled', undefined, undefined, undefined, 'browser');
+      this.connecting = false; this.syncing = false; this.authorizationUrl = undefined; this.userCode = undefined;
+    };
+    if (result.cancelled) return finishDeclined();
+    // Retry transient pre-link network or gateway failures with bounded backoff. Keep the
+    // user's attempt ID and never reopen a browser or replay an interrupted authorization.
+    const maxCreateRetries = Math.max(0, this.options.createRetryLimit ?? 2);
+    for (let retry = 0; retry < maxCreateRetries; retry++) {
+      const retryableCreate = result.exitCode === 1 && !attempt.resumed && !attempt.persisted && this.clock?.link === undefined
+        && attempt.stages.every(stage => /^(attempt_started|device_auth_create_result):/.test(stage))
+        && attempt.stages.includes('device_auth_create_result:failed:network_error')
+        && (attempt.httpStatus === undefined || [408, 429, 502, 503, 504].includes(attempt.httpStatus));
+      if (!retryableCreate) break;
+      const backoffMs = Math.max(0, this.options.createRetryDelayMs ?? 1000) * (retry + 1);
+      if (backoffMs > 0) {
+        const retryAbort = new AbortController();
+        this.retryAbort = retryAbort;
+        try { await delay(backoffMs, undefined, { signal: AbortSignal.any([this.closing.signal, retryAbort.signal]) }); }
+        catch { return; }
+        finally { if (this.retryAbort === retryAbort) this.retryAbort = undefined; }
+        if (generation !== this.generation) return;
+      }
+      attempt.createRetries = retry + 1;
+      attempt.stages = [];
+      delete attempt.httpStatus;
+      delete attempt.networkReason;
+      delete attempt.interruption;
+      result = await this.connect(binary, generation, attempt);
+      if (generation !== this.generation) return;
+      if (result.cancelled) return finishDeclined();
+    }
     const rolledBack = result.exitCode !== 0 && attempt.resumed && !(await this.profile())?.pendingLogin;
     if (generation !== this.generation) return;
     if (rolledBack) {
@@ -829,6 +1032,7 @@ export class OpenDesignAccount {
       attempt = this.attempt = { id: randomUUID(), stages: [], persisted: false };
       result = await this.connect(binary, generation, attempt);
       if (generation !== this.generation) return;
+      if (result.cancelled) return finishDeclined();
     }
     // The connector keeps saved credentials unconfirmed only when the service could not be reached (5xx, 408, 429,
     // network). The next sign-in confirms them, so this is reported as a connection failure, not a rejection.
@@ -839,8 +1043,10 @@ export class OpenDesignAccount {
     this.syncing = true;
     await this.commit(generation, () => writeSettings(path.join(this.root, 'session.json'), { id: randomUUID() }));
     if (generation !== this.generation) return;
-    await this.models(true).catch(() => { this.error = 'Signed in, but the model catalogue could not be synced. Retry in Model providers.'; });
+    let syncedAtLogin = false;
+    await this.models(true).then(() => { syncedAtLogin = true; }, () => { this.error = 'Signed in, but the model catalogue could not be synced. Retry in Model providers.'; });
     if (generation !== this.generation) return;
+    if (syncedAtLogin && this.catalogSyncedKeyId && this.catalogPlan === undefined) this.catalogBindNextBilling = true;
     this.connecting = false; this.syncing = false;
     this.finish(attempt, 'success', undefined, profile?.user?.id);
     await this.summary(true);
@@ -864,7 +1070,8 @@ export class OpenDesignAccount {
       OPEN_DESIGN_AMR_ENTRY_AT: clock.occurredAt,
       OPEN_DESIGN_AMR_PLACEMENT_ID: buildPlacementId('gui', 'studio', clock.studioId ?? 'unknown', clock.modality ?? 'all'),
     };
-    const child = (this.options.spawn ?? spawn)(binary, ['login', '--completion-receipt=stdin-v1'], { env, stdio: ['pipe', 'pipe', 'pipe'] });
+    // Isolate the Windows connector from console popups and parent Ctrl-C/console-close broadcasts (exit 130).
+    const child = (this.options.spawn ?? spawn)(binary, ['login', '--completion-receipt=stdin-v1'], { env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
     this.child = child;
     let output = '', partial = '', protocol = false, cancelled = false;
     const record = (line: string) => {
@@ -872,6 +1079,9 @@ export class OpenDesignAccount {
         try {
           const entry = JSON.parse(line.slice(stagePrefix.length));
           if (entry.auth_attempt_id !== attempt.id || !stageNames.includes(entry.stage) || !['started', 'success', 'failed'].includes(entry.result) || attempt.stages.length >= 20) return;
+          if (entry.stage === 'device_authorization_result' && Number.isSafeInteger(entry.poll_retry_count) && entry.poll_retry_count > 0) {
+            attempt.pollRetries = entry.poll_retry_count;
+          }
           attempt.stages.push([entry.stage, entry.result, ...(typeof entry.error_kind === 'string' && /^[a-z_]{1,40}$/.test(entry.error_kind) ? [entry.error_kind] : [])].join(':'));
           if (entry.stage === 'activation_ready' && entry.result === 'success') clock.link = performance.now();
           if (entry.stage === 'device_authorization_result' && entry.result === 'success') clock.approved = performance.now();
@@ -905,16 +1115,36 @@ export class OpenDesignAccount {
     // A receipt written while the connector exits fails with EPIPE; the exit itself decides the attempt.
     child.stdin?.on('error', () => {});
     // CLI stderr is private: it can include account details and request bodies.
-    child.stderr?.on('data', () => {});
+    let stderrTail = '';
+    child.stderr?.on('data', chunk => {
+      stderrTail = (stderrTail + chunk.toString()).slice(-4096);
+    });
     attempt.exitCode = await new Promise<number | null>((resolve, reject) => {
       // The connector waits until the service's own authorization expiry (15 minutes) and exits; this is only a backstop.
       // A shorter limit here would cancel authorizations the user is still completing in the browser.
-      const timer = setTimeout(() => { child.kill(); reject(new SignInFailure(attempt.persisted ? 'credentials_rejected' : 'authorization_expired')); }, this.options.authorizationMs ?? 16 * 60_000);
+      const timer = setTimeout(() => { attempt.interruption = 'client_deadline'; child.kill(); reject(new SignInFailure(attempt.persisted ? 'credentials_rejected' : 'authorization_expired')); }, this.options.authorizationMs ?? 16 * 60_000);
       child.once('error', error => { clearTimeout(timer); reject(child.pid === undefined ? new SignInFailure('connector_unavailable', new ConnectorUnavailable('start_failed', error)) : new SignInFailure(failureCode(attempt, cancelled))); });
-      child.once('close', code => { clearTimeout(timer); resolve(code); });
+      child.once('close', (code, signal) => {
+        clearTimeout(timer);
+        if (generation === this.generation && !cancelled && !attempt.interruption) {
+          if (signal) attempt.interruption = 'process_signal';
+          else if (code === 130) attempt.interruption = 'connector_exit_130';
+        }
+        resolve(code);
+      });
     });
+    if (generation === this.generation && partial) record(partial);
+    if (attempt.exitCode && stderrTail) {
+      if (attempt.stages.some(entry => entry.endsWith(':failed:network_error'))) {
+        if (/no such host|temporary failure in name resolution|ENOTFOUND|EAI_AGAIN/i.test(stderrTail)) attempt.networkReason = 'dns';
+        else if (/connection refused|ECONNREFUSED/i.test(stderrTail)) attempt.networkReason = 'connection_refused';
+        else if (/connection reset by peer|unexpected EOF|broken pipe|ECONNRESET/i.test(stderrTail)) attempt.networkReason = 'connection_reset';
+        else if (/i\/o timeout|deadline exceeded|client\.timeout|tls handshake timeout|ETIMEDOUT/i.test(stderrTail)) attempt.networkReason = 'timeout';
+      }
+      const status = /API request failed with status ([45]\d{2})\b/.exec(stderrTail);
+      if (status) attempt.httpStatus = Number(status[1]);
+    }
     if (generation === this.generation) {
-      if (partial) record(partial);
       this.child = undefined; this.authorizationUrl = undefined; this.userCode = undefined;
     }
     return { exitCode: attempt.exitCode, cancelled };
@@ -984,20 +1214,28 @@ export class OpenDesignAccount {
     return { url, opened };
   }
   async cancel() {
-    const connecting = this.connecting, generation = ++this.generation;
+    const connecting = this.connecting, attempt = this.attempt, generation = ++this.generation;
+    this.retryAbort?.abort(); this.retryAbort = undefined;
+    if (connecting && attempt) this.finish(attempt, 'cancelled', undefined, undefined, undefined, 'app');
     const child = this.child; this.child = undefined;
     if (child && child.exitCode === null) {
       await new Promise<void>(resolve => { child.once('close', () => { clearTimeout(timer); resolve(); }); const timer = setTimeout(() => { child.kill('SIGKILL'); resolve(); }, 3000); child.kill(); });
     }
     if (connecting) {
-      if (this.attempt) this.finish(this.attempt, 'cancelled');
       await this.commit(generation, async () => {
         await writeSettings(path.join(this.root, 'session.json'), {});
         await writeSettings(path.join(this.root, 'models.json'), []);
+        await writeSettings(path.join(this.root, 'catalog-snapshot.json'), {});
         this.cachedModels = [];
+        this.cachedIdentity = undefined;
+        this.cachedCatalogRevision = undefined;
+        this.catalogPlan = undefined;
+        this.catalogSyncedKeyId = undefined;
+        this.catalogBindNextBilling = false;
       });
     }
     this.connecting = false; this.syncing = false; this.authorizationUrl = undefined; this.userCode = undefined;
+    this.consecutiveRapidFailures = 0; this.retryBlockedUntil = 0;
     return this.summary();
   }
   async logout() {
@@ -1005,11 +1243,12 @@ export class OpenDesignAccount {
     this.signingOut = true;
     try {
       await this.cancel();
-      this.billing = undefined; this.quota = undefined; this.billingModelRefresh = undefined; this.cachedModels = []; this.error = undefined; this.errorCode = undefined; this.connectorProblem = undefined; this.attempt = undefined;
+      this.billing = undefined; this.quota = undefined; this.billingModelRefresh = undefined; this.cachedModels = []; this.cachedIdentity = undefined; this.cachedCatalogRevision = undefined; this.catalogPlan = undefined; this.catalogSyncedKeyId = undefined; this.catalogBindNextBilling = false; this.error = undefined; this.errorCode = undefined; this.connectorProblem = undefined; this.attempt = undefined;
       this.billingUnavailable = false; this.billingError = undefined; this.rejectedKeyId = undefined;
       await this.commit(this.generation, async () => {
         await writeSettings(path.join(this.root, 'session.json'), {});
         await writeSettings(path.join(this.root, 'models.json'), []);
+        await writeSettings(path.join(this.root, 'catalog-snapshot.json'), {});
       });
       await this.revoking;
       let revocationPending = false;
@@ -1029,12 +1268,33 @@ export class OpenDesignAccount {
     if (!(await this.profile())?.runtimeKey || !identity || generation !== this.generation) return [];
     const access = await this.mediaAccess();
     if (!refresh) {
-      // Another workspace may have signed in again since this catalogue was cached.
-      const stored = this.cachedModels.length && this.cachedIdentity === identity ? this.cachedModels : await readSettings<DirectoryModel[]>(path.join(this.root, 'models.json'), []);
+      // Read the single-file atomic snapshot first so rows and revision always come from the same commit.
+      const snapshot = await this.catalogSnapshot();
       if (generation !== this.generation) return [];
+      const hasSnapshot = snapshot.id === identity && Array.isArray(snapshot.models);
+      const snapshotRevision = hasSnapshot ? snapshot.catalogRevision : undefined;
+      const cacheValid = this.cachedModels.length > 0
+        && this.cachedIdentity === identity
+        && (!hasSnapshot || this.cachedCatalogRevision === snapshotRevision);
+      const stored = cacheValid
+        ? this.cachedModels
+        : hasSnapshot
+          ? snapshot.models!
+          : await readSettings<DirectoryModel[]>(path.join(this.root, 'models.json'), []);
+      if (generation !== this.generation) return [];
+      if (!cacheValid) {
+        this.cachedModels = stored;
+        this.cachedIdentity = identity;
+        this.cachedCatalogRevision = snapshotRevision;
+        this.catalogPlan = hasSnapshot ? snapshot.catalogPlan : undefined;
+      }
       return access ? withBuiltinAudio(stored) : stored.filter(model => model.kind === 'text');
     }
     const requestId = ++this.modelRequestId;
+    // Capture billing before the network fetch so a plan change during the fetch cannot mislabel the returned catalog.
+    const billingAtStart = access && this.billing?.keyId === access.keyId
+      ? { keyId: this.billing.keyId, plan: this.billing.plan.trim().toLowerCase() }
+      : undefined;
     const data = JSON.parse(await this.run(['model', 'list', '--all', '--format', 'json']));
     if (data.source !== 'remote' || !Array.isArray(data.data)) throw new Error('OpenDesign model catalogue is unavailable');
     const models: DirectoryModel[] = data.data.filter((row: any) => typeof row.id === 'string' && /^[\w./:-]{1,180}$/.test(row.id)).map((row: any) => ({
@@ -1056,16 +1316,105 @@ export class OpenDesignAccount {
       }
     }
     if (generation !== this.generation) return [];
+    const billingUnchanged = Boolean(
+      billingAtStart
+      && this.billing?.keyId === billingAtStart.keyId
+      && this.billing.plan.trim().toLowerCase() === billingAtStart.plan,
+    );
+    const syncedPlan = billingUnchanged ? billingAtStart!.plan : undefined;
     await this.commit(generation, async () => {
-      // A sync started before the upgrade must not replace the newly entitled catalogue.
-      // Nor may a catalogue read before another workspace signed in again replace the new account's.
-      if (requestId !== this.modelRequestId || await this.identity() !== identity) return;
-      this.cachedModels = [...new Map(models.map(model => [model.id, model])).values()]; this.cachedIdentity = identity;
-      await writeSettings(path.join(this.root, 'models.json'), this.cachedModels);
+      await withProcessLock(path.join(this.root, 'catalog.lock'), async () => {
+        // A sync started before the upgrade must not replace the newly entitled catalogue.
+        // Nor may a catalogue read before another workspace signed in again replace the new account's.
+        if (requestId !== this.modelRequestId || await this.identity() !== identity) return;
+        const catalogRevision = randomUUID();
+        const latestSession = await this.sessionRecord();
+        this.cachedModels = [...new Map(models.map(model => [model.id, model])).values()];
+        this.cachedIdentity = identity;
+        this.cachedCatalogRevision = catalogRevision;
+        if (access) {
+          this.catalogSyncedKeyId = access.keyId;
+          this.catalogPlan = syncedPlan;
+          this.catalogBindNextBilling = false;
+        }
+        // Write models.json for legacy readers, plus an atomic single-file catalog-snapshot.json binding rows and plan together.
+        await writeSettings(path.join(this.root, 'models.json'), this.cachedModels);
+        if (access) {
+          await writeSettings(path.join(this.root, 'catalog-snapshot.json'), {
+            id: identity,
+            ...(syncedPlan ? { catalogPlan: syncedPlan } : {}),
+            catalogRevision,
+            models: this.cachedModels,
+          });
+          await writeSettings(path.join(this.root, 'session.json'), {
+            id: identity,
+            ...(syncedPlan ? { catalogPlan: syncedPlan } : {}),
+            ...(latestSession.confirmedPlan ? { confirmedPlan: latestSession.confirmedPlan } : {}),
+            catalogRevision,
+          });
+        }
+      });
     });
     return generation === this.generation ? (access ? withBuiltinAudio(this.cachedModels) : this.cachedModels) : [];
   }
-  async identity() { await this.adopt(); return (await readSettings<{ id?: string }>(path.join(this.root, 'session.json'), {})).id; }
+  private async sessionRecord(): Promise<{ id?: string; catalogPlan?: string; confirmedPlan?: string; catalogRevision?: string }> {
+    await this.adopt();
+    return readSettings<{ id?: string; catalogPlan?: string; confirmedPlan?: string; catalogRevision?: string }>(path.join(this.root, 'session.json'), {});
+  }
+  private async catalogSnapshot(): Promise<{ id?: string; catalogPlan?: string; catalogRevision?: string; models?: DirectoryModel[] }> {
+    await this.adopt();
+    return readSettings<{ id?: string; catalogPlan?: string; catalogRevision?: string; models?: DirectoryModel[] }>(path.join(this.root, 'catalog-snapshot.json'), {});
+  }
+  async identity() { return (await this.sessionRecord()).id; }
+  async catalogVerifiedForPlan(plan?: string): Promise<boolean> {
+    const target = plan?.trim().toLowerCase();
+    if (!target) return false;
+    const session = await this.sessionRecord();
+    if (!session.id) return false;
+    const snapshot = await this.catalogSnapshot();
+    return snapshot.id === session.id && snapshot.catalogPlan === target && Array.isArray(snapshot.models);
+  }
+  /**
+   * Returns live account media model IDs from the single-file atomic catalog snapshot
+   * only when the snapshot belongs to the active session and was verified for `plan`.
+   */
+  async entitledLiveMediaModelIds(plan?: string): Promise<string[]> {
+    const target = plan?.trim().toLowerCase();
+    if (!target) return [];
+    const generation = this.generation;
+    const session = await this.sessionRecord();
+    if (!session.id) return [];
+    const access = await this.mediaAccess();
+    if (!access || generation !== this.generation) return [];
+    const snapshot = await this.catalogSnapshot();
+    if (
+      generation !== this.generation
+      || snapshot.id !== session.id
+      || snapshot.catalogPlan !== target
+      || !Array.isArray(snapshot.models)
+    ) {
+      return [];
+    }
+    return snapshot.models
+      .filter(model => model.provider === 'account' && model.source === 'live' && model.kind !== 'text')
+      .map(model => model.id);
+  }
+  /**
+   * Returns the last confirmed non-media-included plan (e.g. 'go' or 'free') for this account so transient
+   * billing outages keep the lower-tier gate intact (never leaking stale Pro rows or built-in audio fallbacks).
+   */
+  async confirmedNotIncludedPlan(): Promise<string | undefined> {
+    const access = await this.mediaAccess();
+    if (!access) return undefined;
+    if (this.billing?.keyId === access.keyId) {
+      const confirmed = this.billing.plan.trim().toLowerCase();
+      return planMediaEntitlement(confirmed) === 'not-included' ? confirmed : undefined;
+    }
+    const session = await this.sessionRecord();
+    if (!session.id || !session.confirmedPlan) return undefined;
+    const confirmed = session.confirmedPlan.trim().toLowerCase();
+    return planMediaEntitlement(confirmed) === 'not-included' ? confirmed : undefined;
+  }
   private async mediaAccess(): Promise<{ baseUrl: string; key: string; keyId: string } | undefined> {
     const profile = await this.profile();
     if (!signedInProfile(profile) || !profile?.controlKey || !profile.controlKeyId) return undefined;
@@ -1120,17 +1469,22 @@ export class OpenDesignAccount {
       fetcher,
       api,
       headers,
-      job.id,
+      job.submitIdempotencyKey ?? job.id,
       { references, progress, signal },
       resolveOpenDesignUploadConstraints(job, parameters),
     ).catch(error => {
       if (error instanceof ReferencePreparationError) throw error;
       // Only AMR API rejections (ProviderError) map to account messages; presigned storage PUT failures stay storage errors.
       if (error instanceof ProviderError) {
-        if (error.status === 401 || error.status === 403) throw withErrorMeta(new Error(requestMessages.unauthorized), { status: error.status, upstreamCode: error.upstreamCode, errorSource: 'api' });
-        if (error.status === 413) throw withErrorMeta(new Error(requestMessages.asset_too_large), { status: error.status, upstreamCode: error.upstreamCode ?? 'asset_too_large', errorSource: 'api' });
-        if (error.status === 415) throw withErrorMeta(new Error(requestMessages.unsupported_media_type), { status: error.status, upstreamCode: error.upstreamCode ?? 'unsupported_media_type', errorSource: 'api' });
-        throw withErrorMeta(new Error(jobMessages.service), { status: error.status, upstreamCode: error.upstreamCode, errorSource: 'api' });
+        const mapped = error.status === 401 || error.status === 403
+          ? withErrorMeta(new Error(requestMessages.unauthorized), { status: error.status, upstreamCode: error.upstreamCode, errorSource: 'api' })
+          : error.status === 413
+            ? withErrorMeta(new Error(requestMessages.asset_too_large), { status: error.status, upstreamCode: error.upstreamCode ?? 'asset_too_large', errorSource: 'api' })
+            : error.status === 415
+              ? withErrorMeta(new Error(requestMessages.unsupported_media_type), { status: error.status, upstreamCode: error.upstreamCode ?? 'unsupported_media_type', errorSource: 'api' })
+              : withErrorMeta(new Error(error.status === 429 ? requestMessages.tier_limit_exceeded : jobMessages.service), { status: error.status, upstreamCode: error.upstreamCode, errorSource: 'api' });
+        if (error.retryAfterMs !== undefined) (mapped as Error & { retryAfterMs?: number }).retryAfterMs = error.retryAfterMs;
+        throw mapped;
       }
       throw error;
     });
@@ -1151,23 +1505,109 @@ export class OpenDesignAccount {
     if (job.providerOrigin !== await this.identity() || currentAccess?.keyId !== access.keyId) {
       throw new Error(jobMessages.accountChangedBeforeSubmit);
     }
-    let response: Response;
+    let body: { task_id?: unknown; error?: string | { code?: unknown }; code?: unknown } | undefined;
     try {
-      response = await fetcher(api + endpoint, {
-        method: 'POST', headers: { ...headers, ...mediaSubmitHeaders(access.baseUrl, job.id) }, redirect: 'error', signal,
-        body: JSON.stringify(payload),
+      // Safe idempotent submit on official AMR: mediaSubmitHeaders carries Idempotency-Key = job.id,
+      // so a pre-response/mid-body drop retries once and waits out HTTP 409 `request_in_progress` /
+      // `output_recovery_pending` until AMR replays the original 202 `{ task_id }`.
+      body = await retryIdempotentSubmit(async attempt => {
+        const latestAccess = await this.mediaAccess();
+        if (job.providerOrigin !== await this.identity() || latestAccess?.keyId !== access.keyId) {
+          throw new Error(attempt > 1 ? jobMessages.accountChangedAfterSubmit : jobMessages.accountChangedBeforeSubmit);
+        }
+        // Keep submit timeout comfortably above AMR's 30s upstream video creation budget.
+        const requestSignal = AbortSignal.any([signal, AbortSignal.timeout(90_000)]);
+        const response = await fetcher(api + endpoint, {
+          method: 'POST', headers: { ...headers, ...mediaSubmitHeaders(access.baseUrl, job.id, job.submitIdempotencyKey ?? job.id) }, redirect: 'error', signal: requestSignal,
+          body: JSON.stringify(payload),
+        });
+        // Read the JSON text inside retryIdempotentSubmit so mid-body stream drops (`terminated` / `UND_ERR_SOCKET`)
+        // retry with the same Idempotency-Key; only JSON syntax errors are tolerated.
+        const rawText = await readCappedText(response, MAX_JSON_BYTES);
+        let parsedBody: { task_id?: unknown; error?: string | { code?: unknown; param?: unknown; message?: unknown }; code?: unknown; issues?: Array<{ path?: unknown; message?: unknown }> } | undefined;
+        try {
+          const parsed = rawText ? JSON.parse(rawText) : undefined;
+          parsedBody = parsed && typeof parsed === 'object' ? parsed : undefined;
+        } catch {
+          parsedBody = undefined;
+        }
+        // Only the service error code, allowlisted parameter name, and fixed reason enum are kept; raw text is never surfaced.
+        if (!response.ok) {
+          const code = typeof parsedBody?.error === 'string' ? parsedBody.error : String(parsedBody?.error?.code ?? parsedBody?.code ?? '');
+          const normalizedCode = code.trim().toLowerCase();
+          const firstIssue = Array.isArray(parsedBody?.issues) ? parsedBody.issues.find(item => item && typeof item === 'object') : undefined;
+          const errorObj = typeof parsedBody?.error === 'object' && parsedBody.error ? parsedBody.error : undefined;
+          const invalidParam = boundedInvalidParam(firstIssue?.path) ?? boundedInvalidParam(errorObj?.param);
+          const invalidReason = classifyInvalidIssueReason(invalidParam, firstIssue?.message ?? errorObj?.message);
+          const retryAfterMs = parseRetryAfterMs(response.headers.get('retry-after'), 60_000);
+          const resolvedMessage = response.status === 400 && normalizedCode === 'invalid_request' && invalidReason === 'model_unavailable'
+            ? requestMessages.model_unavailable_request
+            : response.status === 400 && normalizedCode === 'invalid_request' && invalidReason === 'model_edits_unsupported'
+              ? requestMessages.model_edits_unsupported
+              : (Object.hasOwn(requestMessages, normalizedCode) ? requestMessages[normalizedCode] : undefined)
+                ?? (response.status === 401 ? requestMessages.unauthorized : response.status === 429 ? requestMessages.tier_limit_exceeded : jobMessages.service);
+          const err = withErrorMeta(
+            new Error(resolvedMessage),
+            {
+              status: response.status,
+              upstreamCode: code || undefined,
+              errorSource: 'api',
+              ...(invalidParam ? { invalidParam } : {}),
+              ...(invalidReason ? { invalidReason } : {}),
+            },
+          );
+          if (retryAfterMs !== undefined) (err as Error & { retryAfterMs?: number }).retryAfterMs = retryAfterMs;
+          throw err;
+        }
+        return parsedBody;
+      }, signal, {
+        enabled: access.baseUrl === productionApi,
+        onRetry: () => progress('reconnecting'),
       });
-    } catch (error) { if (signal.aborted) throw error; throw new Error(jobMessages.connection, { cause: error }); }
-    // Only the service error code is kept; the response text can echo the prompt.
-    const body = await response.json().catch(() => undefined) as { task_id?: unknown; error?: string | { code?: unknown }; code?: unknown } | undefined;
-    if (!response.ok) {
-      const code = typeof body?.error === 'string' ? body.error : String(body?.error?.code ?? body?.code ?? '');
-      throw withErrorMeta(
-        new Error((Object.hasOwn(requestMessages, code) ? requestMessages[code] : undefined) ?? (response.status === 401 ? requestMessages.unauthorized : response.status === 429 ? requestMessages.tier_limit_exceeded : jobMessages.service)),
-        { status: response.status, upstreamCode: code || undefined, errorSource: 'api' },
-      );
+    } catch (error) {
+      if (signal.aborted) throw error;
+      if (error instanceof Error && (error.message === jobMessages.accountChangedBeforeSubmit || error.message === jobMessages.accountChangedAfterSubmit)) throw error;
+      if ((error as { status?: number })?.status !== undefined) throw error;
+      throw new Error(jobMessages.connection, { cause: error });
     }
     return body ?? {};
+  }
+  /** Remove a media model that AMR confirmed unavailable (`400 invalid_request` / `model_unavailable`) for the same account identity. */
+  async invalidateMediaModel(modelId: string, expectedIdentity?: string): Promise<boolean> {
+    const generation = this.generation;
+    const identity = await this.identity();
+    if (!identity || (expectedIdentity && identity !== expectedIdentity) || generation !== this.generation) return false;
+    const targetId = `account:${modelId}`;
+    // Advance modelRequestId so an older in-flight models(true) cannot resurrect the evicted model.
+    this.modelRequestId++;
+    let removed = false;
+    await this.commit(generation, async () => {
+      await withProcessLock(path.join(this.root, 'catalog.lock'), async () => {
+        if (generation !== this.generation || await this.identity() !== identity) return;
+        const snapshot = await this.catalogSnapshot();
+        const base = snapshot.id === identity && Array.isArray(snapshot.models)
+          ? snapshot.models
+          : this.cachedIdentity === identity && this.cachedModels.length > 0
+            ? this.cachedModels
+            : await readSettings<DirectoryModel[]>(path.join(this.root, 'models.json'), []);
+        const filtered = base.filter(model => !(model.id === targetId && ['image', 'video', 'audio'].includes(model.kind)));
+        if (filtered.length === base.length) return;
+        removed = true;
+        const catalogRevision = randomUUID();
+        this.cachedModels = filtered;
+        this.cachedIdentity = identity;
+        this.cachedCatalogRevision = catalogRevision;
+        await writeSettings(path.join(this.root, 'models.json'), filtered);
+        if (snapshot.id === identity) {
+          await writeSettings(path.join(this.root, 'catalog-snapshot.json'), {
+            ...snapshot,
+            catalogRevision,
+            models: filtered,
+          });
+        }
+      });
+    });
+    return removed;
   }
   async mediaModels(): Promise<Model[]> {
     return (await this.models()).filter(model => model.enabled && ['image', 'video', 'audio'].includes(model.kind)).map(model => {
@@ -1187,19 +1627,21 @@ export class OpenDesignAccount {
     references: NonNullable<ProviderContext['references']> = [],
     onResult?: (data: Record<string, unknown>, remoteTerminal?: boolean) => Promise<void>,
   ) {
-    const kind = job.modality, params = resolveGenerationParameters(job.model, job.parameters, !!reference || references.length > 0);
+    const kind = job.modality;
+    const invalidLocalParam = (error: unknown) => withErrorMeta(error instanceof Error ? error : new Error(String(error)), { upstreamCode: 'invalid_request', errorSource: 'local' });
+    let params: Record<string, unknown>;
+    try {
+      params = resolveGenerationParameters(job.model, job.parameters, !!reference || references.length > 0);
+    } catch (error) {
+      throw invalidLocalParam(error);
+    }
     if (job.providerOrigin !== await this.identity() || (await this.summary()).state !== 'signed-in') throw new Error(jobMessages.accountChangedBeforeSubmit);
-    const music = kind === 'audio' && job.model.mode === 'text-to-audio';
-    const soundEffects = music && isSfxModel(job.model);
-    const speech = kind === 'audio' && !music;
-    if ((reference || references.length) && kind !== 'image' && kind !== 'video') throw new Error('Account reference images are supported for image editing and video first frames only');
-    if ('images' in params) throw new Error('Account reference images must use pinned references');
-    // Speech-only parameters never belong on music or sound-effects models.
-    if (music && 'voice' in params) throw new Error('Unsupported account model parameter');
-    if (soundEffects && job.prompt.trim().length > 450) throw new Error('Sound effects prompt must be at most 450 characters');
-    if (music && !soundEffects && !job.prompt.trim()) throw new Error('Music generation requires a non-empty prompt');
-    if (speech && (typeof params.voice !== 'string' || !params.voice.trim())) throw new Error('Choose a voice in parameters.voice');
-    if (kind === 'video' && params.generate_audio !== undefined && typeof params.generate_audio !== 'boolean') throw new Error('Invalid account model parameter');
+    if ((reference || references.length) && kind !== 'image' && kind !== 'video') throw invalidLocalParam(new Error('Account reference images are supported for image editing and video first frames only'));
+    try {
+      assertOpenDesignMediaRequestParameters(job.model, params, job.prompt);
+    } catch (error) {
+      throw invalidLocalParam(error);
+    }
     // Recovery never submits again, even when the draft or reference file has changed.
     let submitted: { task_id?: unknown };
     if (job.remoteId) {
@@ -1208,7 +1650,9 @@ export class OpenDesignAccount {
       const access = await this.mediaAccess();
       if (!access) throw withErrorMeta(new Error(requestMessages.unauthorized), { errorSource: 'local' });
       if (job.providerOrigin !== await this.identity()) throw new Error(jobMessages.accountChangedBeforeSubmit);
-      if (kind === 'image') cloudImageParameters(params);
+      if (kind === 'image') {
+        try { cloudImageParameters(params); } catch (error) { throw invalidLocalParam(error); }
+      }
       const inputReferences = kind === 'audio'
         ? []
         : kind === 'video'
@@ -1221,7 +1665,7 @@ export class OpenDesignAccount {
     if (typeof submitted.task_id !== 'string' || !/^[\w-]{1,180}$/.test(submitted.task_id)) throw new Error('Account provider did not return a task ID');
     const taskId = submitted.task_id;
     await progress('submitted', taskId);
-    if (kind === 'image') return [await this.imageResult(job, taskId, directory, signal, progress)];
+    if (kind === 'image') return [await this.imageResult(job, taskId, directory, signal, progress, onResult)];
     if (kind === 'video') return [await this.videoTaskResult(job, taskId, signal, progress, onResult)];
     return [await this.audioTaskResult(job, taskId, directory, signal, progress, onResult)];
   }
@@ -1239,7 +1683,7 @@ export class OpenDesignAccount {
       try {
         const task = await retryRead(() => apiJson(this.options.fetcher ?? fetch,
           `${access.baseUrl}/api/v1/media/videos/tasks/${encodeURIComponent(taskId)}`,
-          { headers: { Authorization: `Bearer ${access.key}` }, signal }, { timeoutMs: 30_000, maxBytes: 1024 * 1024 }), signal, 3);
+          { headers: { Authorization: `Bearer ${access.key}` }, signal }, { timeoutMs: 30_000, maxBytes: 1024 * 1024 }), signal, 5, () => progress('reconnecting'), () => progress('generating'));
         if (job.providerOrigin !== await this.identity()) throw new Error(jobMessages.accountChangedAfterSubmit);
         if (task.task_id !== taskId || task.model && task.model !== job.model.modelId) throw new Error(jobMessages.resultUnreadable);
         return task;
@@ -1250,7 +1694,7 @@ export class OpenDesignAccount {
         if (status === 404 && upstreamCode === 'video_task_not_found') {
           await progress('remote_failed');
           await onResult?.({ error: { code: upstreamCode } }, true);
-          throw withErrorMeta(new Error(jobMessages.taskFailed, { cause: error }), { status, upstreamCode, errorSource: 'api' });
+          throw withErrorMeta(new Error(accountTerminalTaskMessage(upstreamCode), { cause: error }), { status, upstreamCode, errorSource: 'api', retryable: false });
         }
         if (status === 401) throw withErrorMeta(new Error(jobMessages.resultUnauthorized, { cause: error }), { status, upstreamCode, errorSource: 'api' });
         throw withErrorMeta(new Error(jobMessages.resultUnreadable, { cause: error }), { status, upstreamCode, errorSource: status !== undefined ? 'api' : undefined });
@@ -1259,12 +1703,11 @@ export class OpenDesignAccount {
     for (;;) {
       const task = await read();
       if (['failed', 'cancelled', 'canceled', 'expired'].includes(task.status)) {
-        const code = typeof task.error?.code === 'string' && /^[a-zA-Z0-9_-]{1,100}$/.test(task.error.code)
-          ? task.error.code
-          : task.status === 'expired' ? 'video_content_expired' : undefined;
+        const code = resolveRemoteTaskUpstreamCode(task.status, task.error, 'video_content_expired');
+        const retryable = typeof task.error?.retryable === 'boolean' ? task.error.retryable : undefined;
         await progress('remote_failed');
-        await onResult?.({ error: { ...(code ? { code } : {}), ...(typeof task.error?.retryable === 'boolean' ? { retryable: task.error.retryable } : {}) } }, true);
-        throw withErrorMeta(new Error(jobMessages.taskFailed), { upstreamCode: code });
+        await onResult?.({ error: { ...(code ? { code } : {}), ...(retryable !== undefined ? { retryable } : {}) } }, true);
+        throw withErrorMeta(new Error(accountTerminalTaskMessage(code)), { upstreamCode: code, ...(retryable !== undefined ? { retryable } : {}) });
       }
       if (task.status === 'succeeded') break;
       if (!['queued', 'pending', 'running', 'processing', 'submitted'].includes(task.status)) throw new Error(jobMessages.unknownTaskStatus);
@@ -1306,7 +1749,7 @@ export class OpenDesignAccount {
         const code = upstreamCode ?? 'video_content_expired';
         await progress('remote_failed');
         await onResult?.({ error: { code } }, true);
-        throw withErrorMeta(new Error(jobMessages.taskFailed, { cause: error }), { status, upstreamCode: code, errorSource: 'api' });
+        throw withErrorMeta(new Error(accountTerminalTaskMessage(code), { cause: error }), { status, upstreamCode: code, errorSource: 'api', retryable: false });
       }
       if (status === 401 && errorSource !== 'download') {
         throw withErrorMeta(new Error(jobMessages.resultUnauthorized, { cause: error }), { status, upstreamCode, errorSource: errorSource ?? 'api' });
@@ -1331,7 +1774,7 @@ export class OpenDesignAccount {
       try {
         const task = await retryRead(() => apiJson(this.options.fetcher ?? fetch,
           `${access.baseUrl}/api/v1/media/audio/tasks/${encodeURIComponent(taskId)}`,
-          { headers: { Authorization: `Bearer ${access.key}` }, signal }, { timeoutMs: 15_000, maxBytes: 3 * 1024 * 1024 }), signal, 3);
+          { headers: { Authorization: `Bearer ${access.key}` }, signal }, { timeoutMs: 15_000, maxBytes: 3 * 1024 * 1024 }), signal, 5, () => progress('reconnecting'), () => progress('generating'));
         if (job.providerOrigin !== await this.identity()) throw new Error(jobMessages.accountChangedAfterSubmit);
         if (task.task_id !== taskId || task.model && task.model !== job.model.modelId) throw new Error(jobMessages.resultUnreadable);
         return task;
@@ -1353,11 +1796,12 @@ export class OpenDesignAccount {
     let completedTask: any;
     for (;;) {
       const task = await read();
-      if (['failed', 'cancelled', 'canceled'].includes(task.status)) {
-        const code = typeof task.error?.code === 'string' && /^[a-zA-Z0-9_-]{1,100}$/.test(task.error.code) ? task.error.code : undefined;
+      if (['failed', 'expired', 'cancelled', 'canceled'].includes(task.status)) {
+        const code = resolveRemoteTaskUpstreamCode(task.status, task.error, 'expired');
+        const retryable = typeof task.error?.retryable === 'boolean' ? task.error.retryable : undefined;
         await progress('remote_failed');
-        await onResult?.({ error: { ...(code ? { code } : {}), ...(typeof task.error?.retryable === 'boolean' ? { retryable: task.error.retryable } : {}) } }, true);
-        throw withErrorMeta(new Error(jobMessages.taskFailed), { upstreamCode: code });
+        await onResult?.({ error: { ...(code ? { code } : {}), ...(retryable !== undefined ? { retryable } : {}) } }, true);
+        throw withErrorMeta(new Error(accountTerminalTaskMessage(code)), { upstreamCode: code, ...(retryable !== undefined ? { retryable } : {}) });
       }
       if (task.status === 'succeeded') { completedTask = task; break; }
       if (!['queued', 'pending', 'running', 'processing', 'submitted'].includes(task.status)) throw new Error(jobMessages.unknownTaskStatus);
@@ -1370,10 +1814,14 @@ export class OpenDesignAccount {
     if (typeof initialAsset.size === 'number' && Number.isSafeInteger(initialAsset.size) && initialAsset.size >= 24) {
       return resumableDownload(directory, async () => {
         const task = await read();
-        if (['failed', 'cancelled', 'canceled'].includes(task.status)) {
+        if (['failed', 'expired', 'cancelled', 'canceled'].includes(task.status)) {
+          const code = resolveRemoteTaskUpstreamCode(task.status, task.error, 'expired');
+          const retryable = typeof task.error?.retryable === 'boolean' ? task.error.retryable : undefined;
           await progress('remote_failed');
-          throw withErrorMeta(new Error(jobMessages.taskFailed), {
-            upstreamCode: typeof task.error?.code === 'string' ? task.error.code : undefined,
+          await onResult?.({ error: { ...(code ? { code } : {}), ...(retryable !== undefined ? { retryable } : {}) } }, true);
+          throw withErrorMeta(new Error(accountTerminalTaskMessage(code)), {
+            upstreamCode: code,
+            ...(retryable !== undefined ? { retryable } : {}),
           });
         }
         if (task.status !== 'succeeded') throw new Error(jobMessages.resultUnreadable);
@@ -1393,8 +1841,14 @@ export class OpenDesignAccount {
     if (bytes.length < 24) throw new Error(jobMessages.resultUnreadable);
     return bytes;
   }
-  private async imageResult(job: GenerationJob, taskId: string, directory: string, signal: AbortSignal,
-    progress: (phase: string, id?: string, download?: DownloadProgress) => Promise<void>) {
+  private async imageResult(
+    job: GenerationJob,
+    taskId: string,
+    directory: string,
+    signal: AbortSignal,
+    progress: (phase: string, id?: string, download?: DownloadProgress) => Promise<void>,
+    onResult?: (data: Record<string, unknown>, remoteTerminal?: boolean) => Promise<void>,
+  ) {
     const read = async () => {
       if (job.providerOrigin !== await this.identity()) throw new Error(jobMessages.accountChangedAfterSubmit);
       const access = await this.mediaAccess();
@@ -1402,7 +1856,7 @@ export class OpenDesignAccount {
       try {
         const task = await retryRead(() => apiJson(this.options.fetcher ?? fetch,
           `${access.baseUrl}/api/v1/media/images/tasks/${encodeURIComponent(taskId)}`,
-          { headers: { Authorization: `Bearer ${access.key}` }, signal }, { timeoutMs: 15_000, maxBytes: 1024 * 1024 }), signal, 3);
+          { headers: { Authorization: `Bearer ${access.key}` }, signal }, { timeoutMs: 15_000, maxBytes: 1024 * 1024 }), signal, 5, () => progress('reconnecting'), () => progress('generating'));
         if (job.providerOrigin !== await this.identity()) throw new Error(jobMessages.accountChangedAfterSubmit);
         if (task.task_id !== taskId || task.model && task.model !== job.model.modelId) throw new Error(jobMessages.resultUnreadable);
         return task;
@@ -1423,10 +1877,14 @@ export class OpenDesignAccount {
     };
     for (;;) {
       const task = await read();
-      if (['failed', 'cancelled', 'canceled'].includes(task.status)) {
+      if (['failed', 'expired', 'cancelled', 'canceled'].includes(task.status)) {
+        const code = resolveRemoteTaskUpstreamCode(task.status, task.error, 'expired');
+        const retryable = typeof task.error?.retryable === 'boolean' ? task.error.retryable : undefined;
         await progress('remote_failed');
-        throw withErrorMeta(new Error(jobMessages.taskFailed), {
-          upstreamCode: typeof task.error?.code === 'string' ? task.error.code : undefined,
+        await onResult?.({ error: { ...(code ? { code } : {}), ...(retryable !== undefined ? { retryable } : {}) } }, true);
+        throw withErrorMeta(new Error(accountTerminalTaskMessage(code)), {
+          upstreamCode: code,
+          ...(retryable !== undefined ? { retryable } : {}),
         });
       }
       if (task.status === 'succeeded') break;
@@ -1435,15 +1893,28 @@ export class OpenDesignAccount {
     }
     return resumableDownload(directory, async () => {
       const task = await read();
-      if (['failed', 'cancelled', 'canceled'].includes(task.status)) {
+      if (['failed', 'expired', 'cancelled', 'canceled'].includes(task.status)) {
+        const code = resolveRemoteTaskUpstreamCode(task.status, task.error, 'expired');
+        const retryable = typeof task.error?.retryable === 'boolean' ? task.error.retryable : undefined;
         await progress('remote_failed');
-        throw withErrorMeta(new Error(jobMessages.taskFailed), {
-          upstreamCode: typeof task.error?.code === 'string' ? task.error.code : undefined,
+        await onResult?.({ error: { ...(code ? { code } : {}), ...(retryable !== undefined ? { retryable } : {}) } }, true);
+        throw withErrorMeta(new Error(accountTerminalTaskMessage(code)), {
+          upstreamCode: code,
+          ...(retryable !== undefined ? { retryable } : {}),
         });
       }
       if (task.status !== 'succeeded') throw new Error(jobMessages.resultUnreadable);
       return assetFrom(task);
     }, signal, download => progress('downloading', undefined, download), this.options.download);
   }
-  close() { this.generation++; this.child?.kill(); this.closing.abort(); }
+  close() {
+    const connecting = this.connecting, attempt = this.attempt;
+    this.generation++;
+    this.retryAbort?.abort(); this.retryAbort = undefined;
+    const child = this.child; this.child = undefined;
+    if (connecting && attempt) this.finish(attempt, 'cancelled', undefined, undefined, undefined, 'shutdown');
+    this.connecting = false; this.syncing = false; this.authorizationUrl = undefined; this.userCode = undefined;
+    child?.kill();
+    this.closing.abort();
+  }
 }

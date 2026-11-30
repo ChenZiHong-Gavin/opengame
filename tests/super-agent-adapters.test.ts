@@ -477,6 +477,29 @@ test('detectIntentFromPrompt, inferSuperAgentIntent, generateSuperAgentTitle, an
     }),
     'website',
   );
+  // Supporting media assets generated for a game must never hijack its game intent before or after game-project lands
+  assert.equal(
+    inferSuperAgentIntent({
+      intent: 'game',
+      artifacts: [
+        { id: 'bgm', kind: 'asset-audio', title: 'Pond BGM', createdAt: 1, updatedAt: 1 },
+        { id: 'cover', kind: 'asset-image', title: 'Pond Cover', createdAt: 2, updatedAt: 2 },
+      ],
+      messages: [{ id: 'm1', role: 'user', text: '做一个 3D 白天鹅池塘收集金币小游戏，再配一段轻快背景音乐', createdAt: 1 }],
+    }),
+    'game',
+  );
+  assert.equal(
+    inferSuperAgentIntent({
+      intent: 'audio',
+      artifacts: [
+        { id: 'game:swan', kind: 'game-project', projectId: 'swan', title: 'Swan Pond', createdAt: 1, updatedAt: 1 },
+        { id: 'bgm', kind: 'asset-audio', title: 'Pond BGM', createdAt: 2, updatedAt: 2 },
+      ],
+      messages: [{ id: 'm1', role: 'user', text: '做一个 3D 白天鹅池塘收集金币小游戏', createdAt: 1 }],
+    }),
+    'game',
+  );
   // Coding tool execution classifies unlabeled turns as coding
   assert.equal(
     inferSuperAgentIntent({

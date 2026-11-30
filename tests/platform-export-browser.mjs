@@ -7,6 +7,7 @@ import path from 'node:path';
 import puppeteer from 'puppeteer-core';
 import { Client } from './shared-editor-client.mjs';
 import { closeFixtureEditor } from './fixtures.ts';
+import { assertCampaignLaunchModalAbsent, suppressCampaignLaunchModal } from './fixtures/campaign-modal.ts';
 import { configureNativeEnvironment } from '../scripts/npm-runtime.mjs';
 import { pluginRoot } from '../hyperframes.ts';
 
@@ -116,6 +117,7 @@ try {
   browser = await puppeteer.launch({ executablePath: process.env.HYPERFRAMES_BROWSER_PATH || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', headless: true, args: ['--autoplay-policy=no-user-gesture-required'] });
   await browser.defaultBrowserContext().overridePermissions(origin, ['clipboard-read', 'clipboard-write', 'clipboard-sanitized-write']);
   page = await browser.newPage(); page.setDefaultTimeout(30_000);
+  await suppressCampaignLaunchModal(page, origin);
   const cdp = await page.createCDPSession();
   await cdp.send('Page.setDownloadBehavior', { behavior: 'allow', downloadPath: out });
   page.on('pageerror', error => console.error('PAGE ERROR', error.message));
@@ -138,6 +140,7 @@ try {
     }, theme);
     await page.goto(preview.previewUrl, { waitUntil: 'domcontentloaded' });
     await openExport();
+    await assertCampaignLaunchModalAbsent(page);
     assert.equal(await page.evaluate(() => document.documentElement.dataset.theme === 'paper' ? 'light' : 'dark'), theme);
     assert.equal(await page.$eval('[data-tab-id=file]', el => el.getAttribute('aria-selected')), 'true');
     await page.waitForFunction(() => { const el = document.querySelector('[data-testid=export-dialog]'); return Math.abs(el.getBoundingClientRect().height - el.offsetHeight) < 0.05; });

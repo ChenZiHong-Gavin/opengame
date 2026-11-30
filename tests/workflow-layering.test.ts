@@ -441,12 +441,18 @@ test('openmotion-game prioritizes multimodal discovery, 3-view->3D slot, and man
   assert.match(gameStart.content, /3-view turnaround[\s\S]*Image-to-3D/);
   assert.match(gameStart.content, /agent_media_signed_out[\s\S]*\*\*must\*\* call `openmotion_open_preview`/);
   assert.match(gameStart.content, /agent_media_upgrade_free[\s\S]*agent_media_upgrade_go[\s\S]*\*\*must\*\* call `openmotion_open_preview`/);
+  assert.doesNotMatch(gameStart.content, /build a playable code-placeholder prototype first/i);
+  assert.doesNotMatch(gameStart.content, /Two clear pause choices/i);
+  assert.match(gameStart.content, /Do \*\*not\*\* proactively offer or fall back to code-placeholder assets to bypass official multimodal generation/i);
   assert.match(gameStart.content, /\*\*Audio & BGM\*\*[\s\S]*game-audio\.md/);
   assert.match(gameStart.content, /BGM-only generation does not upgrade/);
 
   // Shared gameAssetInstructions stays aligned with SKILL.md (read-only discovery first + mandatory sign-in/subscription handoff)
   assert.doesNotMatch(gameAssetInstructions, /Pure code-driven gameplay-first games.*without calling/);
   assert.doesNotMatch(gameAssetInstructions, /do not call openmotion_open_preview/);
+  assert.doesNotMatch(gameAssetInstructions, /build a playable code-placeholder prototype first/i);
+  assert.doesNotMatch(gameAssetInstructions, /Pause in one turn with two clear choices/i);
+  assert.match(gameAssetInstructions, /do not proactively offer or fall back to code-placeholder assets to bypass official multimodal generation/i);
   assert.match(gameAssetInstructions, /read-only live capability discovery first/);
   assert.match(gameAssetInstructions, /orthographic 3-view turnaround images into Image-to-3D/);
   assert.match(gameAssetInstructions, /agent_media_signed_out.*MUST call openmotion_open_preview/);

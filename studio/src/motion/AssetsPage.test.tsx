@@ -1464,3 +1464,25 @@ it('validates Sound Studio picker references as audio or video and enforces capa
     { reference: { assetId: 'VID1', versionId: 'VID1-v1' }, name: 'Demo clip' },
   ]);
 });
+
+it('uses backLabel and onBackToSource in AssetDetailWorkspace when opened from another surface', async () => {
+  const onAssetRoute = vi.fn();
+  const onBackToSource = vi.fn();
+  await act(async () => root.render(
+    <AssetsPage
+      active
+      routeId="A"
+      routeVersion="A-v1"
+      onAssetRoute={onAssetRoute}
+      backLabel="Back to Super Agent"
+      onBackToSource={onBackToSource}
+    />,
+  ));
+  await flush();
+
+  const backBtn = button('Back to Super Agent');
+  expect(backBtn).toBeTruthy();
+  await act(async () => backBtn!.click());
+  expect(onBackToSource).toHaveBeenCalledTimes(1);
+  expect(onAssetRoute).not.toHaveBeenCalledWith(null, null);
+});

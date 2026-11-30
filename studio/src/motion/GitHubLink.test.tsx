@@ -3,7 +3,7 @@ import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { GitHubLink } from './GitHubLink';
-import { GITHUB_REPOSITORY, readRepositoryStars } from './githubRepository';
+import { readRepositoryStars } from './githubRepository';
 
 vi.mock('./githubRepository', async importOriginal => ({
   ...await importOriginal<typeof import('./githubRepository')>(), readRepositoryStars: vi.fn(),
@@ -26,28 +26,28 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-it('shows the 10K baseline in a safe, keyboard-accessible link while loading and on failure', async () => {
+it('links to OpenGame with only the icon while loading and on initial failure', async () => {
   let resolve!: (value: number | null) => void;
   vi.mocked(readRepositoryStars).mockReturnValue(new Promise(done => { resolve = done; }));
   act(() => root.render(<GitHubLink />));
   const link = container.querySelector('a')!;
-  expect(link.href).toBe(GITHUB_REPOSITORY);
+  expect(link.href).toBe('https://github.com/nexu-io/opengame');
   expect(link.target).toBe('_blank');
   expect(link.rel).toBe('noopener noreferrer');
-  expect(link.getAttribute('aria-label')).toBe('OpenMotion on GitHub');
-  expect(link.textContent).toBe('10K');
+  expect(link.getAttribute('aria-label')).toBe('OpenGame on GitHub');
+  expect(link.textContent).toBe('');
   link.focus();
   expect(document.activeElement).toBe(link);
   await act(async () => resolve(null));
-  expect(link.textContent).toBe('10K');
+  expect(link.textContent).toBe('');
   expect(link.querySelector('svg')).not.toBeNull();
 });
 
-it('replaces the baseline with live counts, preserves them on failure and stops polling after unmount', async () => {
+it('shows live counts, preserves them on failure and stops polling after unmount', async () => {
   vi.mocked(readRepositoryStars).mockResolvedValueOnce(9796).mockResolvedValueOnce(null).mockResolvedValueOnce(0);
   act(() => root.render(<GitHubLink />));
   const link = container.querySelector('a')!;
-  expect(link.textContent).toBe('10K');
+  expect(link.textContent).toBe('');
   await act(async () => {});
   expect(link.textContent).toBe('9.8K');
   expect(link.getAttribute('aria-label')).toContain('9,796');

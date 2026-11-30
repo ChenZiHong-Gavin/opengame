@@ -1,11 +1,14 @@
+import { Dialog } from '@base-ui/react/dialog';
 import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { gameGenres, gameSettings, gameStyles, isReadyBuiltInTemplate, type GameCard, type GameCreated, type GameGenre, type GameSetting, type GameStyle } from '../../../../shared/game-contract';
 import { rankSearchResults } from '../../../../shared/fuzzy-search';
 import { buildSuperAgentHandoff } from '../../../../shared/capability-hub';
+import type { AccountSummary } from '../../../../shared/provider-directory';
 import { preservePresentation } from '../../../../shared/workspace-url';
+import type { EntitlementHookId } from '../../../../tracking/events.ts';
 import { StudioToastViewport } from '../../components/StudioToastViewport';
 import { WebPublishPopover } from '../../components/WebPublishPopover';
 import { useToast } from '../../hooks/useToast';
@@ -13,22 +16,177 @@ import { useI18n } from '../../i18n/I18n';
 import { useVisibilityPolling } from '../../hooks/useVisibilityPolling';
 import { useDeferredIframeSource } from '../../utils/useDeferredIframeSource';
 import { RemixIcon } from '../../icons/RemixIcons';
+import { upgradePlan, useAccountSignIn } from '../AccountSettings';
+import {
+  BLACK_FRIDAY_CAMPAIGN,
+  campaignPricingUrl,
+  newCampaignEntryId,
+  pricingLinkTargetProps,
+  useBlackFridayActive,
+} from '../campaignAttribution';
+import { setPendingAttribution, useCheckoutReturnRefresh } from '../entitlementAttribution';
+import {
+  detectMonetizationGateFromError,
+  openMonetizationGate,
+  type MonetizationGateRequest,
+} from '../monetization/monetizationGateBus';
+import { StudioFreeGateCard } from '../monetization/StudioFreeGateCard';
+import {
+  reportEntitlementGateClick,
+  reportEntitlementGateView,
+  reportEntitlementModalClick,
+  reportEntitlementModalView,
+} from '../pageTracking';
 import { WorkspaceBack } from '../WorkspaceBack';
 import { useOptionalWorkspaceChrome } from '../WorkspaceChromeContext';
 import { MotionIcon } from '../icons';
 import { projectHref } from '../workspaceRouting';
 import { Tooltip } from '../../components/ui/Tooltip';
 import { GameMasonry, interleavePortrait } from './GameMasonry';
+import { GameFeedStage } from './GameFeedStage';
+import { useGameFeedController, type FeedTransitionDirection } from './gameFeedEngine';
 import { bundledGames, communityGames, communityRemixPrompt, composeBrief, coverUrl, formatPlays, gameApi, gameSource, isIsolatedGameFrame, isTopEarningGame, storedInstruction, genreCovers, genreLabels, settingCovers, styleCovers, genrePlaceholders, isLocalOnly, playableUrl, rememberInstruction, settingLabels, styleLabels, TOP_EARNING_TAG } from './gameCatalog';
 import { buildGameContextTags, buildGameHiddenInstructions, buildGameUserPrompt, toGameArtifact, toGameCapabilityRef } from './gameSuperAgent';
 import { optionId as optionFilter } from '../reporting';
 import { reportGameAction, reportGameClick, reportGameCreate, reportGameDetailShown, reportGameHandoffShown, reportGameSearch } from './gameTracking';
 import { newTrackingId } from '../reporting';
+import '../monetization/monetizationGate.css';
 import './gameStudio.css';
 
 type Menu = 'genre' | 'style' | 'setting';
 type Sort = 'relevance' | 'plays' | 'newest';
+type GameAuthAction = 'create' | 'remix' | 'trailer' | 'reaction' | 'assets';
+type GameAuthRequest = {
+  action: GameAuthAction;
+  hookId: EntitlementHookId;
+  reauth: boolean;
+  gameId?: string;
+  onSignedIn?: () => void | Promise<unknown>;
+};
+
 const pending = (game: GameCard) => game.source === 'mine' && (game.status === 'draft' || game.status === 'building');
+
+type ErrorShape = {
+  status?: unknown;
+  statusCode?: unknown;
+  code?: unknown;
+  errorCode?: unknown;
+  sessionExpired?: unknown;
+  message?: unknown;
+};
+
+function normalizeErrorShape(error: unknown): {
+  status?: number;
+  code?: string;
+  sessionExpired: boolean;
+  message: string;
+} | null {
+  if (!error || typeof error !== 'object') return null;
+  const candidate = error as ErrorShape;
+  const status = typeof candidate.status === 'number'
+    ? candidate.status
+    : typeof candidate.statusCode === 'number'
+      ? candidate.statusCode
+      : undefined;
+  const rawCode = typeof candidate.code === 'string' && candidate.code.trim()
+    ? candidate.code.trim()
+    : typeof candidate.errorCode === 'string' && candidate.errorCode.trim()
+      ? candidate.errorCode.trim()
+      : undefined;
+  const message = typeof candidate.message === 'string' ? candidate.message.trim() : '';
+  return {
+    status,
+    code: rawCode,
+    sessionExpired: candidate.sessionExpired === true,
+    message,
+  };
+}
+
+/** Detects 401 / AUTH_REQUIRED / expired-session errors so Game Studio opens the sign-in modal instead of a raw error toast. */
+export function isAuthRequiredError(error: unknown): boolean {
+  const normalized = normalizeErrorShape(error);
+  if (!normalized) return false;
+  if (normalized.status !== undefined && normalized.status >= 500) return false;
+  if (normalized.status === 401 || normalized.sessionExpired) return true;
+  const code = (normalized.code ?? '').toUpperCase();
+  if (
+    code === 'AUTH_REQUIRED'
+    || code === 'UNAUTHORIZED'
+    || code === 'UNAUTHENTICATED'
+    || code === 'SESSION_EXPIRED'
+    || code === 'REAUTH_REQUIRED'
+  ) {
+    return true;
+  }
+  const message = normalized.message.toLowerCase();
+  return (
+    message.includes('auth_required')
+    || message.includes('authentication required')
+    || message.includes('sign in required')
+    || message.includes('please sign in')
+    || message.includes('session expired')
+    || message.includes('unauthorized')
+  );
+}
+
+/** Classifies billing, quota, concurrency, and Free/Go plan entitlement errors into a Game Studio monetization gate request. */
+export function detectGameMonetizationGate(
+  error: unknown,
+  modality: 'all' | 'video' = 'all',
+): MonetizationGateRequest | null {
+  const normalized = normalizeErrorShape(error);
+  if (!normalized) return null;
+  if (normalized.status !== undefined && normalized.status >= 500) return null;
+
+  const baseGate = detectMonetizationGateFromError({
+    status: normalized.status,
+    code: normalized.code,
+    message: normalized.message,
+  });
+  if (baseGate) {
+    return {
+      ...baseGate,
+      pageName: 'creative_studio',
+      studioId: 'game',
+      modality,
+    };
+  }
+
+  const code = (normalized.code ?? '').toLowerCase();
+  const message = normalized.message.toLowerCase();
+  const planRestricted =
+    code === 'plan_required'
+    || code === 'upgrade_required'
+    || code === 'media_not_included'
+    || code === 'entitlement_required'
+    || code === 'plus_required'
+    || message.includes('requires opendesign plus')
+    || message.includes('upgrade to plus')
+    || message.includes('not included in your plan')
+    || (normalized.status === 403 && (message.includes('plus') || message.includes('upgrade') || message.includes('entitlement')));
+  if (planRestricted) {
+    return {
+      kind: 'balance',
+      reason: 'plan_not_included',
+      hookId: 'studio_free_gate',
+      pageName: 'creative_studio',
+      studioId: 'game',
+      modality,
+    };
+  }
+
+  return null;
+}
+
+function isReauthError(error: unknown, account: AccountSummary | null): boolean {
+  if (account?.state === 'reauth-required') return true;
+  const normalized = normalizeErrorShape(error);
+  if (!normalized) return false;
+  if (normalized.sessionExpired) return true;
+  const code = (normalized.code ?? '').toUpperCase();
+  if (code === 'SESSION_EXPIRED' || code === 'REAUTH_REQUIRED') return true;
+  return normalized.message.toLowerCase().includes('session expired');
+}
 
 /**
  * Game Studio. The page is the game market; the composer is docked at the bottom. Picking a genre, style and
@@ -49,6 +207,9 @@ export function GameStudio({
   const chrome = useOptionalWorkspaceChrome();
   const getGameTitle = useGameTitle();
   const toast = useToast();
+  const accountSignIn = useAccountSignIn('account', toast.showToast);
+  const { account } = accountSignIn.state;
+  const [authRequest, setAuthRequest] = useState<GameAuthRequest | null>(null);
   const [genre, setGenre] = useState<GameGenre | null>('shooter');
   const [style, setStyle] = useState<GameStyle | null>(null);
   const [setting, setSetting] = useState<GameSetting | null>(null);
@@ -207,6 +368,52 @@ export function GameStudio({
       prompt: '',
     });
   };
+  const accountNotIncluded = !offline && Boolean(upgradePlan(account));
+  const guestNeedsSignIn = !offline && Boolean(account && (account.state === 'signed-out' || account.state === 'reauth-required'));
+  const openAccount = chrome?.openAccountSettings;
+  const openSubscription = useCallback(
+    () => (chrome?.openSubscriptionSettings ?? chrome?.openAccountSettings ?? chrome?.openModelSettings)?.(),
+    [chrome],
+  );
+  const requestSignIn = useCallback((request: Omit<GameAuthRequest, 'reauth'> & { reauth?: boolean }) => {
+    setAuthRequest({
+      ...request,
+      reauth: request.reauth ?? account?.state === 'reauth-required',
+    });
+  }, [account?.state]);
+
+  // Handles HTTP 401/402/403 auth & entitlement errors returned by Cloud/gateway proxies on /motion-api/games/*.
+  const handleActionError = useCallback((
+    error: unknown,
+    options: {
+      action: GameAuthAction;
+      modality?: 'all' | 'video';
+      gameId?: string;
+      onRetry?: () => void | Promise<unknown>;
+    },
+  ): boolean => {
+    if (isAuthRequiredError(error)) {
+      const reauth = isReauthError(error, account);
+      requestSignIn({
+        action: options.action,
+        hookId: 'session_expired_401',
+        reauth,
+        gameId: options.gameId,
+        onSignedIn: options.onRetry,
+      });
+      return true;
+    }
+    const gate = detectGameMonetizationGate(error, options.modality ?? 'all');
+    if (gate) {
+      openMonetizationGate({
+        ...gate,
+        ...(options.onRetry ? { onRecovered: options.onRetry } : {}),
+      });
+      return true;
+    }
+    return false;
+  }, [account, requestSignIn]);
+
   const submit = async () => {
     if (!brief || submitting) return;
     setSubmitting(true);
@@ -216,7 +423,12 @@ export function GameStudio({
       const created = await gameApi.create({ prompt: prompt.trim() || brief, genre, style, setting, multiplayer: false, orientation, playableAd: adBuild });
       reportGameCreate('brief', { game: created.game, handoff: started(created) }, tracked); setPrompt('');
     }
-    catch (error) { reportGameCreate('brief', { error: createError(error) }, tracked); notify(failure(error), 'error'); }
+    catch (error) {
+      reportGameCreate('brief', { error: createError(error) }, tracked);
+      if (!handleActionError(error, { action: 'create', modality: 'all', onRetry: () => submit() })) {
+        notify(failure(error), 'error');
+      }
+    }
     finally { setSubmitting(false); }
   };
   const remix = async (game: GameCard) => {
@@ -229,12 +441,25 @@ export function GameStudio({
       const builtInTemplateRemix = isReadyBuiltInTemplate(game);
       reportGameCreate('remix', { game: created.game, handoff: started(created, { builtInTemplateRemix }) }, { source: game });
     }
-    catch (error) { reportGameCreate('remix', { error: createError(error) }, { source: game }); notify(failure(error), 'error'); }
+    catch (error) {
+      reportGameCreate('remix', { error: createError(error) }, { source: game });
+      if (!handleActionError(error, { action: 'remix', modality: 'all', gameId: game.id, onRetry: () => remix(game) })) {
+        notify(failure(error), 'error');
+      }
+    }
   };
+  const gameFeed = useGameFeedController({ enabled: true, currentGameId: openId });
   const open = (game: GameCard, area: 'game_market' | 'game_sidebar' = 'game_market', position?: number) => {
     reportGameClick(area, 'open_game', game, position === undefined ? {} : { position });
+    gameFeed.syncExternalGame(game);
     // Sites that refuse to be embedded open in a new window; everything else plays in the project view.
     setOpenId(game.id);
+  };
+  const openSurpriseGame = () => {
+    const picked = gameFeed.pickSurpriseGame(openId);
+    if (!picked) return;
+    reportGameClick('game_market', 'surprise_me', picked);
+    setOpenId(picked.id);
   };
 
   // Popular games from social media lead the market, followed by the built-in templates and the user's games.
@@ -328,6 +553,22 @@ export function GameStudio({
               icon={<RemixIcon name={submitting ? 'loader-4-line' : 'arrow-up-line'} size={18} />} />
           </div>
         </div>
+        {mode === 'hero' && !opened && accountNotIncluded && (
+          <StudioFreeGateCard
+            pageName="creative_studio"
+            studioId="game"
+            modality="all"
+            testId="game-studio-free-gate"
+            iconSize={18}
+            onManageSubscription={openSubscription}
+          />
+        )}
+        {mode === 'hero' && !opened && guestNeedsSignIn && (
+          <GameGuestGateCard
+            testId="game-studio-signin-gate"
+            onSignIn={() => requestSignIn({ action: 'assets', hookId: 'studio_generate' })}
+          />
+        )}
       </div>;
 
   return <div className="om-game-studio">
@@ -360,6 +601,10 @@ export function GameStudio({
             <span className="om-field om-game-search"><RemixIcon name="search-line" size={15} /><input value={query} placeholder={t('Search')} aria-label={t('Search games')} onFocus={() => reportGameClick('game_market', 'search_focus')} onChange={event => setQuery(event.target.value)} /></span>
             <label className="om-field"><RemixIcon name="sort-desc" size={15} /><select value={sort} aria-label={t('Sort')} onChange={event => { reportGameClick('game_market', 'sort_option', null, optionFilter(event.target.value)); setSort(event.target.value as Sort); }}>
               <option value="relevance">{t('Relevance')}</option><option value="plays">{t('Most played')}</option><option value="newest">{t('Newest')}</option></select></label>
+            <Button variant="plain" type="button" className="om-game-surprise-btn" onClick={openSurpriseGame}>
+              <RemixIcon name="sparkling-fill" size={14} />
+              <span>{t('Surprise me')}</span>
+            </Button>
           </span>
         </div>
         {offline && <p className="om-muted om-game-note">{t('Showing the built-in games. Your games appear once the local game service is running.')}</p>}
@@ -379,7 +624,42 @@ export function GameStudio({
     </div>
 
     {/* The detail page covers the whole window, so it renders outside the workspace frame that clips fixed layers. */}
-    {opened && createPortal(<GameProject key={opened.id} game={opened} offline={offline} onClose={() => setOpenId(null)} onRemix={() => { reportGameClick('game_detail', 'remix_game', opened); void remix(opened); }} onChange={update} onOpenMcp={onOpenMcp} onContinueInSuperAgent={chrome?.openInSuperAgent ? (instruction => { reportGameClick('game_handoff', 'continue_in_agent', opened); continueInSuperAgent(opened, instruction); }) : undefined} onEditInSuperAgent={chrome?.openInSuperAgent ? (() => { reportGameClick('game_detail', 'edit_in_agent', opened); editInSuperAgent(opened); }) : undefined} notify={notify} />, document.body)}
+    {opened && createPortal(
+      <GameProject
+        key={opened.id}
+        game={opened}
+        offline={offline}
+        accountNotIncluded={accountNotIncluded}
+        guestNeedsSignIn={guestNeedsSignIn}
+        onClose={() => setOpenId(null)}
+        onRemix={(area = 'game_detail') => { reportGameClick(area, 'remix_game', opened); void remix(opened); }}
+        onChange={card => { update(card); gameFeed.updateGameRecord(card); }}
+        onOpenMcp={onOpenMcp}
+        onOpenAccount={openAccount}
+        onManageSubscription={openSubscription}
+        onOpenSignIn={gameId => requestSignIn({ action: 'assets', hookId: 'studio_generate', gameId })}
+        onActionError={handleActionError}
+        onContinueInSuperAgent={chrome?.openInSuperAgent ? (instruction => { reportGameClick('game_handoff', 'continue_in_agent', opened); continueInSuperAgent(opened, instruction); }) : undefined}
+        onEditInSuperAgent={chrome?.openInSuperAgent ? (() => { reportGameClick('game_detail', 'edit_in_agent', opened); editInSuperAgent(opened); }) : undefined}
+        feedPreviousGame={gameFeed.previousGame}
+        feedCanGoPrevious={gameFeed.canGoPrevious}
+        feedTotalCount={gameFeed.totalPoolCount}
+        feedDirection={gameFeed.transitionDirection}
+        feedCycled={gameFeed.cycledNotice}
+        onFeedNext={() => { const next = gameFeed.goNext(); if (next) setOpenId(next.id); }}
+        onFeedPrevious={() => { const prev = gameFeed.goPrevious(); if (prev) setOpenId(prev.id); }}
+        notify={notify}
+      />,
+      document.body,
+    )}
+    {authRequest && (
+      <GameAuthModal
+        request={authRequest}
+        accountSignIn={accountSignIn}
+        onClose={() => setAuthRequest(null)}
+        onOpenAccount={openAccount}
+      />
+    )}
     <StudioToastViewport toasts={toast.toasts} dismissToast={toast.dismissToast} />
   </div>;
 }
@@ -444,14 +724,67 @@ function GameTile({ game, coverAspectRatio, preview, locale, onOpen }: {
  * Project view: details, Agent hand-off and actions on the left; the playable game on the right.
  * Drafts show the Agent's progress and load the game as soon as it is ready.
  */
-function GameProject({ game, offline, onClose, onRemix, onChange, onOpenMcp, onContinueInSuperAgent, onEditInSuperAgent, notify }: {
-  game: GameCard; offline: boolean; onClose: () => void; onRemix: () => void; onChange: (game: GameCard) => void; onOpenMcp: () => void; onContinueInSuperAgent?: (instruction: string) => void; onEditInSuperAgent?: () => void; notify: (message: string, tone: 'info' | 'error') => void;
+function GameProject({
+  game,
+  offline,
+  accountNotIncluded,
+  guestNeedsSignIn,
+  onClose,
+  onRemix,
+  onChange,
+  onOpenMcp,
+  onOpenAccount,
+  onManageSubscription,
+  onOpenSignIn,
+  onActionError,
+  onContinueInSuperAgent,
+  onEditInSuperAgent,
+  feedPreviousGame,
+  feedCanGoPrevious,
+  feedTotalCount,
+  feedDirection,
+  feedCycled,
+  onFeedNext,
+  onFeedPrevious,
+  notify,
+}: {
+  game: GameCard;
+  offline: boolean;
+  accountNotIncluded: boolean;
+  guestNeedsSignIn: boolean;
+  onClose: () => void;
+  onRemix: (area?: 'game_detail' | 'game_news') => void;
+  onChange: (game: GameCard) => void;
+  onOpenMcp: () => void;
+  onOpenAccount?: () => void;
+  onManageSubscription: () => void;
+  onOpenSignIn: (gameId: string) => void;
+  onActionError: (
+    error: unknown,
+    options: {
+      action: GameAuthAction;
+      modality?: 'all' | 'video';
+      gameId?: string;
+      onRetry?: () => void | Promise<unknown>;
+    },
+  ) => boolean;
+  onContinueInSuperAgent?: (instruction: string) => void;
+  onEditInSuperAgent?: () => void;
+  feedPreviousGame?: GameCard | null;
+  feedCanGoPrevious?: boolean;
+  feedTotalCount?: number;
+  feedDirection?: FeedTransitionDirection;
+  feedCycled?: boolean;
+  onFeedNext?: () => void;
+  onFeedPrevious?: () => void;
+  notify: (message: string, tone: 'info' | 'error') => void;
 }) {
   const { t, locale } = useI18n();
   const [view, setView] = useState<'preview' | 'code' | 'trailer'>('preview');
   const [url, setUrl] = useState<string | null>(null);
   const [source, setSource] = useState<string | null>(null);
   const [reload, setReload] = useState(0);
+  const [sharePopoverAutoOpen, setSharePopoverAutoOpen] = useState(false);
   const frame = useRef<HTMLIFrameElement>(null), close = useRef<HTMLButtonElement>(null), stage = useRef<HTMLDivElement>(null);
   // One play result per opened game: success when the game frame finished loading, failure when no playable page could be resolved.
   // Reloads and the catalogue swapping the built-in copy for the served game are not new plays.
@@ -465,6 +798,9 @@ function GameProject({ game, offline, onClose, onRemix, onChange, onOpenMcp, onC
   const trailerBusy = trailer && ['recording', 'composing', 'rendering'].includes(trailer.status);
   const trailerReady = trailersEnabled && trailer?.status === 'ready' && Boolean(trailer.videoUrl);
   const canTrailer = trailersEnabled && playable && !game.external && !offline;
+  const trailerFailureGate = trailer?.status === 'failed'
+    ? detectGameMonetizationGate({ message: trailer.error }, 'video')
+    : null;
   const status = mine ? statusLabels[game.status] : undefined;
   useEffect(() => {
     if (!playable) { setUrl(null); return; }
@@ -503,7 +839,9 @@ function GameProject({ game, offline, onClose, onRemix, onChange, onOpenMcp, onC
     }
     catch (error) {
       reportGameAction(regenerate ? 'regenerate_trailer' : 'start_trailer', 'failure', game);
-      notify(t('The trailer could not be started: {reason}', { reason: (error as Error).message }), 'error');
+      if (!onActionError(error, { action: 'trailer', modality: 'video', gameId: game.id, onRetry: () => startTrailer(regenerate) })) {
+        notify(t('The trailer could not be started: {reason}', { reason: (error as Error).message }), 'error');
+      }
     }
   };
   const openTrailerProject = () => {
@@ -513,26 +851,63 @@ function GameProject({ game, offline, onClose, onRemix, onChange, onOpenMcp, onC
     window.location.assign(trailerProjectHref(trailer.projectId, location.search));
   };
   useEffect(() => { reportGameDetailShown(game); }, [game.id]);
-  useEffect(() => { close.current?.focus(); const key = (event: KeyboardEvent) => { if (event.key === 'Escape' && !event.defaultPrevented && document.activeElement !== frame.current && !(document.activeElement instanceof Element && document.activeElement.closest('.om-web-publish-popover'))) onClose(); }; addEventListener('keydown', key); return () => removeEventListener('keydown', key); }, []);
+  useEffect(() => {
+    close.current?.focus();
+    const key = (event: KeyboardEvent) => {
+      if (
+        event.key === 'Escape'
+        && !event.defaultPrevented
+        && document.activeElement !== frame.current
+        && !(document.activeElement instanceof Element && document.activeElement.closest('.om-web-publish-popover, .om-mg-popup'))
+      ) {
+        onClose();
+      }
+    };
+    addEventListener('keydown', key);
+    return () => removeEventListener('keydown', key);
+  }, []);
   const act = (action: 'favorite' | 'unfavorite' | 'like' | 'dislike' | 'clear_reaction', request: () => Promise<GameCard>) => {
     if (offline) { reportGameAction(action, 'unavailable', game); notify(t('Start the local game service to save reactions.'), 'info'); return; }
-    void request().then(next => { reportGameAction(action, 'success', game); onChange(next); }).catch(() => { reportGameAction(action, 'failure', game); notify(t('Could not save. Try again.'), 'error'); });
+    void request().then(next => { reportGameAction(action, 'success', game); onChange(next); }).catch((error: unknown) => {
+      reportGameAction(action, 'failure', game);
+      if (!onActionError(error, { action: 'reaction', gameId: game.id, onRetry: () => act(action, request) })) {
+        notify(t('Could not save. Try again.'), 'error');
+      }
+    });
   };
-  // Games are published to this computer only. The link is copied for local use and labelled as such.
-  const share = async () => {
-    reportGameClick('game_detail', 'copy_game_link', game);
-    if (!url || url.startsWith('blob:')) { reportGameAction('copy_link', 'unavailable', game); notify(t('This game has no shareable link yet.'), 'info'); return; }
-    const link = new URL(url, location.href).href;
-    const canShareOnline = playable && !game.external && !offline;
-    try { await navigator.clipboard.writeText(link); reportGameAction('copy_link', 'success', game); notify(isLocalOnly(link) ? t(canShareOnline ? 'Local link copied. It only opens on this computer — use Share to publish online.' : 'Local link copied. It only opens on this computer.') : t('Game link copied.'), 'info'); }
-    catch { reportGameAction('copy_link', 'failure', game); notify(t('Could not copy the link.'), 'error'); }
+  // Open cloud publishing for non-external games so users share a public playable URL instead of localhost.
+  const openCloudShare = async () => {
+    if (game.external) {
+      reportGameClick('game_detail', 'copy_game_link', game);
+      const externalLink = game.external.url;
+      if (!externalLink || isLocalOnly(externalLink)) {
+        reportGameAction('copy_link', 'unavailable', game);
+        notify(t('This game has no shareable link yet.'), 'info');
+        return;
+      }
+      try {
+        await navigator.clipboard.writeText(externalLink);
+        reportGameAction('copy_link', 'success', game);
+        notify(t('Game link copied.'), 'info');
+      } catch {
+        reportGameAction('copy_link', 'failure', game);
+        notify(t('Could not copy the link.'), 'error');
+      }
+      return;
+    }
+    if (offline) {
+      reportGameAction('copy_link', 'unavailable', game);
+      notify(t('Start the local game service to publish and share online.'), 'info');
+      return;
+    }
+    setSharePopoverAutoOpen(true);
   };
   const popout = () => { if (url) reportGameClick('game_detail', 'open_external', game); if (url) window.open(url.startsWith('blob:') ? url : new URL(url, location.href).href, '_blank', 'noopener'); };
   const gameFrameKey = `${game.id}:${reload}:${url ?? ''}`;
   const gameFrameActive = Boolean(playable && view === 'preview' && url && !(game.external && !game.external.embeddable));
   const gameSourceReady = useDeferredIframeSource(frame, gameFrameKey, gameFrameActive);
   const iframeUrl = url && !game.external && !url.startsWith('blob:')
-    ? `${url}${url.includes('?') ? '&' : '?'}omViewportGuard=1`
+    ? `${url}${url.includes('?') ? '&' : '?'}omViewportGuard=1&audioBridge=1`
     : url;
   return <div className="om-game-project" role="dialog" aria-modal="true" aria-label={game.title}>
     <header className="om-game-project-top">
@@ -551,10 +926,26 @@ function GameProject({ game, offline, onClose, onRemix, onChange, onOpenMcp, onC
           <div><dt>{t('Players')}</dt><dd>{game.multiplayer ? t('{count} players', { count: game.maxPlayers }) : t('Single player')}</dd></div>
           {game.controls && <div><dt>{t('Controls')}</dt><dd>{localized(game, 'controls', locale)}</dd></div>}
         </dl>
+        {playable && !game.external && accountNotIncluded && (
+          <StudioFreeGateCard
+            pageName="creative_studio"
+            studioId="game"
+            modality="all"
+            testId="game-detail-free-gate"
+            iconSize={18}
+            onManageSubscription={onManageSubscription}
+          />
+        )}
+        {playable && !game.external && guestNeedsSignIn && (
+          <GameGuestGateCard
+            testId="game-detail-signin-gate"
+            onSignIn={() => onOpenSignIn(game.id)}
+          />
+        )}
         {/* While the Agent works, the panel shows only status and facts; the instruction stays out of the way. */}
       </div>
       {game.external && <footer className="om-game-actions">
-        {!game.multiplayer && <Button variant="ghost" className="om-button h-auto" data-primary onClick={onRemix}><RemixIcon name="add-line" size={16} />{t('Remix')}</Button>}
+        {!game.multiplayer && <Button variant="ghost" className="om-button h-auto" data-primary onClick={() => onRemix()}><RemixIcon name="add-line" size={16} />{t('Remix')}</Button>}
         <a className="om-button h-auto" href={game.external.postUrl} target="_blank" rel="noopener noreferrer"><RemixIcon name="external-link-line" size={15} />{t('Made by {author} · {model}', { author: game.external.author, model: game.external.model })}</a></footer>}
       {canTrailer && <div className="om-game-trailer">
         {trailerBusy ? <Button variant="ghost" className="om-button h-auto om-game-trailer-cta" disabled><RemixIcon name="loader-4-line" size={16} />{t(trailerSteps[trailer!.status])}{typeof trailer!.progress === 'number' ? ` · ${Math.round(trailer!.progress * 100)}%` : ''}</Button>
@@ -565,18 +956,73 @@ function GameProject({ game, offline, onClose, onRemix, onChange, onOpenMcp, onC
               <Button variant="ghost" className="om-button h-auto" onClick={() => void startTrailer(true)}><RemixIcon name="refresh-line" size={15} />{t('Regenerate')}</Button>
             </span></>
           : <Button variant="ghost" className="om-button h-auto om-game-trailer-cta" onClick={() => void startTrailer(false)}><RemixIcon name="film-line" size={16} />{t('Create trailer')}</Button>}
-        {trailer?.status === 'failed' && <p className="om-game-trailer-error">{t('The trailer could not be made: {reason}', { reason: trailer.error ?? '' })}</p>}
+        {trailer?.status === 'failed' && <>
+          <p className="om-game-trailer-error">{t('The trailer could not be made: {reason}', { reason: trailer.error ?? '' })}</p>
+          {trailerFailureGate && (
+            <Button
+              variant="ghost"
+              type="button"
+              className="om-button h-auto"
+              onClick={() => {
+                const entryId = newCampaignEntryId();
+                reportEntitlementGateClick('creative_studio', 'open_pricing', 'failure_card_topup', {
+                  entry_id: entryId,
+                  studio_id: 'game',
+                  modality: 'video',
+                });
+                openMonetizationGate({
+                  ...trailerFailureGate,
+                  entryId,
+                  hookId: 'failure_card_topup',
+                  onRecovered: () => startTrailer(true),
+                });
+              }}
+            >
+              {t('Top up or upgrade')}
+            </Button>
+          )}
+        </>}
       </div>}
       {playable && !game.external && !mine && <footer className="om-game-actions" role="toolbar" aria-label={t('Game actions')}>
-        {!game.multiplayer && <Button variant="ghost" className="om-button h-auto" data-primary onClick={onRemix}><RemixIcon name="add-line" size={16} />{t('Remix')}</Button>}
+        {!game.multiplayer && <Button variant="ghost" className="om-button h-auto" data-primary onClick={() => onRemix()}><RemixIcon name="add-line" size={16} />{t('Remix')}</Button>}
         <IconButton variant="ghost" className="motion-icon-button" aria-pressed={game.favorite} aria-label={game.favorite ? t('Remove from favorites') : t('Add to favorites')} onClick={() => { reportGameClick('game_detail', 'favorite_game', game, { selected: !game.favorite }); act(game.favorite ? 'unfavorite' : 'favorite', () => gameApi.favorite(game.id, !game.favorite)); }} icon={<RemixIcon name={game.favorite ? 'bookmark-fill' : 'bookmark-line'} size={17} />} />
         <IconButton variant="ghost" className="motion-icon-button" aria-pressed={game.reaction === 1} aria-label={t('Like')} onClick={() => { reportGameClick('game_detail', 'like_game', game, { selected: game.reaction !== 1 }); act(game.reaction === 1 ? 'clear_reaction' : 'like', () => gameApi.react(game.id, game.reaction === 1 ? 0 : 1)); }} icon={<RemixIcon name={game.reaction === 1 ? 'thumb-up-fill' : 'thumb-up-line'} size={17} />} />
         <IconButton variant="ghost" className="motion-icon-button" aria-pressed={game.reaction === -1} aria-label={t('Dislike')} onClick={() => { reportGameClick('game_detail', 'dislike_game', game, { selected: game.reaction !== -1 }); act(game.reaction === -1 ? 'clear_reaction' : 'dislike', () => gameApi.react(game.id, game.reaction === -1 ? 0 : -1)); }} icon={<RemixIcon name={game.reaction === -1 ? 'thumb-down-fill' : 'thumb-down-line'} size={17} />} />
-        <IconButton variant="ghost" className="motion-icon-button" aria-label={t('Copy link')} onClick={() => void share()} icon={<RemixIcon name="share-forward-line" size={17} />} />
+        {!offline ? (
+          <WebPublishPopover
+            targetKind="game"
+            targetId={game.id}
+            title={gameTitle(game)}
+            revisionKey={game.updatedAt}
+            compact
+            lazy
+            side="top"
+            align="end"
+            onNotify={(message, tone) => notify(message, tone ?? 'info')}
+            onOpenAccount={onOpenAccount}
+          />
+        ) : (
+          <IconButton variant="ghost" className="motion-icon-button" aria-label={t('Share')} onClick={() => void openCloudShare()} icon={<RemixIcon name="share-forward-line" size={17} />} />
+        )}
       </footer>}
       {playable && !game.external && mine && <footer className="om-game-actions" role="toolbar" aria-label={t('Game actions')}>
         {!game.multiplayer && onEditInSuperAgent && <Button variant="ghost" className="om-button h-auto" data-primary onClick={onEditInSuperAgent}><RemixIcon name="gamepad-line" size={16} />{t('Edit in Agent')}</Button>}
-        <IconButton variant="ghost" className="motion-icon-button" aria-label={t('Copy link')} onClick={() => void share()} icon={<RemixIcon name="share-forward-line" size={17} />} />
+        {!offline ? (
+          <WebPublishPopover
+            targetKind="game"
+            targetId={game.id}
+            title={gameTitle(game)}
+            revisionKey={game.updatedAt}
+            compact
+            lazy
+            side="top"
+            align="end"
+            onNotify={(message, tone) => notify(message, tone ?? 'info')}
+            onOpenAccount={onOpenAccount}
+          />
+        ) : (
+          <IconButton variant="ghost" className="motion-icon-button" aria-label={t('Share')} onClick={() => void openCloudShare()} icon={<RemixIcon name="share-forward-line" size={17} />} />
+        )}
       </footer>}
     </aside>
     <section className="om-game-preview" aria-label={t('Preview')}>
@@ -594,7 +1040,10 @@ function GameProject({ game, offline, onClose, onRemix, onChange, onOpenMcp, onC
               targetId={game.id}
               title={gameTitle(game)}
               revisionKey={game.updatedAt}
+              autoOpen={sharePopoverAutoOpen}
+              onAutoOpenConsumed={() => setSharePopoverAutoOpen(false)}
               onNotify={(message, tone) => notify(message, tone ?? 'info')}
+              onOpenAccount={onOpenAccount}
             />
           )}
           <IconButton variant="ghost" className="motion-icon-button" aria-label={t('Reload game')} disabled={!playable} onClick={() => { reportGameClick('game_detail', 'reload_game', game); setSource(null); setReload(value => value + 1); }} icon={<RemixIcon name="refresh-line" size={17} />} />
@@ -616,7 +1065,32 @@ function GameProject({ game, offline, onClose, onRemix, onChange, onOpenMcp, onC
               <div><strong>{t('This game only runs on the creator’s site.')}</strong>
                 <Button variant="ghost" className="om-button h-auto" data-primary onClick={popout}><RemixIcon name="external-link-line" size={15} />{t('Open original')}</Button></div>
             </div>
-          : url ? <iframe key={gameFrameKey} ref={frame} {...(gameSourceReady && iframeUrl ? { src: iframeUrl } : {})} title={game.title} onLoad={() => { if (!gameSourceReady) return; if (!playReported.current) { playReported.current = true; reportGameAction('play', 'success', game); } }} sandbox={game.external ? 'allow-scripts allow-same-origin allow-pointer-lock allow-popups' : `allow-scripts allow-forms allow-pointer-lock${isIsolatedGameFrame(url) ? ' allow-same-origin' : ''}`} allow="fullscreen; gamepad; autoplay; clipboard-write" />
+          : url ? (
+            !mine && onFeedNext && onFeedPrevious ? (
+              <GameFeedStage
+                game={game}
+                previousGame={feedPreviousGame}
+                canGoPrevious={Boolean(feedCanGoPrevious)}
+                totalPoolCount={Math.max(1, feedTotalCount ?? 1)}
+                transitionDirection={feedDirection ?? null}
+                cycledNotice={feedCycled}
+                iframeRef={frame}
+                canRemix={!game.multiplayer}
+                onPrevious={onFeedPrevious}
+                onNext={onFeedNext}
+                onReplay={() => { setSource(null); setReload(value => value + 1); }}
+                onRemix={!game.multiplayer ? onRemix : undefined}
+                onShare={() => void openCloudShare()}
+                onGameUpdated={onChange}
+              >
+                <div className="om-game-feed-frame-wrap" data-orientation={game.orientation === 'portrait' ? 'portrait' : undefined}>
+                  <iframe key={gameFrameKey} ref={frame} {...(gameSourceReady && iframeUrl ? { src: iframeUrl } : {})} title={game.title} onLoad={() => { if (!gameSourceReady) return; if (!playReported.current) { playReported.current = true; reportGameAction('play', 'success', game); } }} sandbox={game.external ? 'allow-scripts allow-same-origin allow-pointer-lock allow-popups' : `allow-scripts allow-forms allow-pointer-lock${isIsolatedGameFrame(url) ? ' allow-same-origin' : ''}`} allow="fullscreen; gamepad; autoplay; clipboard-write" />
+                </div>
+              </GameFeedStage>
+            ) : (
+              <iframe key={gameFrameKey} ref={frame} {...(gameSourceReady && iframeUrl ? { src: iframeUrl } : {})} title={game.title} onLoad={() => { if (!gameSourceReady) return; if (!playReported.current) { playReported.current = true; reportGameAction('play', 'success', game); } }} sandbox={game.external ? 'allow-scripts allow-same-origin allow-pointer-lock allow-popups' : `allow-scripts allow-forms allow-pointer-lock${isIsolatedGameFrame(url) ? ' allow-same-origin' : ''}`} allow="fullscreen; gamepad; autoplay; clipboard-write" />
+            )
+          )
           : <span className="om-muted">{t('Loading game…')}</span>}
       </div>
     </section>
@@ -693,4 +1167,284 @@ function GameHandoff({ game, notify, onContinueInSuperAgent }: { game: GameCard;
     </div>
     <pre className="om-game-handoff-text" tabIndex={0} aria-label={t('Agent instruction')}>{instruction ?? t('Loading instruction…')}</pre>
   </div>;
+}
+
+/**
+ * Inline conversion card shown to signed-out visitors in Game Studio so high-intent AI asset
+ * creation leads cleanly into OpenDesign sign-in and Plus pricing with `opengame-*` attribution.
+ */
+function GameGuestGateCard({
+  testId,
+  onSignIn,
+}: {
+  testId: string;
+  onSignIn: () => void;
+}) {
+  const { locale, t } = useI18n();
+  const campaign = useBlackFridayActive();
+  const [entryId, setEntryId] = useState(newCampaignEntryId);
+  const markCheckoutReturn = useCheckoutReturnRefresh('creative_studio', 'studio_free_gate', {
+    studioId: 'game',
+    modality: 'all',
+  });
+  const reportedRef = useRef(false);
+
+  useEffect(() => {
+    if (reportedRef.current) return;
+    reportedRef.current = true;
+    reportEntitlementGateView('creative_studio', 'studio_generate', {
+      studio_id: 'game',
+      modality: 'all',
+      entry_id: entryId,
+      ...(campaign ? { campaign_id: BLACK_FRIDAY_CAMPAIGN } : {}),
+    });
+  }, [entryId, campaign]);
+
+  return (
+    <div className="om-creation-setup" role="status" data-testid={testId}>
+      <RemixIcon name="sparkling-line" size={18} />
+      <p className="om-muted">
+        {t('Sign in, then upgrade to Plus to generate 3D assets, game art, SFX, voiceovers, and video right in OpenGame. No API keys to set up.')}
+      </p>
+      <div className="om-control-row">
+        <Button
+          type="button"
+          variant="ghost"
+          className="om-button h-auto"
+          data-primary
+          onClick={() => {
+            reportEntitlementGateClick('creative_studio', 'start_sign_in', 'studio_generate', {
+              entry_id: entryId,
+              studio_id: 'game',
+              modality: 'all',
+              ...(campaign ? { campaign_id: BLACK_FRIDAY_CAMPAIGN } : {}),
+            });
+            onSignIn();
+          }}
+        >
+          <span className="om-opendesign-mark" aria-hidden="true" />
+          {t('Sign in with OpenDesign')}
+        </Button>
+        <a
+          className="om-button"
+          href={campaignPricingUrl(locale, 'opengame_studio_free_gate', entryId, {
+            studioId: 'game',
+            modality: 'all',
+          })}
+          {...pricingLinkTargetProps()}
+          onClick={() => {
+            const clickedId = entryId;
+            markCheckoutReturn(clickedId);
+            reportEntitlementGateClick('creative_studio', 'open_pricing', 'studio_free_gate', {
+              entry_id: clickedId,
+              studio_id: 'game',
+              modality: 'all',
+              ...(campaign ? { campaign_id: BLACK_FRIDAY_CAMPAIGN } : {}),
+            });
+            window.setTimeout(() => setEntryId(newCampaignEntryId()), 0);
+          }}
+        >
+          <RemixIcon name="sparkling-line" size={15} />
+          {campaign ? t('Upgrade · 50% OFF') : t('Upgrade to Plus')}
+          <RemixIcon name="external-link-line" size={14} />
+        </a>
+      </div>
+    </div>
+  );
+}
+
+const VALID_GAME_ID_RE = /^[A-Za-z0-9_.-]{1,128}$/;
+
+/**
+ * In-place OpenDesign sign-in modal triggered automatically when a Game Studio mutation fails with
+ * `401 / AUTH_REQUIRED` or when a guest starts sign-in from an inline AI-asset conversion card.
+ * Delegates sign-in, cancellation, and post-login billing refresh to shared `useAccountSignIn`.
+ */
+function GameAuthModal({
+  request,
+  accountSignIn,
+  onClose,
+  onOpenAccount,
+}: {
+  request: GameAuthRequest;
+  accountSignIn: ReturnType<typeof useAccountSignIn>;
+  onClose: () => void;
+  onOpenAccount?: () => void;
+}) {
+  const { t } = useI18n();
+  const campaign = useBlackFridayActive();
+  const [entryId] = useState(newCampaignEntryId);
+  const signInStartedRef = useRef(false);
+  const resumedRef = useRef(false);
+  const { state: { account, refresh: refreshAccount }, busy, action: runAccountAction, refreshBilling } = accountSignIn;
+  const prevStateRef = useRef<AccountSummary['state'] | undefined>(account?.state);
+  const safeGameId = request.gameId && VALID_GAME_ID_RE.test(request.gameId) ? request.gameId : undefined;
+  const modalTrackingExtra = {
+    studio_id: 'game' as const,
+    entry_id: entryId,
+    ...(safeGameId ? { game_id: safeGameId } : {}),
+    ...(campaign ? { campaign_id: BLACK_FRIDAY_CAMPAIGN as 'black_friday_2026' } : {}),
+  };
+
+  useEffect(() => {
+    reportEntitlementModalView('creative_studio', request.hookId, modalTrackingExtra);
+    void refreshAccount();
+  }, [request.hookId, entryId, safeGameId, campaign, refreshAccount]);
+
+  const finishSignedIn = useCallback(async () => {
+    if (resumedRef.current) return;
+    resumedRef.current = true;
+    await refreshBilling();
+    onClose();
+    if (request.onSignedIn) {
+      void Promise.resolve(request.onSignedIn()).catch(() => {});
+    }
+  }, [onClose, refreshBilling, request]);
+
+  useEffect(() => {
+    const nextState = account?.state;
+    const prevState = prevStateRef.current;
+    prevStateRef.current = nextState;
+    if (nextState === 'signed-in' && (signInStartedRef.current || (prevState && prevState !== 'signed-in'))) {
+      void finishSignedIn();
+    }
+  }, [account?.state, finishSignedIn]);
+
+  const authorizing = account?.state === 'authorizing';
+  const reauth = request.reauth || account?.state === 'reauth-required';
+  const accountError = !authorizing && account?.state !== 'signed-in' ? account?.error : undefined;
+
+  const handleDismiss = () => {
+    reportEntitlementModalClick('creative_studio', 'close_modal', request.hookId, modalTrackingExtra);
+    onClose();
+  };
+
+  const handleAccountAction = async (kind: 'login' | 'cancel') => {
+    if (busy) return;
+    const attribution = { hookId: request.hookId, entryId, studioId: 'game' };
+    if (kind === 'login') {
+      signInStartedRef.current = true;
+      reportEntitlementModalClick('creative_studio', 'start_sign_in', request.hookId, modalTrackingExtra);
+      await runAccountAction('login', attribution);
+      return;
+    }
+    signInStartedRef.current = false;
+    reportEntitlementModalClick('creative_studio', 'cancel_sign_in', request.hookId, modalTrackingExtra);
+    // Pass attribution so useAccountSignIn skips emitting a settings/account click.
+    await runAccountAction('cancel', attribution);
+  };
+
+  return (
+    <Dialog.Root open onOpenChange={open => { if (!open) handleDismiss(); }}>
+      <Dialog.Portal>
+        <Dialog.Backdrop className="om-mg-backdrop" />
+        <Dialog.Popup className="om-mg-popup" data-testid="game-auth-modal">
+          <header className="om-mg-head">
+            <Dialog.Title className="om-mg-title">
+              {t(reauth ? 'Sign in again with OpenDesign' : 'Sign in with OpenDesign')}
+            </Dialog.Title>
+            <Button variant="plain" type="button" className="om-mg-close" aria-label={t('Close')} onClick={handleDismiss}>
+              <RemixIcon name="close-line" size={16} />
+            </Button>
+          </header>
+
+          <div className="om-mg-body">
+            <div className="om-mg-card" data-tone={reauth ? 'warning' : 'accent'}>
+              <div className="om-mg-meta">
+                <span className="om-mg-pill" data-tone={reauth ? 'warning' : 'accent'}>
+                  <RemixIcon name="user-3-line" size={13} />
+                  <span>{t('OpenDesign Account')}</span>
+                </span>
+                {campaign && (
+                  <span className="om-mg-pill" data-tone="accent">
+                    <RemixIcon name="sparkling-fill" size={12} />
+                    <span>{t('Black Friday 50% OFF')}</span>
+                  </span>
+                )}
+              </div>
+              <p className="om-mg-copy">
+                {reauth
+                  ? t('Your OpenDesign session expired. Sign in again to continue building in Game Studio.')
+                  : t('Sign in to create, remix, and generate AI assets for your games.')}
+              </p>
+            </div>
+
+            {authorizing && (
+              <div className="om-mg-status" data-tone="accent" role="status" data-testid="game-auth-authorizing">
+                <RemixIcon name="loader-4-line" size={15} className="animate-spin motion-reduce:animate-none" />
+                <span>{t('Complete OpenDesign sign-in in your browser…')}</span>
+                {account?.userCode && <code>{account.userCode}</code>}
+                {account?.authorizationUrl && (
+                  <a
+                    className="om-mg-inline-btn"
+                    href={account.authorizationUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    onClick={() => reportEntitlementModalClick('creative_studio', 'open_browser_signin', request.hookId, modalTrackingExtra)}
+                  >
+                    {t('Open sign-in page')}
+                  </a>
+                )}
+              </div>
+            )}
+
+            {accountError && (
+              <div className="om-mg-status" data-tone="danger" role="alert">
+                <RemixIcon name="error-warning-line" size={15} />
+                <span>{accountError}</span>
+              </div>
+            )}
+          </div>
+
+          <footer className="om-mg-foot">
+            <Button variant="plain" type="button" className="om-mg-secondary" onClick={handleDismiss}>
+              {t('Not now')}
+            </Button>
+            {!authorizing && onOpenAccount && (
+              <Button
+                variant="plain"
+                type="button"
+                className="om-mg-secondary"
+                onClick={() => {
+                  setPendingAttribution('sign_in', request.hookId, entryId, { studioId: 'game' });
+                  reportEntitlementModalClick('creative_studio', 'start_sign_in', request.hookId, {
+                    studio_id: 'game',
+                    entry_id: entryId,
+                    ...(safeGameId ? { game_id: safeGameId } : {}),
+                  });
+                  onClose();
+                  onOpenAccount();
+                }}
+              >
+                {t('Open account settings')}
+              </Button>
+            )}
+            {authorizing ? (
+              <Button
+                variant="plain"
+                type="button"
+                className="om-mg-primary"
+                disabled={busy}
+                onClick={() => void handleAccountAction('cancel')}
+              >
+                {t('Cancel sign-in')}
+              </Button>
+            ) : (
+              <Button
+                variant="plain"
+                type="button"
+                className="om-mg-primary"
+                disabled={busy}
+                onClick={() => void handleAccountAction('login')}
+                data-testid="game-auth-submit"
+              >
+                <span className="om-opendesign-mark" aria-hidden="true" />
+                <span>{t(reauth ? 'Sign in again with OpenDesign' : 'Sign in with OpenDesign')}</span>
+              </Button>
+            )}
+          </footer>
+        </Dialog.Popup>
+      </Dialog.Portal>
+    </Dialog.Root>
+  );
 }

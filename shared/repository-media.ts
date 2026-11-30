@@ -45,28 +45,145 @@ export function validateMediaManifest(value: MediaManifest): MediaManifest {
   return value;
 }
 
-/** Read a bounded stream; never follow redirects or accept partial/corrupt media. */
-export async function boundedMediaBody(response: Response, limit: number): Promise<Buffer> {
+export type BoundedMediaBodyOptions = {
+  onProgress?: (downloadedBytes: number, totalBytes: number) => void;
+  stallTimeoutMs?: number;
+  signal?: AbortSignal;
+};
+
+const transientDownloadCodes = new Set([
+  'ECONNRESET', 'ECONNREFUSED', 'ETIMEDOUT', 'EAI_AGAIN', 'EPIPE', 'ENOTFOUND', 'UND_ERR_SOCKET',
+  'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_BODY_TIMEOUT',
+  'UND_ERR_RES_CONTENT_LENGTH_MISMATCH',
+]);
+
+/** Return whether a download failure was caused by a transient network/stall timeout rather than corrupt or missing content. */
+export function isTransientDownloadError(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  if (error.name === 'TimeoutError') return true;
+  const directCode = (error as { code?: unknown }).code;
+  if (typeof directCode === 'string' && transientDownloadCodes.has(directCode)) return true;
+  const cause = error.cause;
+  if (cause instanceof Error) {
+    if (cause.name === 'TimeoutError') return true;
+    const causeCode = (cause as { code?: unknown }).code;
+    if (typeof causeCode === 'string' && transientDownloadCodes.has(causeCode)) return true;
+  } else if (cause && typeof cause === 'object') {
+    const causeCode = (cause as { code?: unknown }).code;
+    if (typeof causeCode === 'string' && transientDownloadCodes.has(causeCode)) return true;
+  }
+  return false;
+}
+
+function makeTimeoutError(message: string): Error {
+  const error = new Error(message);
+  error.name = 'TimeoutError';
+  return error;
+}
+
+/** Read a bounded stream with optional chunk progress and stall detection; never accept partial/corrupt media. */
+export async function boundedMediaBody(
+  response: Response,
+  limit: number,
+  options?: BoundedMediaBodyOptions,
+): Promise<Buffer> {
   assert.equal(response.status, 200, `Media download returned HTTP ${response.status}`);
   assert(response.body, 'Missing media body');
+  const signal = options?.signal;
+  if (signal?.aborted) {
+    throw signal.reason instanceof Error ? signal.reason : new DOMException('Aborted', 'AbortError');
+  }
+  const stallTimeoutMs = options?.stallTimeoutMs && options.stallTimeoutMs > 0 ? options.stallTimeoutMs : 0;
+  const onProgress = options?.onProgress;
   const chunks: Buffer[] = [];
   let length = 0;
+
+  if (typeof response.body.getReader === 'function') {
+    const reader = response.body.getReader();
+    const readNextChunk = () => {
+      if (!stallTimeoutMs && !signal) return reader.read();
+      return new Promise<ReadableStreamReadResult<Uint8Array>>((resolve, reject) => {
+        let settled = false;
+        let stallTimer: ReturnType<typeof globalThis.setTimeout> | undefined;
+        const cleanup = () => {
+          if (stallTimer !== undefined) {
+            globalThis.clearTimeout(stallTimer);
+            stallTimer = undefined;
+          }
+          if (signal) signal.removeEventListener('abort', onAbort);
+        };
+        const fail = (err: unknown) => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          void reader.cancel(err).catch(() => undefined);
+          reject(err);
+        };
+        const onAbort = () => {
+          fail(signal?.reason instanceof Error ? signal.reason : new DOMException('Aborted', 'AbortError'));
+        };
+        if (signal) {
+          if (signal.aborted) {
+            onAbort();
+            return;
+          }
+          signal.addEventListener('abort', onAbort, { once: true });
+        }
+        if (stallTimeoutMs > 0) {
+          stallTimer = globalThis.setTimeout(() => {
+            fail(makeTimeoutError(`Media download stalled for ${stallTimeoutMs}ms`));
+          }, stallTimeoutMs);
+        }
+        reader.read().then(
+          result => {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            resolve(result);
+          },
+          err => {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            reject(err);
+          },
+        );
+      });
+    };
+
+    try {
+      while (true) {
+        const { done, value } = await readNextChunk();
+        if (done) break;
+        if (value && value.byteLength > 0) {
+          length += value.byteLength;
+          if (length > limit) {
+            await reader.cancel('Media response exceeds its declared size').catch(() => undefined);
+            throw new Error('Media response exceeds its declared size');
+          }
+          chunks.push(Buffer.from(value.buffer, value.byteOffset, value.byteLength));
+          onProgress?.(length, limit);
+        }
+      }
+    } finally {
+      reader.releaseLock();
+    }
+    return Buffer.concat(chunks);
+  }
+
   for await (const chunk of response.body) {
+    if (signal?.aborted) {
+      throw signal.reason instanceof Error ? signal.reason : new DOMException('Aborted', 'AbortError');
+    }
     length += chunk.length;
     if (length > limit) {
       throw new Error('Media response exceeds its declared size');
     }
     chunks.push(Buffer.from(chunk));
+    onProgress?.(length, limit);
   }
-  const bytes = Buffer.concat(chunks);
-  return bytes;
+  return Buffer.concat(chunks);
 }
-
-const transientDownloadCodes = new Set([
-  'ECONNRESET', 'ETIMEDOUT', 'EAI_AGAIN', 'UND_ERR_SOCKET',
-  'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_BODY_TIMEOUT',
-  'UND_ERR_RES_CONTENT_LENGTH_MISMATCH',
-]);
 
 export type VerifiedDownloadOptions = {
   bytes: number;
@@ -96,11 +213,7 @@ export async function downloadVerifiedBytes(url: string, options: VerifiedDownlo
       assert.equal(mediaDigest(data), options.sha256, 'Media SHA-256 mismatch');
       return data;
     } catch (error) {
-      const interrupted = error instanceof Error && (
-        error.name === 'TimeoutError'
-        || transientDownloadCodes.has((error.cause as { code?: string })?.code ?? '')
-      );
-      if (attempt === 2 || !interrupted) throw error;
+      if (attempt === 2 || !isTransientDownloadError(error)) throw error;
       await setTimeout(250 * (attempt + 1));
     }
   }

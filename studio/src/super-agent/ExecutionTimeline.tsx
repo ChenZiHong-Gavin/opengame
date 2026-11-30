@@ -11,6 +11,7 @@ import {
   type SuperAgentFeedbackReason,
   type SuperAgentFeedbackScene,
   type SuperAgentFileOperation,
+  type SuperAgentLiveMediaJob,
   type SuperAgentMessage,
   type SuperAgentPromptSegment,
   type SuperAgentResourceAttachment,
@@ -31,16 +32,21 @@ import { AccountHandoffCard } from './AccountHandoffCard';
 import type { AccountHandoffResume } from './useAccountHandoff';
 import { openBalanceGate } from '../motion/monetization/monetizationGateBus';
 import { reportEntitlementGateClick, reportEntitlementGateView } from '../motion/pageTracking';
-import { ArtifactDeliverableCard, SupportingAssetRow } from './ArtifactDeliverableCard';
+import { ArtifactDeliverableCard } from './ArtifactDeliverableCard';
+import { isLightboxMediaArtifact } from './MediaPreviewLightbox';
+import { LiveMediaShelf, SupportingAssetsSection, formatLiveMediaStageLabel } from './SupportingAssetsSection';
+import { presentedAssetIds } from './assetPresentation';
 import { FilesChangedCard, UnifiedDiffView } from './ChangedFilesTree';
 import { InlineMentionChip } from './MentionNode';
 import { ResourceThumbImage, resourceIcon, resourceImagePreviewUrl, resourceKey } from './ResourcePickerDialog';
 import { SimpleMarkdown } from './SimpleMarkdown';
+import { PreviewLink, PreviewLinkContext } from './PreviewLink';
 
 type TurnGroup = {
   id: string;
   user?: SuperAgentMessage;
   workItems: SuperAgentMessage[];
+  commentaryItems: SuperAgentMessage[];
   timelineEntries: SuperAgentMessage[];
   assistantItems: SuperAgentMessage[];
   changedFiles: SuperAgentFileOperation[];
@@ -97,7 +103,7 @@ function isFailedGameValidation(event?: SuperAgentToolEvent): boolean {
 }
 
 function resolveLiveTurnStatusText(
-  t: (key: string, vars?: Record<string, string | number>) => string,
+  t: Translate,
   options: { chat: SuperAgentChat | null; sending?: boolean; engineLabel?: string },
 ): string {
   if (options.sending && options.chat?.state !== 'running' && options.chat?.state !== 'waiting') {
@@ -107,9 +113,15 @@ function resolveLiveTurnStatusText(
   const phase = activity?.phase ?? 'thinking';
   const targetLabel = activity?.label || options.engineLabel || 'Super Agent';
   if (phase === 'connecting') return t('Connecting to {agent}…', { agent: targetLabel });
-  if (phase === 'tool') return t(activity?.label || 'Running {tool}…', { tool: activity?.activeToolName || 'tool' });
-  if (phase === 'streaming') return t('Writing response…');
   if (phase === 'waiting_approval') return t('Waiting for approval…');
+  if (phase === 'streaming') return t('Writing response…');
+  const activeMediaJob = [...(activity?.liveMediaJobs ?? [])].reverse().find(
+    job => job.state === 'running' || job.state === 'queued',
+  );
+  if (activeMediaJob) {
+    return `${formatLiveMediaStageLabel(t, activeMediaJob)} · ${activeMediaJob.title}`;
+  }
+  if (phase === 'tool') return t(activity?.label || 'Running {tool}…', { tool: activity?.activeToolName || 'tool' });
   return t('Thinking…');
 }
 
@@ -190,16 +202,15 @@ export function countConversationTurns(messages: readonly SuperAgentMessage[] | 
   return splitMessagesIntoRawTurns(messages).length;
 }
 
-function groupMessagesIntoTurns(chat: SuperAgentChat): TurnGroup[] {
+function groupMessagesIntoTurns(chat: SuperAgentChat, isChatActive: boolean): TurnGroup[] {
   const artifactsById = new Map(chat.artifacts.map(a => [a.id, a]));
   const rawTurns = splitMessagesIntoRawTurns(chat.messages);
 
   const claimedArtifactIds = new Set<string>();
-  const chatIsRunning = chat.state === 'running' || chat.state === 'waiting';
   return rawTurns.map((group, idx) => {
-    const isCurrentRunningTurn = chatIsRunning && idx === rawTurns.length - 1;
+    const isCurrentRunningTurn = isChatActive && idx === rawTurns.length - 1;
     const workItems = group.rest.filter(isWorkItem);
-    const allAssistant = group.rest.filter(m => m.role === 'assistant');
+    const allAssistant = group.rest.filter(m => m.role === 'assistant' && (m.text.trim() || !m.artifactIds?.length));
 
     let lastWorkIdx = -1;
     for (let i = group.rest.length - 1; i >= 0; i -= 1) {
@@ -209,18 +220,28 @@ function groupMessagesIntoTurns(chat: SuperAgentChat): TurnGroup[] {
       }
     }
 
+    const explicitFinals = allAssistant.filter(m => m.phase === 'final_answer');
     let assistantItems: SuperAgentMessage[];
     let foldedAssistantIds: Set<string>;
-    if (lastWorkIdx === -1) {
-      assistantItems = allAssistant;
-      foldedAssistantIds = new Set();
+    if (explicitFinals.length > 0) {
+      assistantItems = explicitFinals;
+      const finalIds = new Set(explicitFinals.map(m => m.id));
+      foldedAssistantIds = new Set(allAssistant.filter(m => !finalIds.has(m.id)).map(m => m.id));
+    } else if (isCurrentRunningTurn) {
+      // While the turn is still active and no explicit final_answer has arrived,
+      // keep every assistant reply inside timelineEntries so WorkLogSection renders
+      // commentary and tool milestones in true chronological order without jumping.
+      assistantItems = [];
+      foldedAssistantIds = new Set(allAssistant.map(m => m.id));
     } else {
-      const trailingAssistant = group.rest.slice(lastWorkIdx + 1).filter(m => m.role === 'assistant');
+      const trailingAssistant = group.rest
+        .slice(lastWorkIdx + 1)
+        .filter(m => m.role === 'assistant' && m.phase !== 'commentary' && (m.text.trim() || !m.artifactIds?.length));
       if (trailingAssistant.length > 0) {
         assistantItems = trailingAssistant;
         const trailingIds = new Set(trailingAssistant.map(m => m.id));
         foldedAssistantIds = new Set(allAssistant.filter(m => !trailingIds.has(m.id)).map(m => m.id));
-      } else if (!isCurrentRunningTurn && allAssistant.length > 0) {
+      } else if (allAssistant.length > 0) {
         const fallbackFinal = allAssistant[allAssistant.length - 1];
         assistantItems = [fallbackFinal];
         foldedAssistantIds = new Set(allAssistant.slice(0, -1).map(m => m.id));
@@ -230,6 +251,9 @@ function groupMessagesIntoTurns(chat: SuperAgentChat): TurnGroup[] {
       }
     }
 
+    const commentaryItems = allAssistant.filter(
+      m => foldedAssistantIds.has(m.id) && Boolean(m.text.trim()),
+    );
     const timelineEntries = group.rest.filter(
       m => isWorkItem(m) || (m.role === 'assistant' && foldedAssistantIds.has(m.id) && Boolean(m.text.trim())),
     );
@@ -322,6 +346,7 @@ function groupMessagesIntoTurns(chat: SuperAgentChat): TurnGroup[] {
       id: turnId,
       user: group.user,
       workItems,
+      commentaryItems,
       timelineEntries,
       assistantItems,
       changedFiles,
@@ -378,8 +403,8 @@ function normalizeInternalJargon(text: string, t: Translate): string {
       idx % 2 === 1
         ? segment
         : segment
-            .replace(/([\u4e00-\u9fff])\s+OpenMotion\s*(?:游戏工作流|游戏技能|工作流)/gi, `$1${replacement}`)
-            .replace(/OpenMotion\s*(?:游戏工作流|游戏技能|工作流)/gi, replacement)
+            .replace(/([\u4e00-\u9fff])\s+OpenMotion\s*(?:的)?(?:游戏制作流程|游戏工作流|游戏技能|工作流)/gi, `$1${replacement}`)
+            .replace(/OpenMotion\s*(?:的)?(?:游戏制作流程|游戏工作流|游戏技能|工作流)/gi, replacement)
             .replace(/\bOpenMotion Game (?:Skill|Workflow)\b/gi, replacement)
             .replace(/\bopenmotion-game\b/gi, replacement)
     ))
@@ -711,6 +736,36 @@ function resolveConsumerLiveActivity(
   const runningTools = turn.workItems
     .map(item => (item.role === 'tool' ? item.toolEvent : undefined))
     .filter((ev): ev is SuperAgentToolEvent => Boolean(ev && ev.status === 'running'));
+  const isMediaGenerationTool = (ev: SuperAgentToolEvent): boolean => {
+    const tool = (ev.tool ?? '').replace(/^mcp_+openmotion_+/, '');
+    return tool === 'openmotion_capability_run'
+      || tool === 'openmotion_media_use'
+      || tool === 'openmotion_assets'
+      || tool === 'openmotion_assets_use'
+      || tool === 'openmotion_job_manage';
+  };
+  const runningNonMediaSubstantive = [...runningTools].reverse().find(
+    ev => !isReadOnlyPrepTool(ev, { includeRunning: true, includeFailed: true }) && !isMediaGenerationTool(ev),
+  );
+  if (runningNonMediaSubstantive) {
+    return {
+      icon: 'loader-4-line',
+      spinning: true,
+      text: presentProgressiveToolStatus(t, runningNonMediaSubstantive.tool, runningNonMediaSubstantive),
+    };
+  }
+  const activeMediaJob = [...(activity?.liveMediaJobs ?? [])].reverse().find(
+    job => job.state === 'running' || job.state === 'queued',
+  );
+  if (activeMediaJob) {
+    const stageLabel = formatLiveMediaStageLabel(t, activeMediaJob);
+    const title = activeMediaJob.title?.trim();
+    return {
+      icon: 'loader-4-line',
+      spinning: true,
+      text: title ? `${stageLabel} · ${title}` : stageLabel,
+    };
+  }
   if (runningTools.length > 0) {
     const runningSubstantive = [...runningTools].reverse().find(
       ev => !isReadOnlyPrepTool(ev, { includeRunning: true, includeFailed: true }),
@@ -915,9 +970,6 @@ function ProgressNoteStepRow({
   if (!cleaned) return null;
   return (
     <div className="om-sa-progress-note-row">
-      <span className="om-sa-progress-note-dot" aria-hidden="true">
-        <RemixIcon name="chat-1-line" size={13} />
-      </span>
       <div className="om-sa-progress-note-body">
         <SimpleMarkdown
           content={cleaned}
@@ -1022,7 +1074,9 @@ function ReasoningStepRow({
       <span className="om-sa-reasoning-icon" data-streaming={isStreaming || undefined}>
         <RemixIcon name={isStreaming ? 'loader-4-line' : 'sparkling-line'} size={14} />
       </span>
-      <span className="om-sa-reasoning-label">{durationLabel}</span>
+      <span className={isStreaming ? 'om-sa-reasoning-label om-sa-shimmer-text' : 'om-sa-reasoning-label'}>
+        {durationLabel}
+      </span>
       {!isStreaming && message.text && (
         <span className="om-sa-tool-summary">{message.text.slice(0, 120)}</span>
       )}
@@ -1079,6 +1133,8 @@ function WorkLogSection({
   engineLabel,
   activity,
   onOpenArtifactId,
+  onNotify,
+  onOpenInAssets,
   onCopyText,
   onOpenWebUrl,
   onOpenFilePath,
@@ -1093,6 +1149,8 @@ function WorkLogSection({
   engineLabel?: string;
   activity?: SuperAgentChat['turnActivity'];
   onOpenArtifactId: (artifactId: string) => void;
+  onNotify?: (message: string, tone?: 'info' | 'error') => void;
+  onOpenInAssets?: (assetId: string, versionId?: string) => void;
   onCopyText?: (text: string) => void;
   onOpenWebUrl?: (url: string) => void;
   onOpenFilePath?: (filePath: string, label?: string) => void;
@@ -1120,8 +1178,9 @@ function WorkLogSection({
 
   const expanded = userToggled ?? shouldAutoExpand;
   const showInlineLive = isActiveTurn && !hasPendingApproval && !hideInlineStatus;
+  const liveMediaJobs = isActiveTurn ? (effectiveActivity?.liveMediaJobs ?? []) : [];
 
-  if (!turn.workItems.length && !showInlineLive) return null;
+  if (!turn.workItems.length && !turn.commentaryItems.length && !showInlineLive && !liveMediaJobs.length) return null;
 
   const toolCount = turn.workItems.filter(m => m.role === 'tool').length;
   const stepCount = turn.workItems.length;
@@ -1161,14 +1220,15 @@ function WorkLogSection({
   const showConsumerLiveDigest = isConsumerCreativeTurn
     && !expanded
     && isActiveTurn
-    && showInlineLive
-    && turn.assistantItems.length === 0;
+    && turn.assistantItems.length === 0
+    && (showInlineLive || turn.commentaryItems.length > 0);
+
+  type DigestMilestone = { id: string; label: string; artifactId?: string };
+  type ChronologicalDigestBlock =
+    | { kind: 'commentary'; message: SuperAgentMessage }
+    | { kind: 'milestones'; id: string; items: DigestMilestone[]; showPrepCompleted: boolean };
 
   const consumerDigest = showConsumerLiveDigest ? (() => {
-    const progressNotes = turn.timelineEntries.filter(
-      entry => entry.role === 'assistant' && Boolean(entry.text.trim()),
-    );
-    const latestNote = progressNotes[progressNotes.length - 1];
     const lastArtifactEntryById = new Map<string, string>();
     for (const entry of turn.workItems) {
       if (entry.toolEvent?.artifactId) {
@@ -1176,31 +1236,54 @@ function WorkLogSection({
       }
     }
 
-    const milestoneByLabel = new Map<string, { id: string; label: string; artifactId?: string }>();
-    let completedPrepCount = 0;
-    for (const entry of turn.workItems) {
+    const blocks: ChronologicalDigestBlock[] = [];
+    let segMilestones = new Map<string, DigestMilestone>();
+    let segPrepCount = 0;
+    let segFirstId = '';
+
+    const flushToolSegment = () => {
+      const items = [...segMilestones.values()].slice(-3);
+      const showPrepCompleted = items.length === 0 && segPrepCount >= 2;
+      if (items.length > 0 || showPrepCompleted) {
+        blocks.push({
+          kind: 'milestones',
+          id: segFirstId || `seg-${blocks.length}`,
+          items,
+          showPrepCompleted,
+        });
+      }
+      segMilestones = new Map();
+      segPrepCount = 0;
+      segFirstId = '';
+    };
+
+    for (const entry of turn.timelineEntries) {
+      if (entry.role === 'assistant' && entry.text.trim()) {
+        flushToolSegment();
+        blocks.push({ kind: 'commentary', message: entry });
+        continue;
+      }
       if (entry.role !== 'tool' || !entry.toolEvent) continue;
       const ev = entry.toolEvent;
       if (ev.status !== 'completed' || isFailedGameValidation(ev)) continue;
+      if (!segFirstId) segFirstId = entry.id;
       if (isReadOnlyPrepTool(ev)) {
-        completedPrepCount += 1;
+        segPrepCount += 1;
         continue;
       }
       const label = t(ev.label || entry.text);
       const artifactId = ev.artifactId && lastArtifactEntryById.get(ev.artifactId) === entry.id
         ? ev.artifactId
         : undefined;
-      milestoneByLabel.delete(label);
-      milestoneByLabel.set(label, { id: entry.id, label, artifactId });
+      segMilestones.delete(label);
+      segMilestones.set(label, { id: entry.id, label, artifactId });
     }
-    const recentMilestones = [...milestoneByLabel.values()].slice(-3);
-    const liveActivity = resolveConsumerLiveActivity(t, { chat, turn, sending, engineLabel });
-    return {
-      latestNote,
-      recentMilestones,
-      showPrepCompleted: recentMilestones.length === 0 && completedPrepCount >= 2,
-      liveActivity,
-    };
+    flushToolSegment();
+
+    const liveActivity = showInlineLive
+      ? resolveConsumerLiveActivity(t, { chat, turn, sending, engineLabel })
+      : null;
+    return { blocks, liveActivity };
   })() : null;
 
   return (
@@ -1233,61 +1316,80 @@ function WorkLogSection({
       </Button>
       {consumerDigest && (
         <div className="om-sa-live-digest">
-          {consumerDigest.latestNote && (
-            <ProgressNoteStepRow
-              message={consumerDigest.latestNote}
-              onCopyText={onCopyText}
-              onOpenWebUrl={onOpenWebUrl}
-              onOpenFilePath={onOpenFilePath}
-            />
+          {consumerDigest.blocks.map(block => {
+            if (block.kind === 'commentary') {
+              const msg = block.message;
+              return (
+                <article
+                  key={msg.id}
+                  className="om-sa-message om-sa-live-commentary-item"
+                  data-role="assistant"
+                  data-commentary="live"
+                  data-streaming={msg.status === 'streaming' ? 'true' : undefined}
+                >
+                  <div className="om-sa-message-body">
+                    <div className="om-sa-assistant-content">
+                      <SimpleMarkdown
+                        content={normalizeInternalJargon(msg.text.trim(), t)}
+                        onCopyCode={onCopyText}
+                        onOpenWebUrl={onOpenWebUrl}
+                        onOpenFilePath={onOpenFilePath}
+                      />
+                    </div>
+                  </div>
+                </article>
+              );
+            }
+            if (planTotal > 0) return null;
+            return (
+              <div key={block.id} className="om-sa-live-milestone-group">
+                {block.items.map(milestone => (
+                  <div key={milestone.id} className="om-sa-live-milestone-row">
+                    <span className="om-sa-live-milestone-icon" aria-hidden="true">
+                      <RemixIcon name="check-line" size={14} />
+                    </span>
+                    <span className="om-sa-live-milestone-label">{milestone.label}</span>
+                    {milestone.artifactId && (
+                      <Button
+                        variant="plain"
+                        type="button"
+                        className="om-sa-tool-view-btn"
+                        onClick={() => onOpenArtifactId(milestone.artifactId!)}
+                      >
+                        <span>{t('View in Viewer')}</span>
+                        <RemixIcon name="arrow-right-up-line" size={13} />
+                      </Button>
+                    )}
+                  </div>
+                ))}
+                {block.showPrepCompleted && (
+                  <div className="om-sa-live-milestone-row" data-kind="prep">
+                    <span className="om-sa-live-milestone-icon" aria-hidden="true">
+                      <RemixIcon name="book-open-line" size={14} />
+                    </span>
+                    <span className="om-sa-live-milestone-label">
+                      {t('Reviewed workflow guides & project context')}
+                    </span>
+                  </div>
+                )}
+              </div>
+            );
+          })}
+          {planTotal > 0 && <LivePlanCard plan={chat.turnActivity?.plan} />}
+          {consumerDigest.liveActivity && (
+            <div className="om-sa-live-reply-phase" role="status" aria-live="polite">
+              <span
+                className="om-sa-live-reply-icon"
+                data-spinning={consumerDigest.liveActivity.spinning || undefined}
+                aria-hidden="true"
+              >
+                <RemixIcon name={consumerDigest.liveActivity.icon} size={14} />
+              </span>
+              <span className="om-sa-live-status-label om-sa-shimmer-text">
+                {consumerDigest.liveActivity.text}
+              </span>
+            </div>
           )}
-          {planTotal > 0 ? (
-            <LivePlanCard plan={chat.turnActivity?.plan} />
-          ) : (
-            <>
-              {consumerDigest.recentMilestones.map(milestone => (
-                <div key={milestone.id} className="om-sa-live-milestone-row">
-                  <span className="om-sa-live-milestone-icon" aria-hidden="true">
-                    <RemixIcon name="check-line" size={14} />
-                  </span>
-                  <span className="om-sa-live-milestone-label">{milestone.label}</span>
-                  {milestone.artifactId && (
-                    <Button
-                      variant="plain"
-                      type="button"
-                      className="om-sa-tool-view-btn"
-                      onClick={() => onOpenArtifactId(milestone.artifactId!)}
-                    >
-                      <span>{t('View in Viewer')}</span>
-                      <RemixIcon name="arrow-right-up-line" size={13} />
-                    </Button>
-                  )}
-                </div>
-              ))}
-              {consumerDigest.showPrepCompleted && (
-                <div className="om-sa-live-milestone-row" data-kind="prep">
-                  <span className="om-sa-live-milestone-icon" aria-hidden="true">
-                    <RemixIcon name="book-open-line" size={14} />
-                  </span>
-                  <span className="om-sa-live-milestone-label">
-                    {t('Reviewed workflow guides & project context')}
-                  </span>
-                </div>
-              )}
-            </>
-          )}
-          <div className="om-sa-live-reply-phase" role="status" aria-live="polite">
-            <span
-              className="om-sa-live-reply-icon"
-              data-spinning={consumerDigest.liveActivity.spinning || undefined}
-              aria-hidden="true"
-            >
-              <RemixIcon name={consumerDigest.liveActivity.icon} size={14} />
-            </span>
-            <span className="om-sa-live-status-label om-sa-shimmer-text">
-              {consumerDigest.liveActivity.text}
-            </span>
-          </div>
         </div>
       )}
       {expanded && (
@@ -1408,6 +1510,15 @@ function WorkLogSection({
           )}
           {showInlineLive && <LivePlanCard plan={chat.turnActivity?.plan} />}
         </div>
+      )}
+      {liveMediaJobs.length > 0 && (
+        <LiveMediaShelf
+          jobs={liveMediaJobs}
+          artifacts={chat.artifacts}
+          onOpenArtifactId={onOpenArtifactId}
+          onNotify={onNotify}
+          onOpenInAssets={onOpenInAssets}
+        />
       )}
     </div>
   );
@@ -2088,7 +2199,9 @@ export function ExecutionTimeline({
       }
     }
   };
-  const turns = useMemo(() => groupMessagesIntoTurns(chat), [chat]);
+  const isChatActive = busy || sending;
+  const turns = useMemo(() => groupMessagesIntoTurns(chat, isChatActive), [chat, isChatActive]);
+  const explicitIds = useMemo(() => presentedAssetIds(chat), [chat]);
   const lastTurn = turns[turns.length - 1];
   const showInterruptedCard = !busy && !sending && !chat.error && (
     chat.state === 'cancelled'
@@ -2104,10 +2217,11 @@ export function ExecutionTimeline({
   ].filter(Boolean).join(' · ');
 
   return (
+    <PreviewLinkContext.Provider value={{ chatId: chat.id, workingDir: chat.workingDir, onNotify }}>
     <div className="om-sa-message-list">
       {turns.map((turn, idx) => {
         const isLastTurn = idx === turns.length - 1;
-        const isActiveTurn = (busy || sending) && isLastTurn;
+        const isActiveTurn = isChatActive && isLastTurn;
         const combinedAssistantText = turn.assistantItems.map(m => m.text).filter(Boolean).join('\n\n');
 
         return (
@@ -2186,15 +2300,18 @@ export function ExecutionTimeline({
               engineLabel={engineLabel}
               activity={isActiveTurn ? chat.turnActivity : undefined}
               onOpenArtifactId={onOpenArtifactId}
+              onNotify={onNotify}
+              onOpenInAssets={onOpenInAssets}
               onCopyText={onCopyText}
               onOpenWebUrl={onOpenWebUrl}
               onOpenFilePath={onOpenFilePath}
             />
 
             {(() => {
-              const deliverableArtifacts = !isActiveTurn
-                ? turn.artifacts.filter(artifact => artifact.kind !== 'workspace-file')
-                : [];
+              const presentations = turn.artifacts.filter(artifact => explicitIds.has(artifact.id));
+              const deliverableArtifacts = isActiveTurn ? [] : turn.artifacts.filter(artifact =>
+                artifact.kind !== 'workspace-file' && !explicitIds.has(artifact.id),
+              );
               const isConsumerCreativeTurn = Boolean(chat.intent && chat.intent !== 'coding');
               const primaryKinds = new Set<SuperAgentArtifact['kind']>([
                 'game-project',
@@ -2206,6 +2323,7 @@ export function ExecutionTimeline({
                 'asset-image',
                 'asset-audio',
                 'asset-video',
+                'asset-3d',
               ]);
               const primaryArtifacts = deliverableArtifacts.filter(artifact => primaryKinds.has(artifact.kind));
               const hasPrimaryProject = primaryArtifacts.length > 0;
@@ -2220,6 +2338,7 @@ export function ExecutionTimeline({
               const supportingAssets = hasPrimaryProject
                 ? deliverableArtifacts.filter(artifact => supportingKinds.has(artifact.kind))
                 : [];
+              const heroPreviewGallery = heroDeliverables.filter(isLightboxMediaArtifact);
               const useHeroSingleLayout =
                 heroDeliverables.length === 1
                 && (
@@ -2254,6 +2373,7 @@ export function ExecutionTimeline({
                         <ArtifactDeliverableCard
                           key={artifact.id}
                           artifact={artifact}
+                          previewGallery={heroPreviewGallery}
                           chatId={chat.id}
                           layout={useHeroSingleLayout ? 'hero' : 'default'}
                           isActiveInViewer={Boolean(activeViewerArtifactId && activeViewerArtifactId === artifact.id)}
@@ -2271,22 +2391,12 @@ export function ExecutionTimeline({
                   )}
 
                   {supportingAssets.length > 0 && (
-                    <div className="om-sa-supporting-assets" role="region" aria-label={t('Supporting assets ({count})', { count: supportingAssets.length })}>
-                      <div className="om-sa-supporting-head">
-                        <span>{t('Supporting assets ({count})', { count: supportingAssets.length })}</span>
-                      </div>
-                      <div className="om-sa-supporting-list">
-                        {supportingAssets.map(asset => (
-                          <SupportingAssetRow
-                            key={asset.id}
-                            artifact={asset}
-                            onOpenArtifactId={onOpenArtifactId}
-                            onNotify={onNotify}
-                            onOpenInAssets={onOpenInAssets}
-                          />
-                        ))}
-                      </div>
-                    </div>
+                    <SupportingAssetsSection
+                      assets={supportingAssets}
+                      onOpenArtifactId={onOpenArtifactId}
+                      onNotify={onNotify}
+                      onOpenInAssets={onOpenInAssets}
+                    />
                   )}
                 </div>
               ) : null;
@@ -2294,8 +2404,8 @@ export function ExecutionTimeline({
               return (
                 <>
                   {turn.assistantItems.map(msg => {
-                    const cleanedContent = deliverableArtifacts.length > 0
-                      ? normalizeInternalJargon(stripRedundantDeliverableInlineLinks(msg.text, deliverableArtifacts), t)
+                    const cleanedContent = deliverableArtifacts.length || presentations.length
+                      ? normalizeInternalJargon(stripRedundantDeliverableInlineLinks(msg.text, [...deliverableArtifacts, ...presentations]), t)
                       : normalizeInternalJargon(msg.text, t);
                     return (
                       <article key={msg.id} className="om-sa-message" data-role="assistant">
@@ -2325,6 +2435,26 @@ export function ExecutionTimeline({
                           onOpenSettings={onOpenActionCardSettings}
                         />
                       ))}
+                    </div>
+                  )}
+
+                  {presentations.length > 0 && (
+                    <div className="om-sa-presented-assets">
+                      {presentations.map(artifact => {
+                        const name = artifact.filePath?.split(/[\\/]/).pop() || artifact.title;
+                        const label = [name, artifact.animation].filter(Boolean).join(' · ');
+                        return (
+                          <PreviewLink
+                            key={artifact.id}
+                            artifact={artifact}
+                            label={`${t('Open in Viewer')}: ${label}`}
+                            current={activeViewerArtifactId === artifact.id}
+                            onOpen={() => onOpenArtifactId(artifact.id)}
+                          >
+                            {label}
+                          </PreviewLink>
+                        );
+                      })}
                     </div>
                   )}
 
@@ -2572,6 +2702,7 @@ export function ExecutionTimeline({
         />
       ))}
     </div>
+    </PreviewLinkContext.Provider>
   );
 }
 

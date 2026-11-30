@@ -1,4 +1,4 @@
-import type { Model } from '../../../shared/gateway';
+import { isModelRunnableOnProvider, type Model } from '../../../shared/gateway';
 import { mediaEditorDestination, type StudioDestination } from './creativeStudios';
 import { sceneExamples, type SceneExample } from './sceneShowcase';
 import type { loadGateway } from './gatewayClient';
@@ -55,7 +55,6 @@ export function matchesStory(story: ModelStory, model: Model) {
 
 export function storyModels(story: ModelStory, catalog: Awaited<ReturnType<typeof loadGateway>> | undefined) {
   if (!catalog) return [];
-  const available = new Set(catalog.status.providers.filter(p => p.available && p.mediaEntitlement !== 'not-included').map(p => p.id));
   return catalog.models.filter(model => matchesStory(story, model))
-    .sort((a, b) => Number(available.has(b.provider)) - Number(available.has(a.provider)));
+    .sort((a, b) => Number(isModelRunnableOnProvider(b, catalog.status.providers)) - Number(isModelRunnableOnProvider(a, catalog.status.providers)));
 }

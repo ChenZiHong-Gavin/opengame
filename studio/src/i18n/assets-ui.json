@@ -296,6 +296,7 @@
     "{count} awaiting approval": "{count} 个待确认",
     "Task status unavailable": "状态更新失败",
     "OpenDesign rejected this request for the selected model. Choose another model or change the options, then try again.": "OpenDesign 拒绝了当前模型的这次请求。请换一个模型或调整参数后重试。",
+    "This model is no longer available on OpenDesign. Refresh models or choose another model.": "该模型在 OpenDesign 上已不可用。请刷新模型列表或换用其他模型。",
     "Your OpenDesign plan does not include this model. Choose another model or upgrade your plan.": "你的 OpenDesign 套餐不包含这个模型。请换一个模型或升级套餐。",
     "Your OpenDesign balance is too low for this request. Top up, then try again.": "OpenDesign 余额不足，充值后再试。",
     "OpenDesign media rate or concurrency limit reached. Wait for running tasks to finish, then try again.": "已达到 OpenDesign 媒体生成的频率或并发上限。请等进行中的任务结束后再试。",
@@ -305,6 +306,10 @@
     "OpenDesign could not complete this request. Try again later, and contact us if this keeps happening.": "OpenDesign 未能完成这次请求。请稍后重试，如果一直出现请联系我们。",
     "OpenDesign account request failed. Check your connection and sign in again if needed.": "OpenDesign 账号请求失败。请检查网络，必要时重新登录。",
     "Account media task failed. Check the original task before retrying.": "OpenDesign 生成任务失败。重试前请先查看原任务。",
+    "Account media task failed: the prompt or reference was blocked by content safety rules. Adjust your prompt or reference, then try again.": "OpenDesign 生成任务失败：提示词或参考素材未通过内容安全审核。请调整提示词或参考素材后重试。",
+    "Account media task failed: the model service is busy right now. Wait a moment and try again.": "OpenDesign 生成任务失败：当前模型服务较忙。请稍候片刻后再试。",
+    "Account media task failed: generation timed out on the model service. Try again or choose a faster model.": "OpenDesign 生成任务失败：模型服务生成超时。请重试或换用更快的模型。",
+    "Account media task failed: the generated output expired before download. Generate a new task to try again.": "OpenDesign 生成任务失败：生成结果在下载前已过期。请重新发起一次生成任务。",
     "Your OpenDesign sign-in is no longer accepted. Sign out, then sign in again.": "OpenDesign 登录已失效，请先退出再重新登录。",
     "OpenDesign accepted this task, but your sign-in was rejected while reading its result. Sign out, then sign in again, and check the original task before retrying.": "OpenDesign 已接收这个任务，但读取结果时登录已失效。请先退出再重新登录，并在重试前查看原任务。",
     "Account changed; the queued task was not submitted": "OpenDesign 账号已变更，排队中的任务没有提交。",
@@ -346,7 +351,10 @@
     "OpenDesign rejected this reference image because it exceeds the upload size limit.": "OpenDesign 拒绝了这张参考图，因为它的体积超过了上传上限。",
     "Could not prepare the reference image for upload because no compatible local image encoder is available.": "本地缺少兼容的图片编码器，无法为上传准备该参考图。",
     "The reference image with transparency could not be reduced within the OpenDesign upload limit without losing transparency.": "无法在不丢失透明通道的情况下将这张带透明底的参考图压缩到 OpenDesign 上传上限以内。",
-    "The reference image could not be reduced within the OpenDesign upload limit.": "无法将这张参考图压缩到 OpenDesign 上传上限以内。"
+    "The reference image could not be reduced within the OpenDesign upload limit.": "无法将这张参考图压缩到 OpenDesign 上传上限以内。",
+    "Local Codex status check timed out; retrying automatically": "本地 Codex 状态检查超时，正在自动重试",
+    "This model is no longer available on OpenDesign Cloud. Refresh models or choose another model.": "该模型在 OpenDesign Cloud 上已不可用。请刷新模型列表或换用其他模型。",
+    "This model does not support image editing.": "该模型不支持图片编辑。"
   },
   "ja": {
     "Follows first frame": "最初のフレームに合わせる",
@@ -380,7 +388,11 @@
     "OpenDesign rejected this reference image because it exceeds the upload size limit.": "アップロードサイズの上限を超えているため、OpenDesign はこの参照画像を拒否しました。",
     "Could not prepare the reference image for upload because no compatible local image encoder is available.": "互換性のあるローカル画像エンコーダーが利用できないため、アップロード用に参照画像を準備できませんでした。",
     "The reference image with transparency could not be reduced within the OpenDesign upload limit without losing transparency.": "透過情報を保持したまま、この透過付き参照画像を OpenDesign のアップロード上限以内に縮小できませんでした。",
-    "The reference image could not be reduced within the OpenDesign upload limit.": "この参照画像を OpenDesign のアップロード上限以内に縮小できませんでした。"
+    "The reference image could not be reduced within the OpenDesign upload limit.": "この参照画像を OpenDesign のアップロード上限以内に縮小できませんでした。",
+    "Local Codex status check timed out; retrying automatically": "ローカル Codex のステータス確認がタイムアウトしました。自動的に再試行しています",
+    "This model is no longer available on OpenDesign. Refresh models or choose another model.": "このモデルは OpenDesign で利用できなくなりました。モデル一覧を更新するか、別のモデルを選択してください。",
+    "This model is no longer available on OpenDesign Cloud. Refresh models or choose another model.": "このモデルは OpenDesign Cloud で利用できなくなりました。モデル一覧を更新するか、別のモデルを選択してください。",
+    "This model does not support image editing.": "このモデルは画像編集に対応していません。"
   },
   "ko": {
     "Follows first frame": "첫 프레임에 맞춤",
@@ -414,7 +426,11 @@
     "OpenDesign rejected this reference image because it exceeds the upload size limit.": "업로드 크기 한도를 초과하여 OpenDesign이 이 참조 이미지를 거부했습니다.",
     "Could not prepare the reference image for upload because no compatible local image encoder is available.": "호환되는 로컬 이미지 인코더가 없어 업로드용 참조 이미지를 준비할 수 없습니다.",
     "The reference image with transparency could not be reduced within the OpenDesign upload limit without losing transparency.": "투명도를 유지하면서 이 투명 배경 참조 이미지를 OpenDesign 업로드 한도 이내로 줄일 수 없습니다.",
-    "The reference image could not be reduced within the OpenDesign upload limit.": "이 참조 이미지를 OpenDesign 업로드 한도 이내로 줄일 수 없습니다."
+    "The reference image could not be reduced within the OpenDesign upload limit.": "이 참조 이미지를 OpenDesign 업로드 한도 이내로 줄일 수 없습니다.",
+    "Local Codex status check timed out; retrying automatically": "로컬 Codex 상태 확인 시간이 초과되었습니다. 자동으로 다시 시도합니다",
+    "This model is no longer available on OpenDesign. Refresh models or choose another model.": "이 모델은 OpenDesign에서 더 이상 사용할 수 없습니다. 모델 목록을 새로고침하거나 다른 모델을 선택하세요.",
+    "This model is no longer available on OpenDesign Cloud. Refresh models or choose another model.": "이 모델은 OpenDesign Cloud에서 더 이상 사용할 수 없습니다. 모델 목록을 새로고침하거나 다른 모델을 선택하세요.",
+    "This model does not support image editing.": "이 모델은 이미지 편집을 지원하지 않습니다."
   },
   "de": {
     "Follows first frame": "Wie das erste Bild",
@@ -448,7 +464,11 @@
     "OpenDesign rejected this reference image because it exceeds the upload size limit.": "OpenDesign hat dieses Referenzbild abgelehnt, da es das Upload-Größenlimit überschreitet.",
     "Could not prepare the reference image for upload because no compatible local image encoder is available.": "Das Referenzbild konnte nicht für den Upload vorbereitet werden, da kein kompatibler lokaler Bild-Encoder verfügbar ist.",
     "The reference image with transparency could not be reduced within the OpenDesign upload limit without losing transparency.": "Das Referenzbild mit Transparenz konnte ohne Verlust der Transparenz nicht unter das OpenDesign-Upload-Limit verkleinert werden.",
-    "The reference image could not be reduced within the OpenDesign upload limit.": "Das Referenzbild konnte nicht unter das OpenDesign-Upload-Limit verkleinert werden."
+    "The reference image could not be reduced within the OpenDesign upload limit.": "Das Referenzbild konnte nicht unter das OpenDesign-Upload-Limit verkleinert werden.",
+    "Local Codex status check timed out; retrying automatically": "Zeitüberschreitung bei der lokalen Codex-Statusprüfung; wird automatisch wiederholt",
+    "This model is no longer available on OpenDesign. Refresh models or choose another model.": "Dieses Modell ist auf OpenDesign nicht mehr verfügbar. Aktualisiere die Modellliste oder wähle ein anderes Modell.",
+    "This model is no longer available on OpenDesign Cloud. Refresh models or choose another model.": "Dieses Modell ist auf OpenDesign Cloud nicht mehr verfügbar. Aktualisiere die Modellliste oder wähle ein anderes Modell.",
+    "This model does not support image editing.": "Dieses Modell unterstützt keine Bildbearbeitung."
   },
   "fr": {
     "Follows first frame": "Selon la première image",
@@ -482,7 +502,11 @@
     "OpenDesign rejected this reference image because it exceeds the upload size limit.": "OpenDesign a refusé cette image de référence car elle dépasse la limite de taille de téléversement.",
     "Could not prepare the reference image for upload because no compatible local image encoder is available.": "Impossible de préparer l’image de référence pour le téléversement car aucun encodeur d’image local compatible n’est disponible.",
     "The reference image with transparency could not be reduced within the OpenDesign upload limit without losing transparency.": "L’image de référence transparente n’a pas pu être réduite sous la limite de téléversement d’OpenDesign sans perdre sa transparence.",
-    "The reference image could not be reduced within the OpenDesign upload limit.": "L’image de référence n’a pas pu être réduite sous la limite de téléversement d’OpenDesign."
+    "The reference image could not be reduced within the OpenDesign upload limit.": "L’image de référence n’a pas pu être réduite sous la limite de téléversement d’OpenDesign.",
+    "Local Codex status check timed out; retrying automatically": "La vérification d’état de Codex local a expiré ; nouvelle tentative automatique",
+    "This model is no longer available on OpenDesign. Refresh models or choose another model.": "Ce modèle n’est plus disponible sur OpenDesign. Actualisez les modèles ou choisissez un autre modèle.",
+    "This model is no longer available on OpenDesign Cloud. Refresh models or choose another model.": "Ce modèle n’est plus disponible sur OpenDesign Cloud. Actualisez les modèles ou choisissez un autre modèle.",
+    "This model does not support image editing.": "Ce modèle ne prend pas en charge la retouche d’image."
   },
   "ru": {
     "Follows first frame": "По первому кадру",
@@ -516,7 +540,11 @@
     "OpenDesign rejected this reference image because it exceeds the upload size limit.": "OpenDesign отклонил это референсное изображение, так как оно превышает лимит размера загрузки.",
     "Could not prepare the reference image for upload because no compatible local image encoder is available.": "Не удалось подготовить референсное изображение к загрузке, так как отсутствует совместимый локальный кодировщик изображений.",
     "The reference image with transparency could not be reduced within the OpenDesign upload limit without losing transparency.": "Не удалось уменьшить референсное изображение с прозрачностью до лимита загрузки OpenDesign без потери прозрачности.",
-    "The reference image could not be reduced within the OpenDesign upload limit.": "Не удалось уменьшить референсное изображение до лимита загрузки OpenDesign."
+    "The reference image could not be reduced within the OpenDesign upload limit.": "Не удалось уменьшить референсное изображение до лимита загрузки OpenDesign.",
+    "Local Codex status check timed out; retrying automatically": "Время проверки состояния локального Codex истекло; выполняется автоматический повтор",
+    "This model is no longer available on OpenDesign. Refresh models or choose another model.": "Эта модель больше недоступна в OpenDesign. Обновите список моделей или выберите другую модель.",
+    "This model is no longer available on OpenDesign Cloud. Refresh models or choose another model.": "Эта модель больше недоступна в OpenDesign Cloud. Обновите список моделей или выберите другую модель.",
+    "This model does not support image editing.": "Эта модель не поддерживает редактирование изображений."
   },
   "es": {
     "Follows first frame": "Según el primer fotograma",
@@ -550,7 +578,11 @@
     "OpenDesign rejected this reference image because it exceeds the upload size limit.": "OpenDesign rechazó esta imagen de referencia porque supera el límite de tamaño de carga.",
     "Could not prepare the reference image for upload because no compatible local image encoder is available.": "No se pudo preparar la imagen de referencia para la carga porque no hay ningún codificador de imágenes local compatible disponible.",
     "The reference image with transparency could not be reduced within the OpenDesign upload limit without losing transparency.": "No se pudo reducir la imagen de referencia con transparencia por debajo del límite de carga de OpenDesign sin perder la transparencia.",
-    "The reference image could not be reduced within the OpenDesign upload limit.": "No se pudo reducir la imagen de referencia por debajo del límite de carga de OpenDesign."
+    "The reference image could not be reduced within the OpenDesign upload limit.": "No se pudo reducir la imagen de referencia por debajo del límite de carga de OpenDesign.",
+    "Local Codex status check timed out; retrying automatically": "Se agotó el tiempo de comprobación de estado de Codex local; reintentando automáticamente",
+    "This model is no longer available on OpenDesign. Refresh models or choose another model.": "Este modelo ya no está disponible en OpenDesign. Actualiza los modelos o elige otro modelo.",
+    "This model is no longer available on OpenDesign Cloud. Refresh models or choose another model.": "Este modelo ya no está disponible en OpenDesign Cloud. Actualiza los modelos o elige otro modelo.",
+    "This model does not support image editing.": "Este modelo no admite la edición de imágenes."
   },
   "pt-BR": {
     "Follows first frame": "Conforme o primeiro quadro",
@@ -584,7 +616,11 @@
     "OpenDesign rejected this reference image because it exceeds the upload size limit.": "O OpenDesign rejeitou esta imagem de referência porque ela excede o limite de tamanho de envio.",
     "Could not prepare the reference image for upload because no compatible local image encoder is available.": "Não foi possível preparar a imagem de referência para envio porque nenhum codificador de imagem local compatível está disponível.",
     "The reference image with transparency could not be reduced within the OpenDesign upload limit without losing transparency.": "Não foi possível reduzir a imagem de referência com transparência para dentro do limite de envio do OpenDesign sem perder a transparência.",
-    "The reference image could not be reduced within the OpenDesign upload limit.": "Não foi possível reduzir a imagem de referência para dentro do limite de envio do OpenDesign."
+    "The reference image could not be reduced within the OpenDesign upload limit.": "Não foi possível reduzir a imagem de referência para dentro do limite de envio do OpenDesign.",
+    "Local Codex status check timed out; retrying automatically": "A verificação de status do Codex local atingiu o tempo limite; tentando novamente automaticamente",
+    "This model is no longer available on OpenDesign. Refresh models or choose another model.": "Este modelo não está mais disponível no OpenDesign. Atualize os modelos ou escolha outro modelo.",
+    "This model is no longer available on OpenDesign Cloud. Refresh models or choose another model.": "Este modelo não está mais disponível no OpenDesign Cloud. Atualize os modelos ou escolha outro modelo.",
+    "This model does not support image editing.": "Este modelo não oferece suporte à edição de imagens."
   },
   "it": {
     "Follows first frame": "Come il primo fotogramma",
@@ -618,7 +654,11 @@
     "OpenDesign rejected this reference image because it exceeds the upload size limit.": "OpenDesign ha rifiutato questa immagine di riferimento perché supera il limite di dimensione di caricamento.",
     "Could not prepare the reference image for upload because no compatible local image encoder is available.": "Impossibile preparare l’immagine di riferimento per il caricamento perché non è disponibile alcun codificatore di immagini locale compatibile.",
     "The reference image with transparency could not be reduced within the OpenDesign upload limit without losing transparency.": "Non è stato possibile ridurre l’immagine di riferimento con trasparenza entro il limite di caricamento di OpenDesign senza perdere la trasparenza.",
-    "The reference image could not be reduced within the OpenDesign upload limit.": "Non è stato possibile ridurre l’immagine di riferimento entro il limite di caricamento di OpenDesign."
+    "The reference image could not be reduced within the OpenDesign upload limit.": "Non è stato possibile ridurre l’immagine di riferimento entro il limite di caricamento di OpenDesign.",
+    "Local Codex status check timed out; retrying automatically": "Controllo dello stato di Codex locale scaduto; nuovo tentativo automatico in corso",
+    "This model is no longer available on OpenDesign. Refresh models or choose another model.": "Questo modello non è più disponibile su OpenDesign. Aggiorna i modelli o scegli un altro modello.",
+    "This model is no longer available on OpenDesign Cloud. Refresh models or choose another model.": "Questo modello non è più disponibile su OpenDesign Cloud. Aggiorna i modelli o scegli un altro modello.",
+    "This model does not support image editing.": "Questo modello non supporta la modifica delle immagini."
   },
   "tr": {
     "Follows first frame": "İlk kareye göre",
@@ -652,6 +692,10 @@
     "OpenDesign rejected this reference image because it exceeds the upload size limit.": "OpenDesign, yükleme boyutu sınırını aştığı için bu referans görseli reddetti.",
     "Could not prepare the reference image for upload because no compatible local image encoder is available.": "Uyumlu bir yerel görüntü kodlayıcı bulunmadığından referans görsel yükleme için hazırlanamadı.",
     "The reference image with transparency could not be reduced within the OpenDesign upload limit without losing transparency.": "Şeffaflık içeren referans görsel, şeffaflığını kaybetmeden OpenDesign yükleme sınırının altına küçültülemedi.",
-    "The reference image could not be reduced within the OpenDesign upload limit.": "Referans görsel OpenDesign yükleme sınırının altına küçültülemedi."
+    "The reference image could not be reduced within the OpenDesign upload limit.": "Referans görsel OpenDesign yükleme sınırının altına küçültülemedi.",
+    "Local Codex status check timed out; retrying automatically": "Yerel Codex durum denetimi zaman aşımına uğradı; otomatik olarak yeniden deneniyor",
+    "This model is no longer available on OpenDesign. Refresh models or choose another model.": "Bu model artık OpenDesign üzerinde kullanılamıyor. Modelleri yenileyin veya başka bir model seçin.",
+    "This model is no longer available on OpenDesign Cloud. Refresh models or choose another model.": "Bu model artık OpenDesign Cloud üzerinde kullanılamıyor. Modelleri yenileyin veya başka bir model seçin.",
+    "This model does not support image editing.": "Bu model görsel düzenlemeyi desteklemiyor."
   }
 }

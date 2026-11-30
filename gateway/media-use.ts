@@ -164,7 +164,7 @@ export async function balanceLowTopupForJob(
 
 type MediaProviderLike = Pick<ProviderState, 'id' | 'available'> & Partial<Pick<ProviderState, 'mediaEntitlement'>>;
 type SetupProviderLike = Pick<ProviderState, 'id' | 'available' | 'configured' | 'verification'>
-  & Partial<Pick<ProviderState, 'mediaEntitlement' | 'plan'>>;
+  & Partial<Pick<ProviderState, 'mediaEntitlement' | 'plan' | 'entitledModelIds'>>;
 
 export function isMediaProviderUsable(provider: MediaProviderLike): boolean {
   return Boolean(provider.available && !(provider.id === 'account' && provider.mediaEntitlement === 'not-included'));
@@ -220,7 +220,7 @@ export async function mediaUse(
     const modality = typeof args.modality === 'string' && ['image', 'video', 'audio'].includes(args.modality)
       ? args.modality as Modality
       : undefined;
-    const entry = resolveMediaSetupEntry(providers, modality ? { modality, capabilities: status.capabilities } : undefined);
+    const entry = resolveMediaSetupEntry(providers, { ...(modality ? { modality } : {}), capabilities: status.capabilities });
     const telemetryEnabled = telemetryEnabledFor(rootDirectory, tracking);
     const studioId = args.projectId ? 'motion' : 'unknown';
     const effectiveModality: MonetizationModality = modality ?? 'all';

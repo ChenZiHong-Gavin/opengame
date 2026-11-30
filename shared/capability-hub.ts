@@ -247,6 +247,8 @@ export type SuperAgentHandoffPayload = {
   newChat?: boolean;
   /** Auto-send only while this existing conversation is open. */
   existingChatId?: string;
+  /** Route to `existingChatId` when another view is showing, instead of dropping the handoff. */
+  openExistingChat?: boolean;
 };
 
 export function capabilityRefToAttachment(ref: CapabilityResourceRef): SuperAgentResourceAttachment | null {

@@ -1,6 +1,7 @@
 import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { currentProductId } from '../../../shared/product-identity';
 import type { AccountSummary } from '../../../shared/provider-directory';
 import type {
   WebPublicationRecord,
@@ -42,6 +43,40 @@ export interface WebPublishPopoverProps {
 }
 
 type ActiveOp = WebPublishMode | 'stop' | null;
+type PublishNoticeState = 'ready_to_copy' | 'copied' | null;
+
+export function buildShareOnXUrl(
+  url: string,
+  options: { title?: string; targetKind: WebPublishTargetKind },
+): string {
+  const cleanTitle = options.title?.trim();
+  const hashtag = options.targetKind === 'game' || currentProductId() === 'opengame' ? '#OpenGame' : '#OpenMotion';
+  const text = options.targetKind === 'game'
+    ? cleanTitle
+      ? `Play "${cleanTitle}" — made with ${hashtag}`
+      : `Play my new game — made with ${hashtag}`
+    : cleanTitle
+      ? `Check out "${cleanTitle}" — made with ${hashtag}`
+      : `Check out what I made with ${hashtag}`;
+  const intent = new URL('https://x.com/intent/tweet');
+  intent.searchParams.set('text', text);
+  intent.searchParams.set('url', url);
+  return intent.toString();
+}
+
+function formatPublishError(err: unknown, fallback: string, t: (key: string) => string): string {
+  if (err instanceof WebPublishApiError && err.code === 'NETWORK_ERROR') {
+    return t('Could not reach the local OpenMotion service. Make sure the server is running and refresh the page.');
+  }
+  return err instanceof Error ? err.message : fallback;
+}
+
+function formatCompactBytes(bytes: number): string {
+  if (bytes < 1024 * 1024) {
+    return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  }
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
 
 function mergePublicationStatus(
   prev: WebPublishStatusResponse | null,
@@ -52,6 +87,7 @@ function mergePublicationStatus(
 ): WebPublishStatusResponse {
   const previousList = prev?.publications ?? [];
   const nextList = [publication, ...previousList.filter(item => item.filePath !== publication.filePath)];
+  const optimization = publication.optimization ?? prev?.optimization;
   return {
     ...(prev ?? {}),
     targetKind: prev?.targetKind ?? targetKind,
@@ -63,6 +99,7 @@ function mergePublicationStatus(
     fileCount: publication.fileCount,
     totalBytes: publication.totalBytes,
     bundledAssetCount: publication.bundledAssetCount ?? prev?.bundledAssetCount ?? 0,
+    ...(optimization ? { optimization } : {}),
     publications: nextList,
     deployments: nextList,
     active: publication,
@@ -98,7 +135,7 @@ export function WebPublishPopover({
   onCopyUrl,
   onOpenAccount,
 }: WebPublishPopoverProps) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const [open, setOpenState] = useState(false);
   // Opening the popover is the share intent; the operations below report their observed results.
   const openRef = useRef(false);
@@ -119,6 +156,7 @@ export function WebPublishPopover({
   const [authBusy, setAuthBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  const [publishNotice, setPublishNotice] = useState<PublishNoticeState>(null);
   const [prepublishEnabled, setPrepublishEnabled] = useState(true);
   const currentTargetKey = `${targetKind}:${targetId}:${filePath ?? ''}`;
   const deployAfterSignInTargetRef = useRef<string | null>(null);
@@ -132,6 +170,7 @@ export function WebPublishPopover({
     setError(null);
     setPrepublishEnabled(true);
     setCopied(false);
+    setPublishNotice(null);
   }, [targetKind, targetId, filePath]);
 
   useEffect(() => {
@@ -158,42 +197,62 @@ export function WebPublishPopover({
       });
       setStatus(next);
     } catch (err) {
-      setError(err instanceof Error ? err.message : t('Could not check share status'));
+      setError(formatPublishError(err, t('Could not check share status'), t));
     } finally {
       setLoading(false);
     }
   }, [embedUrl, filePath, sourcePath, t, targetId, targetKind, title]);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      setPublishNotice(null);
+      return;
+    }
     void refreshAccount();
     void refreshStatus(false);
   }, [open, targetId, filePath, revisionKey, refreshAccount, refreshStatus]);
 
   const copyUrl = useCallback(async (url: string, notifyUser = true) => {
+    let copiedLink = false;
     try {
       if (notifyUser && onCopyUrl) {
         await onCopyUrl(url);
+        copiedLink = true;
       } else {
+        if (!navigator.clipboard?.writeText) {
+          throw new Error('Clipboard API unavailable');
+        }
         await navigator.clipboard.writeText(url);
+        copiedLink = true;
         if (notifyUser) onNotify?.(t('Share link copied'), 'info');
       }
+    } catch {
+      copiedLink = false;
+    }
+
+    if (copiedLink) {
       setCopied(true);
+      setPublishNotice(prev => (prev === 'ready_to_copy' ? 'copied' : prev));
       if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current);
       copiedTimerRef.current = setTimeout(() => setCopied(false), 2000);
       // A copy that follows a publish is part of that publish result.
-      if (notifyUser) reportPublish('copy_link', 'success');
+      if (notifyUser) reportPublish('copy_link', 'success', { copied: true });
       return true;
-    } catch {
-      if (notifyUser) { reportPublish('copy_link', 'failure'); onNotify?.(t('Could not copy share link'), 'error'); }
-      return false;
     }
+
+    setCopied(false);
+    if (notifyUser) {
+      reportPublish('copy_link', 'failure', { copied: false });
+      onNotify?.(t('Could not copy share link'), 'error');
+    }
+    return false;
   }, [onCopyUrl, onNotify, reportPublish, t]);
 
   const runMutation = useCallback(async (op: Exclude<ActiveOp, null>, copyOnSuccess = false) => {
     if (activeOp) return;
     setActiveOp(op);
     setError(null);
+    setPublishNotice(null);
     try {
       if (op === 'stop') {
         const stopped = await webPublishClient.unpublish(targetKind, targetId, { filePath, sourcePath, embedUrl });
@@ -222,15 +281,19 @@ export function WebPublishPopover({
 
       const copiedLink = Boolean(published.url && copyOnSuccess) && await copyUrl(published.url!, false);
       reportPublish(op, 'success', { copied: copiedLink });
-      if (published.url && copyOnSuccess) {
+      if (copiedLink) {
+        setPublishNotice('copied');
         onNotify?.(t('Deployed and copied share link'), 'info');
+      } else if (published.url && copyOnSuccess) {
+        setPublishNotice('ready_to_copy');
+        onNotify?.(t('Published — click Copy share link'), 'info');
       } else if (op === 'resume') {
         onNotify?.(t('Share link reopened'), 'info');
       } else {
         onNotify?.(t('Cloud preview link updated'), 'info');
       }
     } catch (err) {
-      const msg = err instanceof Error ? err.message : t('Cloud share operation failed');
+      const msg = formatPublishError(err, t('Cloud share operation failed'), t);
       setError(msg);
       const authRequired = err instanceof WebPublishApiError && (err.status === 401 || err.code === 'AUTH_REQUIRED');
       reportPublish(op, 'failure', { error_kind: authRequired ? 'auth_required' : err instanceof WebPublishApiError && err.status === 409 ? 'conflict' : 'other' });
@@ -320,6 +383,10 @@ export function WebPublishPopover({
 
   const fileCount = status?.fileCount ?? pub?.fileCount ?? 0;
   const bundledAssetCount = status?.bundledAssetCount ?? pub?.bundledAssetCount ?? 0;
+  const optimization = status?.optimization ?? pub?.optimization ?? null;
+  const showOptimizationSummary = Boolean(
+    optimization && (optimization.originalFileCount > fileCount || optimization.savedBytes >= 1024),
+  );
 
   return (
     <Popover
@@ -417,6 +484,17 @@ export function WebPublishPopover({
             </Button>
           </div>
 
+          {isPublished && pub?.url && publishNotice && (
+            <div className="om-web-publish-confirm" role="status" data-state={publishNotice}>
+              <RemixIcon name="checkbox-circle-line" size={14} />
+              <span>
+                {publishNotice === 'ready_to_copy'
+                  ? t('Published! Click below to copy your share link.')
+                  : t('Published and share link copied.')}
+              </span>
+            </div>
+          )}
+
           {isPublished && pub?.url && (
             <div className="om-web-publish-url-row">
               <RemixIcon name="link" size={13} />
@@ -454,6 +532,15 @@ export function WebPublishPopover({
                   <RemixIcon name={copied ? 'check-line' : 'link'} size={15} />
                   <span>{t(copied ? 'Share link copied' : 'Copy share link')}</span>
                 </Button>
+                <a
+                  className="om-web-publish-full om-web-publish-x-link"
+                  href={buildShareOnXUrl(pub.url, { title: title || status?.title || pub.name, targetKind })}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  <RemixIcon name="share-forward-line" size={15} />
+                  <span>{t('Share on X')}</span>
+                </a>
                 {status?.freshness === 'outdated' && (
                   <Button
                     variant="ghost"
@@ -555,6 +642,15 @@ export function WebPublishPopover({
                 <RemixIcon name={copied ? 'check-line' : 'link'} size={15} />
                 <span>{t(copied ? 'Share link copied' : 'Copy share link')}</span>
               </Button>
+              <a
+                className="om-web-publish-full om-web-publish-x-link"
+                href={buildShareOnXUrl(pub.url, { title: title || status?.title || pub.name, targetKind })}
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                <RemixIcon name="share-forward-line" size={15} />
+                <span>{t('Share on X')}</span>
+              </a>
             </>
           )}
 
@@ -638,6 +734,21 @@ export function WebPublishPopover({
             )}
           </div>
         </>
+      )}
+
+      {showOptimizationSummary && optimization && (
+        <div className="om-web-publish-opt-summary">
+          <RemixIcon name="sparkling-line" size={13} />
+          <span>
+            {t('Optimized · {from} → {to} files', {
+              from: optimization.originalFileCount.toLocaleString(locale),
+              to: fileCount.toLocaleString(locale),
+            })}
+            {optimization.savedBytes >= 1024
+              ? ` · ${t('Saved {size}', { size: formatCompactBytes(optimization.savedBytes) })}`
+              : ''}
+          </span>
+        </div>
       )}
 
       {status && (

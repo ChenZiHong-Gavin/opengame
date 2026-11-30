@@ -2,9 +2,14 @@ import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
 import { open, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { loadFontParser, prepareFont, readFontFile } from './studio-fonts.ts';
+import { loadFontParser, prepareFont, readFontFile, type FontMetadata } from './studio-fonts.ts';
 
 export const isFontFilePath = (filename: string) => /\.(?:ttf|otf|ttc|woff2?)$/i.test(filename);
+
+export function importedFontDeclaration(font: Pick<FontMetadata, 'family' | 'weight' | 'style'>, relativePath: string) {
+  const cssString = (value: string) => JSON.stringify(value).replace(/</g, '\\3c ');
+  return `@font-face { font-family: ${cssString(font.family)}; src: url(${cssString(relativePath)}); font-weight: ${font.weight}; font-style: ${font.style}; }`;
+}
 
 /** Prepare font bytes and optional license in staging; the caller owns the project transaction. */
 export async function prepareImportedFont(staged: string, licensePath: string | undefined, assetId: string, staging: string, runtimeRoot: string, fontPath: string) {
@@ -32,7 +37,6 @@ export async function prepareImportedFont(staged: string, licensePath: string | 
     license = { path: `assets/fonts/${assetId}.license.txt`, sha256: createHash('sha256').update(bytes).digest('hex') };
     changes.push({ path: license.path, source });
   }
-  const cssString = (value: string) => JSON.stringify(value).replace(/</g, '\\3c ');
-  const fontFaceCss = `@font-face { font-family: ${cssString(font.family)}; src: url(${cssString(relative)}); font-weight: ${font.weight}; font-style: ${font.style}; }`;
+  const fontFaceCss = importedFontDeclaration(font, relative);
   return { changes, path: relative, mimeType: `font/${format}`, font, fontFaceCss, ...(license ? { license } : {}) };
 }

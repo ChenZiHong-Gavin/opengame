@@ -100,7 +100,16 @@
     "Publish HTML prototypes, games, and pages to live Open Design Cloud links": "将 HTML 原型、游戏与网页发布到 Open Design 云端分享链接",
     "Publish any HTML-expressed OpenMotion work (Design Studio pages, playable games, Motion HTML bundles, or standalone HTML files) directly to Open Design Cloud using your signed-in account, producing a unique HTTPS share URL that can be updated, paused, or resumed via MCP or Studio.": "使用已登录的 OpenDesign 账号将任意以 HTML 表达的 OpenMotion 作品（Design 页面、可玩游戏、Motion HTML 包或独立 HTML 文件）直接发布到 Open Design 云端，生成唯一 HTTPS 分享链接，并支持通过 MCP 或 Studio 更新、暂停与恢复。",
     "Up to date": "已是最新",
-    "Changes pending": "有待发布更新"
+    "Changes pending": "有待发布更新",
+    "Local update notice": "本地版本更新提示",
+    "Update available": "有新版本可用",
+    "Update": "一键更新",
+    "Updating…": "正在更新…",
+    "Restart to apply": "重启生效",
+    "Updated to the latest version. Restart the local server to finish.": "已更新至最新版本，重启本地服务即可生效。",
+    "Copy update command": "复制更新命令",
+    "Copied update command: {command}": "已复制更新命令：{command}",
+    "Could not apply update automatically. Copy and run \"{command}\" in your checkout.": "无法自动应用更新，请复制并在项目目录运行 \"{command}\"。"
   },
   "ja": {
     "Window controls": "ウィンドウ操作",
@@ -203,7 +212,16 @@
     "Publish HTML prototypes, games, and pages to live Open Design Cloud links": "HTML プロトタイプ・ゲーム・ページを Open Design Cloud のライブ共有リンクへ公開",
     "Publish any HTML-expressed OpenMotion work (Design Studio pages, playable games, Motion HTML bundles, or standalone HTML files) directly to Open Design Cloud using your signed-in account, producing a unique HTTPS share URL that can be updated, paused, or resumed via MCP or Studio.": "サインイン済みのアカウントで HTML ベースの OpenMotion 作品（Design ページ、ゲーム、Motion HTML、単体 HTML ファイル）を Open Design Cloud に公開し、MCP や Studio から更新・停止・再開できる一意の HTTPS 共有 URL を発行します。",
     "Up to date": "最新です",
-    "Changes pending": "未反映の変更あり"
+    "Changes pending": "未反映の変更あり",
+    "Local update notice": "ローカルアップデート通知",
+    "Update available": "新しいバージョンがあります",
+    "Update": "アップデート",
+    "Updating…": "更新中…",
+    "Restart to apply": "再起動して適用",
+    "Updated to the latest version. Restart the local server to finish.": "最新バージョンに更新しました。ローカルサーバーを再起動して完了してください。",
+    "Copy update command": "更新コマンドをコピー",
+    "Copied update command: {command}": "更新コマンドをコピーしました：{command}",
+    "Could not apply update automatically. Copy and run \"{command}\" in your checkout.": "自動更新できませんでした。チェックアウト先で \"{command}\" をコピーして実行してください。"
   },
   "ko": {
     "Window controls": "창 컨트롤",
@@ -306,7 +324,16 @@
     "Publish HTML prototypes, games, and pages to live Open Design Cloud links": "HTML 프로토타입, 게임 및 페이지를 Open Design Cloud 라이브 공유 링크로 게시",
     "Publish any HTML-expressed OpenMotion work (Design Studio pages, playable games, Motion HTML bundles, or standalone HTML files) directly to Open Design Cloud using your signed-in account, producing a unique HTTPS share URL that can be updated, paused, or resumed via MCP or Studio.": "로그인된 계정으로 HTML로 표현된 모든 OpenMotion 작업(Design 페이지, 게임, Motion HTML 번들, 독립 HTML 파일)을 Open Design Cloud에 게시해 MCP 또는 Studio에서 업데이트, 일시 중지 또는 재개할 수 있는 고유한 HTTPS 공유 URL을 생성합니다.",
     "Up to date": "최신 상태",
-    "Changes pending": "변경 사항 대기 중"
+    "Changes pending": "변경 사항 대기 중",
+    "Local update notice": "로컬 업데이트 알림",
+    "Update available": "새 버전 사용 가능",
+    "Update": "업데이트",
+    "Updating…": "업데이트 중…",
+    "Restart to apply": "재시작하여 적용",
+    "Updated to the latest version. Restart the local server to finish.": "최신 버전으로 업데이트되었습니다. 로컬 서버를 재시작하여 완료하세요.",
+    "Copy update command": "업데이트 명령 복사",
+    "Copied update command: {command}": "업데이트 명령을 복사했습니다: {command}",
+    "Could not apply update automatically. Copy and run \"{command}\" in your checkout.": "자동 업데이트를 적용할 수 없습니다. 체크아웃 폴더에서 \"{command}\"를 복사해 실행하세요."
   },
   "de": {
     "Window controls": "Fenstersteuerung",
@@ -409,7 +436,16 @@
     "Publish HTML prototypes, games, and pages to live Open Design Cloud links": "HTML-Prototypen, Spiele und Seiten als Live-Freigabelinks in Open Design Cloud veröffentlichen",
     "Publish any HTML-expressed OpenMotion work (Design Studio pages, playable games, Motion HTML bundles, or standalone HTML files) directly to Open Design Cloud using your signed-in account, producing a unique HTTPS share URL that can be updated, paused, or resumed via MCP or Studio.": "Veröffentlichen Sie beliebige HTML-basierte OpenMotion-Werke (Design-Seiten, Spiele, Motion-HTML-Pakete oder eigenständige HTML-Dateien) mit Ihrem Konto direkt in der Open Design Cloud und erhalten Sie eine eindeutige HTTPS-URL für MCP und Studio.",
     "Up to date": "Aktuell",
-    "Changes pending": "Änderungen ausstehend"
+    "Changes pending": "Änderungen ausstehend",
+    "Local update notice": "Lokaler Update-Hinweis",
+    "Update available": "Update verfügbar",
+    "Update": "Aktualisieren",
+    "Updating…": "Wird aktualisiert…",
+    "Restart to apply": "Neu starten zum Anwenden",
+    "Updated to the latest version. Restart the local server to finish.": "Auf die neueste Version aktualisiert. Starte den lokalen Server neu, um abzuschließen.",
+    "Copy update command": "Update-Befehl kopieren",
+    "Copied update command: {command}": "Update-Befehl kopiert: {command}",
+    "Could not apply update automatically. Copy and run \"{command}\" in your checkout.": "Das Update konnte nicht automatisch angewendet werden. Kopiere \"{command}\" und führe es in deinem Checkout aus."
   },
   "fr": {
     "Window controls": "Contrôles de fenêtre",
@@ -512,7 +548,16 @@
     "Publish HTML prototypes, games, and pages to live Open Design Cloud links": "Publier des prototypes HTML, jeux et pages vers des liens de partage Open Design Cloud",
     "Publish any HTML-expressed OpenMotion work (Design Studio pages, playable games, Motion HTML bundles, or standalone HTML files) directly to Open Design Cloud using your signed-in account, producing a unique HTTPS share URL that can be updated, paused, or resumed via MCP or Studio.": "Publiez toute création OpenMotion basée sur HTML (pages Design, jeux jouables, paquets Motion HTML ou fichiers HTML autonomes) sur Open Design Cloud avec votre compte connecté, en générant une URL HTTPS unique gérable via MCP ou Studio.",
     "Up to date": "À jour",
-    "Changes pending": "Modifications en attente"
+    "Changes pending": "Modifications en attente",
+    "Local update notice": "Notification de mise à jour locale",
+    "Update available": "Mise à jour disponible",
+    "Update": "Mettre à jour",
+    "Updating…": "Mise à jour…",
+    "Restart to apply": "Redémarrer pour appliquer",
+    "Updated to the latest version. Restart the local server to finish.": "Mis à jour vers la dernière version. Redémarrez le serveur local pour terminer.",
+    "Copy update command": "Copier la commande de mise à jour",
+    "Copied update command: {command}": "Commande de mise à jour copiée : {command}",
+    "Could not apply update automatically. Copy and run \"{command}\" in your checkout.": "Impossible d’appliquer la mise à jour automatiquement. Copiez et exécutez \"{command}\" dans votre dépôt."
   },
   "ru": {
     "Window controls": "Управление окном",
@@ -615,7 +660,16 @@
     "Publish HTML prototypes, games, and pages to live Open Design Cloud links": "Публикация HTML-прототипов, игр и страниц в Open Design Cloud",
     "Publish any HTML-expressed OpenMotion work (Design Studio pages, playable games, Motion HTML bundles, or standalone HTML files) directly to Open Design Cloud using your signed-in account, producing a unique HTTPS share URL that can be updated, paused, or resumed via MCP or Studio.": "Публикуйте любые HTML-проекты OpenMotion (страницы Design, игры, HTML-пакеты Motion или отдельные HTML-файлы) в Open Design Cloud под своей учетной записью с уникальной HTTPS-ссылкой и управлением через MCP и Studio.",
     "Up to date": "Актуально",
-    "Changes pending": "Есть обновления"
+    "Changes pending": "Есть обновления",
+    "Local update notice": "Уведомление о локальном обновлении",
+    "Update available": "Доступно обновление",
+    "Update": "Обновить",
+    "Updating…": "Обновление…",
+    "Restart to apply": "Перезапустите для применения",
+    "Updated to the latest version. Restart the local server to finish.": "Обновлено до последней версии. Перезапустите локальный сервер для завершения.",
+    "Copy update command": "Скопировать команду обновления",
+    "Copied update command: {command}": "Команда обновления скопирована: {command}",
+    "Could not apply update automatically. Copy and run \"{command}\" in your checkout.": "Не удалось применить обновление автоматически. Скопируйте и выполните \"{command}\" в каталоге проекта."
   },
   "es": {
     "Window controls": "Controles de ventana",
@@ -718,7 +772,16 @@
     "Publish HTML prototypes, games, and pages to live Open Design Cloud links": "Publicar prototipos HTML, juegos y páginas en enlaces compartidos de Open Design Cloud",
     "Publish any HTML-expressed OpenMotion work (Design Studio pages, playable games, Motion HTML bundles, or standalone HTML files) directly to Open Design Cloud using your signed-in account, producing a unique HTTPS share URL that can be updated, paused, or resumed via MCP or Studio.": "Publica cualquier obra HTML de OpenMotion (páginas de Design, juegos, paquetes Motion HTML o archivos HTML independientes) en Open Design Cloud con tu cuenta conectada y una URL HTTPS única gestionable desde MCP o Studio.",
     "Up to date": "Actualizado",
-    "Changes pending": "Cambios pendientes"
+    "Changes pending": "Cambios pendientes",
+    "Local update notice": "Aviso de actualización local",
+    "Update available": "Actualización disponible",
+    "Update": "Actualizar",
+    "Updating…": "Actualizando…",
+    "Restart to apply": "Reinicia para aplicar",
+    "Updated to the latest version. Restart the local server to finish.": "Actualizado a la última versión. Reinicia el servidor local para terminar.",
+    "Copy update command": "Copiar comando de actualización",
+    "Copied update command: {command}": "Comando de actualización copiado: {command}",
+    "Could not apply update automatically. Copy and run \"{command}\" in your checkout.": "No se pudo aplicar la actualización automáticamente. Copia y ejecuta \"{command}\" en tu repositorio."
   },
   "pt-BR": {
     "Window controls": "Controles da janela",
@@ -821,7 +884,16 @@
     "Publish HTML prototypes, games, and pages to live Open Design Cloud links": "Publicar protótipos HTML, jogos e páginas em links ao vivo no Open Design Cloud",
     "Publish any HTML-expressed OpenMotion work (Design Studio pages, playable games, Motion HTML bundles, or standalone HTML files) directly to Open Design Cloud using your signed-in account, producing a unique HTTPS share URL that can be updated, paused, or resumed via MCP or Studio.": "Publique qualquer criação HTML do OpenMotion (páginas Design, jogos, pacotes Motion HTML ou arquivos HTML) diretamente no Open Design Cloud com sua conta conectada e uma URL HTTPS exclusiva gerenciável via MCP ou Studio.",
     "Up to date": "Atualizado",
-    "Changes pending": "Alterações pendentes"
+    "Changes pending": "Alterações pendentes",
+    "Local update notice": "Aviso de atualização local",
+    "Update available": "Atualização disponível",
+    "Update": "Atualizar",
+    "Updating…": "Atualizando…",
+    "Restart to apply": "Reinicie para aplicar",
+    "Updated to the latest version. Restart the local server to finish.": "Atualizado para a versão mais recente. Reinicie o servidor local para concluir.",
+    "Copy update command": "Copiar comando de atualização",
+    "Copied update command: {command}": "Comando de atualização copiado: {command}",
+    "Could not apply update automatically. Copy and run \"{command}\" in your checkout.": "Não foi possível aplicar a atualização automaticamente. Copie e execute \"{command}\" no seu checkout."
   },
   "it": {
     "Window controls": "Controlli finestra",
@@ -924,7 +996,16 @@
     "Publish HTML prototypes, games, and pages to live Open Design Cloud links": "Pubblica prototipi HTML, giochi e pagine su link di condivisione Open Design Cloud",
     "Publish any HTML-expressed OpenMotion work (Design Studio pages, playable games, Motion HTML bundles, or standalone HTML files) directly to Open Design Cloud using your signed-in account, producing a unique HTTPS share URL that can be updated, paused, or resumed via MCP or Studio.": "Pubblica qualsiasi opera OpenMotion espressa in HTML (pagine Design, giochi, pacchetti Motion HTML o file HTML) su Open Design Cloud con il tuo account connesso e un URL HTTPS univoco gestibile da MCP o Studio.",
     "Up to date": "Aggiornato",
-    "Changes pending": "Modifiche in sospeso"
+    "Changes pending": "Modifiche in sospeso",
+    "Local update notice": "Avviso di aggiornamento locale",
+    "Update available": "Aggiornamento disponibile",
+    "Update": "Aggiorna",
+    "Updating…": "Aggiornamento…",
+    "Restart to apply": "Riavvia per applicare",
+    "Updated to the latest version. Restart the local server to finish.": "Aggiornato all’ultima versione. Riavvia il server locale per completare.",
+    "Copy update command": "Copia comando di aggiornamento",
+    "Copied update command: {command}": "Comando di aggiornamento copiato: {command}",
+    "Could not apply update automatically. Copy and run \"{command}\" in your checkout.": "Impossibile applicare l’aggiornamento automaticamente. Copia ed esegui \"{command}\" nella directory del progetto."
   },
   "tr": {
     "Window controls": "Pencere kontrolleri",
@@ -1027,6 +1108,15 @@
     "Publish HTML prototypes, games, and pages to live Open Design Cloud links": "HTML prototiplerini, oyunları ve sayfaları canlı Open Design Cloud paylaşım bağlantılarına yayınla",
     "Publish any HTML-expressed OpenMotion work (Design Studio pages, playable games, Motion HTML bundles, or standalone HTML files) directly to Open Design Cloud using your signed-in account, producing a unique HTTPS share URL that can be updated, paused, or resumed via MCP or Studio.": "Oturum açtığınız hesabınızla HTML tabanlı her türlü OpenMotion çalışmasını (Design sayfaları, oyunlar, Motion HTML paketleri veya tekil HTML dosyaları) doğrudan Open Design Cloud’a yayınlayarak MCP veya Studio’dan yönetilebilen benzersiz HTTPS URL’leri oluşturun.",
     "Up to date": "Güncel",
-    "Changes pending": "Bekleyen değişiklikler"
+    "Changes pending": "Bekleyen değişiklikler",
+    "Local update notice": "Yerel güncelleme bildirimi",
+    "Update available": "Güncelleme mevcut",
+    "Update": "Güncelle",
+    "Updating…": "Güncelleniyor…",
+    "Restart to apply": "Uygulamak için yeniden başlatın",
+    "Updated to the latest version. Restart the local server to finish.": "En son sürüme güncellendi. Tamamlamak için yerel sunucuyu yeniden başlatın.",
+    "Copy update command": "Güncelleme komutunu kopyala",
+    "Copied update command: {command}": "Güncelleme komutu kopyalandı: {command}",
+    "Could not apply update automatically. Copy and run \"{command}\" in your checkout.": "Güncelleme otomatik olarak uygulanamadı. Proje klasörünüzde \"{command}\" komutunu kopyalayıp çalıştırın."
   }
 }

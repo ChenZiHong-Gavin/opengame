@@ -6,6 +6,7 @@ import {
   BLACK_FRIDAY_STARTS_AT,
   COUNTDOWN_CYCLE_SECONDS,
   blackFridayActive,
+  localDay,
 } from './campaignAttribution';
 
 export const MAGI2_MODAL_CAMPAIGN_ID = BLACK_FRIDAY_CAMPAIGN;
@@ -123,13 +124,30 @@ export function readMagi2SeenCookie(cookieSource?: string): boolean {
   }
 }
 
+function cookieScopeAttrs(): string {
+  const host = window.location.hostname || '';
+  const domainAttr = /(^|\.)open-design\.ai$/i.test(host) ? '; domain=.open-design.ai' : '';
+  const secureAttr = window.location.protocol === 'https:' ? '; Secure' : '';
+  return `; path=/${domainAttr}; SameSite=Lax${secureAttr}`;
+}
+
+/** Next local midnight: the modal shows at most once per device per calendar day. */
+export function endOfLocalDay(now: Date = new Date()): Date {
+  const end = new Date(now.getTime());
+  end.setHours(24, 0, 0, 0);
+  return end;
+}
+
+/** Local calendar day key (YYYY-MM-DD) stored in sessionStorage so an open tab also resets at midnight. */
+export function localDayKey(now: Date = new Date()): string {
+  return localDay(now);
+}
+
+/** Cap the modal at once per device per day; the cookie survives browser restarts until local midnight. */
 export function writeMagi2SeenCookie(): void {
   if (typeof document === 'undefined' || typeof window === 'undefined') return;
   try {
-    const host = window.location.hostname || '';
-    const domainAttr = /(^|\.)open-design\.ai$/i.test(host) ? '; domain=.open-design.ai' : '';
-    const secureAttr = window.location.protocol === 'https:' ? '; Secure' : '';
-    document.cookie = `${MAGI2_MODAL_SEEN_COOKIE}=1; path=/${domainAttr}; SameSite=Lax${secureAttr}`;
+    document.cookie = `${MAGI2_MODAL_SEEN_COOKIE}=1; expires=${endOfLocalDay().toUTCString()}${cookieScopeAttrs()}`;
   } catch {
     // Ignore cookie write errors in restricted browser contexts.
   }
@@ -150,12 +168,12 @@ export function isMagi2SuppressedByFatigue(): boolean {
   }
   if (fromParam) {
     writeMagi2SeenCookie();
-    try { window.sessionStorage.setItem(MAGI2_MODAL_DISMISSED_STORAGE_NAME, '1'); } catch { /* ignore */ }
+    try { window.sessionStorage.setItem(MAGI2_MODAL_DISMISSED_STORAGE_NAME, localDayKey()); } catch { /* ignore */ }
     return true;
   }
   if (readMagi2SeenCookie()) return true;
   try {
-    if (window.sessionStorage.getItem(MAGI2_MODAL_DISMISSED_STORAGE_NAME) === '1') return true;
+    if (window.sessionStorage.getItem(MAGI2_MODAL_DISMISSED_STORAGE_NAME) === localDayKey()) return true;
   } catch {
     // Ignore storage unavailability.
   }
@@ -164,7 +182,7 @@ export function isMagi2SuppressedByFatigue(): boolean {
 
 export function markMagi2ModalSeen(): void {
   writeMagi2SeenCookie();
-  try { window.sessionStorage.setItem(MAGI2_MODAL_DISMISSED_STORAGE_NAME, '1'); } catch { /* ignore */ }
+  try { window.sessionStorage.setItem(MAGI2_MODAL_DISMISSED_STORAGE_NAME, localDayKey()); } catch { /* ignore */ }
 }
 
 export function isMagi2ModalOpen(): boolean {

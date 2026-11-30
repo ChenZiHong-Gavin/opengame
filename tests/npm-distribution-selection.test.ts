@@ -115,6 +115,36 @@ test('both distribution profiles include the complete project archive entry poin
   }
 });
 
+test('packaged community showcase module resolves more-games and briefs without studio/src', async t => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'om-packaged-community-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const required = [
+    'shared/community-games.ts',
+    'shared/community-more-games.json',
+    'shared/community-game-briefs.json',
+    'shared/game-contract.ts',
+  ];
+  for (const profile of ['phase1', 'legacy']) {
+    const installedRoot = path.join(directory, profile);
+    const files = await distributionFiles(profile, file => required.includes(file));
+    assert.deepEqual(files, [...required].sort());
+    for (const file of files) {
+      const target = path.join(installedRoot, file);
+      await mkdir(path.dirname(target), { recursive: true });
+      await cp(path.join(appRoot, file), target);
+    }
+    const output = JSON.parse(await runFile(process.execPath, [
+      '--experimental-strip-types',
+      '-e',
+      `import { lookupCommunityShowcaseDetail } from ${JSON.stringify('./' + path.posix.join('shared', 'community-games.ts'))};
+       const lantern = lookupCommunityShowcaseDetail('lanternfall');
+       const prince = lookupCommunityShowcaseDetail('community-little-prince');
+       console.log(JSON.stringify({ lanternId: lantern?.id, princeId: prince?.id, hasBrief: Boolean(prince?.remixBrief) }));`,
+    ], { cwd: installedRoot }));
+    assert.deepEqual(output, { lanternId: 'community-lanternfall', princeId: 'community-little-prince', hasBrief: true });
+  }
+});
+
 
 test('platform artwork and its licenses ship with both runtime profiles', async () => {
   const { platformIconFiles } = await import('../packages/design-system/platform-icons.js');

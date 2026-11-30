@@ -17,7 +17,7 @@ export interface MonetizationGateRequest {
   entryId?: string;
   hookId?: EntitlementHookId;
   /** Optional contextual detail from a failed generation or publish call (never raw stack traces). */
-  reason?: 'insufficient_balance' | 'quota_exceeded' | 'billing_past_due' | 'concurrency_limit' | 'high_resolution';
+  reason?: 'insufficient_balance' | 'quota_exceeded' | 'billing_past_due' | 'plan_not_included' | 'concurrency_limit' | 'high_resolution';
   activeCount?: number;
   limitCount?: number;
   /** Requested high resolution label such as "2K" or "4K" when `kind === 'resolution'`. */

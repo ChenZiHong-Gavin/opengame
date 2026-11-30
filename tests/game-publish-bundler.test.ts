@@ -1,0 +1,469 @@
+import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { gunzipSync } from 'node:zlib';
+import { buildPublishBundle, clearPublishBundleCache, MAX_PUBLISH_FILES, stagePublishFiles } from '../gateway/web-publish-bundle.ts';
+import { browserAutomation, browserExecutable } from '../browser.ts';
+import { pluginRoot } from '../hyperframes.ts';
+
+const TINY_PNG_BYTES = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==',
+  'base64',
+);
+
+function mimeForExt(ext: string): string {
+  switch (ext.toLowerCase()) {
+    case '.html': return 'text/html; charset=utf-8';
+    case '.js':
+    case '.mjs': return 'application/javascript; charset=utf-8';
+    case '.css': return 'text/css; charset=utf-8';
+    case '.json': return 'application/json; charset=utf-8';
+    case '.png': return 'image/png';
+    case '.webp': return 'image/webp';
+    case '.svg': return 'image/svg+xml';
+    case '.ompack': return 'application/octet-stream';
+    default: return 'application/octet-stream';
+  }
+}
+
+test('game publish bundler tree-shakes dead ESM exports, splits dynamic imports, and merges multi-CSS stylesheets', async () => {
+  clearPublishBundleCache();
+  const root = await mkdtemp(path.join(os.tmpdir(), 'om-bundler-esm-'));
+  try {
+    const dataDir = path.join(root, 'data');
+    const gameDir = path.join(root, 'game');
+    await mkdir(path.join(gameDir, 'src'), { recursive: true });
+    await mkdir(path.join(gameDir, 'styles'), { recursive: true });
+    await mkdir(path.join(gameDir, 'assets'), { recursive: true });
+
+    await writeFile(path.join(gameDir, 'assets', 'bg.png'), TINY_PNG_BYTES);
+    await writeFile(path.join(gameDir, 'styles', 'base.css'), 'body { margin: 0; background: #101010; }\n');
+    await writeFile(path.join(gameDir, 'styles', 'theme.css'), '.stage { background-image: url("../assets/bg.png"); }\n');
+    await writeFile(path.join(gameDir, 'game.js.map'), '{"version":3}');
+    await writeFile(path.join(gameDir, 'cover.webp'), Buffer.from('studio-thumb-unused'));
+
+    await writeFile(
+      path.join(gameDir, 'src', 'utils.js'),
+      [
+        'export const LIVE_SCORE_MULTIPLIER = 7;',
+        'export function DEAD_EXPORT_SENTINEL_FN() { return "UNUSED_DEAD_EXPORT_SHOULD_BE_TREE_SHAKEN_12345"; }',
+      ].join('\n'),
+    );
+    await writeFile(
+      path.join(gameDir, 'src', 'lazy-level.js'),
+      'export const LAZY_LEVEL_NAME = "LEVEL_TWO_LAZY_CHUNK_READY";\n',
+    );
+    await writeFile(
+      path.join(gameDir, 'main.js'),
+      [
+        'import { LIVE_SCORE_MULTIPLIER } from "./src/utils.js";',
+        'window.__GAME_BOOT = { multiplier: LIVE_SCORE_MULTIPLIER };',
+        'window.__loadLevel = () => import("./src/lazy-level.js").then(m => m.LAZY_LEVEL_NAME);',
+      ].join('\n'),
+    );
+    await writeFile(
+      path.join(gameDir, 'index.html'),
+      [
+        '<!doctype html>',
+        '<html><head>',
+        '<meta charset="utf-8">',
+        '<link rel="stylesheet" href="./styles/base.css">',
+        '<link rel="stylesheet" href="./styles/theme.css">',
+        '</head><body>',
+        '<canvas id="game"></canvas>',
+        '<script type="module" src="./main.js"></script>',
+        '</body></html>',
+      ].join('\n'),
+    );
+
+    const bundle = await buildPublishBundle({
+      dataDirectory: dataDir,
+      kind: 'game',
+      targetId: 'esm-bundle-game',
+      sourcePath: gameDir,
+      entryPath: 'index.html',
+    });
+
+    assert.ok(!bundle.files.some(f => f.file.endsWith('.map')), 'source map should be pruned');
+    assert.ok(!bundle.files.some(f => f.file === 'cover.webp'), 'unused root cover.webp should be pruned');
+
+    const bundledMain = bundle.files.find(f => f.file === 'main.js');
+    assert.ok(bundledMain, 'main.js entry must exist');
+    const mainCode = bundledMain.data.toString('utf8');
+    assert.ok(!mainCode.includes('UNUSED_DEAD_EXPORT_SHOULD_BE_TREE_SHAKEN_12345'), 'dead export must be tree-shaken');
+
+    const lazyChunks = bundle.files.filter(f => f.file.startsWith('_om_chunks/'));
+    assert.ok(lazyChunks.length >= 1, 'dynamic import("./src/lazy-level.js") must produce a lazy chunk');
+    assert.ok(
+      lazyChunks.some(c => c.data.toString('utf8').includes('LEVEL_TWO_LAZY_CHUNK_READY')),
+      'lazy chunk must contain the dynamic level payload',
+    );
+
+    const mergedCss = bundle.files.find(f => f.file === '_om_bundle.css');
+    assert.ok(mergedCss, '2 local stylesheets must merge into _om_bundle.css');
+    assert.match(mergedCss.data.toString('utf8'), /\.\/assets\/bg\.png/, 'merged CSS must rebase relative url(...)');
+    assert.ok(!bundle.files.some(f => f.file === 'styles/base.css' || f.file === 'styles/theme.css'));
+
+    const html = bundle.files.find(f => f.file === 'index.html')!.data.toString('utf8');
+    assert.match(html, /rel="modulepreload"[^>]+href="\.\/main\.js"/);
+    assert.ok(bundle.optimization);
+    assert.ok(bundle.optimization.treeShakenModules >= 2);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('game publish bundler packs >1200 files under 500 limit, deduplicates, caches, and serves cleanly in Chromium VFS', async () => {
+  clearPublishBundleCache();
+  const root = await mkdtemp(path.join(os.tmpdir(), 'om-bundler-vfs-'));
+  try {
+    const dataDir = path.join(root, 'data');
+    const gameDir = path.join(root, 'mega-game');
+    await mkdir(path.join(gameDir, 'assets', 'internal', 'config'), { recursive: true });
+    await mkdir(path.join(gameDir, 'assets', 'resources', 'import'), { recursive: true });
+    await mkdir(path.join(gameDir, 'assets', 'resources', 'native'), { recursive: true });
+    await mkdir(path.join(gameDir, 'assets', 'audio'), { recursive: true });
+    await mkdir(path.join(gameDir, 'src'), { recursive: true });
+
+    // Config & boot data (Tier 0)
+    await writeFile(
+      path.join(gameDir, 'assets', 'internal', 'config', 'settings.json'),
+      JSON.stringify({ boot: true, version: 42 }, null, 2),
+    );
+
+    // 700 small JSON files + 500 images (50 duplicate pairs) + 20 wav audio files = 1,220+ raw files
+    for (let i = 0; i < 700; i++) {
+      await writeFile(
+        path.join(gameDir, 'assets', 'resources', 'import', `item-${i}.json`),
+        JSON.stringify({ idx: i, kind: 'tile', tags: ['alpha', 'beta'] }, null, 2),
+      );
+    }
+    for (let i = 0; i < 500; i++) {
+      // Every 10th image shares identical bytes with `i % 50` to verify deduplication
+      const payload = i < 450 ? TINY_PNG_BYTES : Buffer.from(`unique-bin-${i}`);
+      const ext = i < 450 ? 'png' : 'bin';
+      await writeFile(path.join(gameDir, 'assets', 'resources', 'native', `asset-${i}.${ext}`), payload);
+    }
+    for (let i = 0; i < 20; i++) {
+      await writeFile(
+        path.join(gameDir, 'assets', 'audio', `sfx-${i}.wav`),
+        Buffer.from('RIFF\x24\x00\x00\x00WAVEfmt \x10\x00\x00\x00\x01\x00\x01\x00\x44\xac\x00\x00\x88X\x01\x00\x02\x00\x10\x00data\x00\x00\x00\x00'),
+      );
+    }
+
+    await writeFile(
+      path.join(gameDir, 'src', 'lazy-probe.js'),
+      'export const PROBE_TAG = "VFS_CHUNK_OK";\n',
+    );
+    await writeFile(
+      path.join(gameDir, 'game.js'),
+      `window.__runVfsChecks = async () => {
+        const cfg = await fetch('./assets/internal/config/settings.json').then(r => r.json());
+        const item = await fetch('./assets/resources/import/item-512.json').then(r => r.json());
+        const xhrJson = await new Promise((resolve, reject) => {
+          const x = new XMLHttpRequest();
+          x.responseType = 'json';
+          x.onload = () => resolve(x.response);
+          x.onerror = () => reject(new Error('xhr json failed'));
+          x.open('GET', './assets/resources/import/item-99.json');
+          x.send();
+        });
+        const xhrBin = await new Promise((resolve, reject) => {
+          const x = new XMLHttpRequest();
+          x.responseType = 'arraybuffer';
+          x.onload = () => resolve(new TextDecoder().decode(new Uint8Array(x.response)));
+          x.onerror = () => reject(new Error('xhr bin failed'));
+          x.open('GET', './assets/resources/native/asset-475.bin');
+          x.send();
+        });
+        const imgOk = await new Promise((resolve, reject) => {
+          const im = new Image();
+          im.onload = () => resolve(im.naturalWidth === 1 && im.naturalHeight === 1);
+          im.onerror = () => reject(new Error('img failed'));
+          im.src = './assets/resources/native/asset-12.png';
+        });
+        const mod = await import('./src/lazy-probe.js');
+        return { cfg, item, xhrJson, xhrBin, imgOk, modTag: mod.PROBE_TAG };
+      };`,
+    );
+    await writeFile(
+      path.join(gameDir, 'index.html'),
+      `<!doctype html><html><head><meta charset="utf-8"></head><body><script src="./game.js"></script></body></html>`,
+    );
+
+    const t0 = performance.now();
+    const bundle = await buildPublishBundle({
+      dataDirectory: dataDir,
+      kind: 'game',
+      targetId: 'mega-game',
+      sourcePath: gameDir,
+      entryPath: 'index.html',
+    });
+    const firstMs = performance.now() - t0;
+
+    assert.ok(bundle.fileCount <= MAX_PUBLISH_FILES, `expected <= 500 files, got ${bundle.fileCount}`);
+    assert.ok(bundle.fileCount <= 40, `expected compact packed file count <= 40, got ${bundle.fileCount}`);
+    assert.ok(bundle.optimization, 'optimization summary must be attached');
+    assert.ok(bundle.optimization.originalFileCount >= 1220);
+    assert.equal(bundle.optimization.optimizedFileCount, bundle.fileCount);
+    assert.ok(bundle.optimization.packCount >= 2, 'expected multi-tier .ompack archives');
+    assert.ok(bundle.optimization.deduplicatedCount >= 400, 'identical PNG/audio payloads should deduplicate');
+    assert.ok(bundle.optimization.savedBytes > 0);
+    assert.ok(bundle.files.some(f => f.file === '_om_packs/vfs.js'));
+    assert.ok(bundle.files.some(f => /^_om_packs\/p0\.ompack$/.test(f.file)));
+
+    // Verify compressed gzip pack can be gunzipped cleanly
+    const p0 = bundle.files.find(f => f.file === '_om_packs/p0.ompack')!;
+    const vfsJs = bundle.files.find(f => f.file === '_om_packs/vfs.js')!.data.toString('utf8');
+    if (vfsJs.includes('["p0.ompack",')) {
+      assert.doesNotThrow(() => gunzipSync(p0.data), 'Tier-0 JSON config pack should be valid gzip');
+    }
+
+    const html = bundle.files.find(f => f.file === 'index.html')!.data.toString('utf8');
+    const vfsScriptPos = html.indexOf('./_om_packs/vfs.js');
+    const gameScriptPos = html.indexOf('./game.js');
+    assert.ok(vfsScriptPos > 0 && vfsScriptPos < gameScriptPos, 'vfs.js must load before game scripts');
+    assert.match(html, /rel="preload"[^>]+p0\.ompack/);
+
+    // Verify fast cache hit on unchanged disk directory, and immediate invalidation on edit
+    const cachedBundle = await buildPublishBundle({
+      dataDirectory: dataDir,
+      kind: 'game',
+      targetId: 'mega-game',
+      sourcePath: gameDir,
+      entryPath: 'index.html',
+    });
+    assert.equal(cachedBundle, bundle, `expected cached reference reuse (first build ${firstMs.toFixed(0)}ms)`);
+
+    await writeFile(
+      path.join(gameDir, 'assets', 'internal', 'config', 'settings.json'),
+      JSON.stringify({ boot: true, version: 43 }),
+    );
+    const updatedBundle = await buildPublishBundle({
+      dataDirectory: dataDir,
+      kind: 'game',
+      targetId: 'mega-game',
+      sourcePath: gameDir,
+      entryPath: 'index.html',
+    });
+    assert.notEqual(updatedBundle.contentFingerprint, bundle.contentFingerprint, 'disk mutation must invalidate cache');
+
+    // Stage packed files & test real browser execution in headless Chromium
+    const stagedDir = path.join(root, 'staged');
+    await mkdir(stagedDir, { recursive: true });
+    await stagePublishFiles(stagedDir, updatedBundle.files);
+
+    const requestedUrls: string[] = [];
+    const server = createServer(async (req, res) => {
+      const urlPath = (req.url || '/').split('?')[0].replace(/^\/+/, '') || 'index.html';
+      requestedUrls.push(urlPath);
+      const target = path.resolve(stagedDir, urlPath);
+      if (!target.startsWith(stagedDir) || !existsSync(target)) {
+        res.writeHead(404).end('Not found');
+        return;
+      }
+      const bytes = await readFile(target);
+      res.writeHead(200, { 'Content-Type': mimeForExt(path.extname(target)) });
+      res.end(bytes);
+    });
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    const addr = server.address() as { port: number };
+    const baseUrl = `http://127.0.0.1:${addr.port}/`;
+
+    let browser: Awaited<ReturnType<Awaited<ReturnType<typeof browserAutomation>>['launch']>> | null = null;
+    try {
+      const executablePath = await browserExecutable().catch(() => null);
+      if (executablePath) {
+        const puppeteer = await browserAutomation(pluginRoot);
+        browser = await puppeteer.launch({
+          executablePath,
+          headless: true,
+          pipe: true,
+          args: ['--no-sandbox', '--mute-audio'],
+        });
+        const page = await browser.newPage();
+        await page.goto(baseUrl, { waitUntil: 'networkidle0' });
+        const result = await page.evaluate(() => (window as any).__runVfsChecks());
+        assert.deepEqual(result.cfg, { boot: true, version: 43 });
+        assert.equal(result.item.idx, 512);
+        assert.equal(result.xhrJson.idx, 99);
+        assert.equal(result.xhrBin, 'unique-bin-475');
+        assert.equal(result.imgOk, true);
+        assert.equal(result.modTag, 'VFS_CHUNK_OK');
+
+        // Confirm none of the packed files were fetched individually over HTTP!
+        assert.ok(!requestedUrls.some(u => u.includes('item-512.json')));
+        assert.ok(!requestedUrls.some(u => u.includes('asset-12.png')));
+        assert.ok(requestedUrls.includes('_om_packs/vfs.js'));
+        assert.ok(requestedUrls.some(u => u.startsWith('_om_packs/p') && u.endsWith('.ompack')));
+      }
+    } finally {
+      await browser?.close().catch(() => {});
+      server.close();
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('game publish bundler pins static HTML/CSS asset references beyond 24 entries so parser-set tags never 404', async () => {
+  clearPublishBundleCache();
+  const root = await mkdtemp(path.join(os.tmpdir(), 'om-game-static-pin-'));
+  try {
+    const dir = path.join(root, 'game');
+    await mkdir(path.join(dir, 'assets'), { recursive: true });
+    await mkdir(path.join(dir, 'data'), { recursive: true });
+
+    const cssRules: string[] = [];
+    for (let i = 0; i < 30; i += 1) {
+      await writeFile(path.join(dir, 'assets', `bg-${i}.svg`), `<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect fill="#${String(i).padStart(6, '0')}" width="8" height="8"/></svg>`);
+      cssRules.push(`.bg-${i}{background-image:url('assets/bg-${i}.svg')}`);
+    }
+    await writeFile(path.join(dir, 'styles.css'), cssRules.join('\n'));
+    await writeFile(path.join(dir, 'assets', 'bgm.mp3'), Buffer.from('ID3-static-audio'));
+    await writeFile(path.join(dir, 'assets', 'poster.svg'), '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"/>');
+    await writeFile(path.join(dir, 'assets', 'hero-1x.svg'), '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"/>');
+    await writeFile(path.join(dir, 'assets', 'hero-2x.svg'), '<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"/>');
+    await writeFile(path.join(dir, 'assets', 'inline-style.svg'), '<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"/>');
+    await writeFile(path.join(dir, 'assets', 'style-block.svg'), '<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"/>');
+    await writeFile(path.join(dir, 'assets', 'boot.js'), 'window.__STATIC_SCRIPT_OK = true;');
+    for (let i = 0; i < 60; i += 1) {
+      await writeFile(path.join(dir, 'data', `level-${i}.json`), JSON.stringify({ level: i }));
+    }
+
+    await writeFile(
+      path.join(dir, 'index.html'),
+      `<!doctype html><html><head>
+        <link rel="stylesheet" href="styles.css">
+        <style>.stage{background:url("assets/style-block.svg")}</style>
+      </head><body>
+        <audio src="assets/bgm.mp3"></audio>
+        <video poster="assets/poster.svg"></video>
+        <img src="assets/hero-1x.svg" srcset="assets/hero-1x.svg 1x, assets/hero-2x.svg 2x">
+        <div style="background-image:url('assets/inline-style.svg')"></div>
+        <script src="assets/boot.js"></script>
+      </body></html>`,
+    );
+
+    const bundle = await buildPublishBundle({
+      dataDirectory: path.join(root, 'data'),
+      kind: 'game',
+      targetId: 'static-pin-game',
+      sourcePath: dir,
+      entryPath: 'index.html',
+    });
+    const paths = new Set(bundle.files.map(f => f.file));
+    assert.ok(paths.has('_om_packs/vfs.js'), 'should trigger VFS packing for >40 non-pinned data files');
+    assert.ok(paths.has('assets/bgm.mp3'), 'static <audio src> must stay unpacked');
+    assert.ok(paths.has('assets/poster.svg'), 'static <video poster> must stay unpacked');
+    assert.ok(paths.has('assets/hero-1x.svg') && paths.has('assets/hero-2x.svg'), 'static srcset entries must stay unpacked');
+    assert.ok(paths.has('assets/inline-style.svg'), 'inline style url() must stay unpacked');
+    assert.ok(paths.has('assets/style-block.svg'), '<style> block url() must stay unpacked');
+    assert.ok(paths.has('assets/boot.js'), 'static <script src> must stay unpacked');
+    assert.ok(paths.has('assets/bg-29.svg'), '30th CSS url() entry beyond old 24-asset cap must stay unpacked');
+    assert.ok(!paths.has('data/level-0.json'), 'unreferenced dynamic JSON data should still be packed into VFS');
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('real Idle Big Boss template (>1000 files) packs under 500 files and boots cleanly in headless Chromium when cached', async () => {
+  clearPublishBundleCache();
+  const cacheDir = path.join(os.homedir(), 'Library', 'Application Support', 'OpenDesign', 'game-template-cache');
+  if (!existsSync(cacheDir)) return;
+
+  let idleDir: string | null = null;
+  for (const sub of await readdir(cacheDir)) {
+    const candidate = path.join(cacheDir, sub);
+    const metaRaw = await readFile(path.join(candidate, 'game.json'), 'utf8').catch(() => null);
+    if (!metaRaw) continue;
+    try {
+      if (JSON.parse(metaRaw)?.id === 'idle-big-boss') {
+        idleDir = candidate;
+        break;
+      }
+    } catch {
+      /* ignore malformed entry */
+    }
+  }
+  if (!idleDir || !existsSync(path.join(idleDir, 'index.html'))) return;
+
+  const root = await mkdtemp(path.join(os.tmpdir(), 'om-bundler-real-'));
+  let browser: Awaited<ReturnType<Awaited<ReturnType<typeof browserAutomation>>['launch']>> | null = null;
+  const server = createServer(async (req, res) => {
+    const urlPath = (req.url || '/').split('?')[0].replace(/^\/+/, '') || 'index.html';
+    const target = path.resolve(path.join(root, 'staged'), urlPath);
+    if (!target.startsWith(path.join(root, 'staged')) || !existsSync(target)) {
+      res.writeHead(404).end();
+      return;
+    }
+    const bytes = await readFile(target);
+    res.writeHead(200, { 'Content-Type': mimeForExt(path.extname(target)) });
+    res.end(bytes);
+  });
+
+  try {
+    const bundle = await buildPublishBundle({
+      dataDirectory: path.join(root, 'data'),
+      kind: 'game',
+      targetId: 'idle-big-boss',
+      sourcePath: idleDir,
+      entryPath: 'index.html',
+    });
+
+    assert.ok(bundle.optimization);
+    assert.ok(bundle.optimization.originalFileCount > 1000);
+    assert.ok(bundle.fileCount <= MAX_PUBLISH_FILES, `expected <= 500 files, got ${bundle.fileCount}`);
+    assert.ok(bundle.fileCount <= 60, `expected <= 60 packed files, got ${bundle.fileCount}`);
+    assert.ok(bundle.optimization.savedBytes > 0);
+
+    const stagedDir = path.join(root, 'staged');
+    await mkdir(stagedDir, { recursive: true });
+    await stagePublishFiles(stagedDir, bundle.files);
+
+    const executablePath = await browserExecutable().catch(() => null);
+    if (!executablePath) return;
+
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    const port = (server.address() as { port: number }).port;
+    const puppeteer = await browserAutomation(pluginRoot);
+    browser = await puppeteer.launch({
+      executablePath,
+      headless: true,
+      pipe: true,
+      args: [
+        '--no-sandbox',
+        '--mute-audio',
+        '--use-gl=swiftshader',
+        '--use-angle=swiftshader',
+        '--enable-unsafe-swiftshader',
+      ],
+    });
+    const page = await browser.newPage();
+    const failedUrls: string[] = [];
+    page.on('response', res => {
+      if (res.status() >= 400 && res.url().startsWith(`http://127.0.0.1:${port}/`)) {
+        failedUrls.push(`${res.status()} ${res.url()}`);
+      }
+    });
+    await page.goto(`http://127.0.0.1:${port}/`, { waitUntil: 'domcontentloaded' });
+    await page.waitForFunction(
+      () => {
+        const c = document.getElementById('GameCanvas') as HTMLCanvasElement | null;
+        return Boolean(c && c.width > 0 && c.height > 0);
+      },
+      { timeout: 15_000 },
+    );
+    // Let initial scene/atlas downloads settle cleanly
+    await new Promise(resolve => setTimeout(resolve, 1500));
+    assert.deepEqual(failedUrls, [], `unexpected 4xx/5xx from VFS-packed Idle Big Boss: ${failedUrls.join(', ')}`);
+  } finally {
+    await browser?.close().catch(() => {});
+    server.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});

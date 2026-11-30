@@ -26,8 +26,12 @@ export function AssetHoverVideo({ src, className = 'om-asset-hover-video' }: { s
       element.load();
     };
   }, [videoSource, failed]);
-  return <video ref={video} className={className} muted loop playsInline preload="none" aria-hidden="true"
+  return <video ref={video} className={className} muted loop playsInline preload="auto" aria-hidden="true"
     data-playing={playing && !failed || undefined}
-    style={{ visibility: playing && !failed ? 'visible' : 'hidden' }}
+    style={{
+      visibility: playing && !failed ? 'visible' : 'hidden',
+      opacity: playing && !failed ? 1 : 0,
+      transition: 'opacity var(--motion-duration-normal) var(--motion-ease-out)',
+    }}
     onPlaying={() => setPlaying(true)} onError={() => setFailed(true)} />;
 }

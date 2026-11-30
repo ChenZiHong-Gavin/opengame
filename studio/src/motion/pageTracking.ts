@@ -226,7 +226,7 @@ export function reportEntitlementModalView(page: NonNullable<Fields<'surface_vie
   send('surface_view', { page_name: page, area: 'entitlement_modal', element: 'modal', hook_id: hookId, ...extra });
 }
 export function reportEntitlementModalClick(page: NonNullable<Fields<'ui_click'>['page_name']>,
-  element: Extract<Click['element'], 'open_pricing' | 'close_modal' | 'check_balance' | 'start_sign_in'>,
+  element: Extract<Click['element'], 'open_pricing' | 'close_modal' | 'check_balance' | 'start_sign_in' | 'cancel_sign_in' | 'open_browser_signin'>,
   hookId: EntitlementHookId,
   extra: Pick<Click, 'entry_id' | 'studio_id' | 'modality' | 'campaign_id' | 'game_id' | 'publish_target'> = {}) {
   send('ui_click', { page_name: page, area: 'entitlement_modal', element, hook_id: hookId, ...extra });

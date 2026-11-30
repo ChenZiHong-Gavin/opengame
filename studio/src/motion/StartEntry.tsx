@@ -20,19 +20,22 @@ export function StartEntry({ account, trackingPage, openAccount }: { account: Ac
   const { t } = useI18n();
   const [busy, setBusy] = useState(false);
   const authorizing = account.state === 'authorizing';
+  const syncing = authorizing && account.syncing;
+  const activationUrl = authorizing && !syncing ? account.authorizationUrl : undefined;
 
   async function start(event: MouseEvent) {
     const interactionMethod = event.detail === 0 ? 'keyboard' : 'pointer';
     if (authorizing) {
-      if (account.authorizationUrl) {
+      if (activationUrl) {
         void trackMotion('ui_click', {
           page_name: trackingPage,
           area: 'header',
           element: 'open_browser_signin',
           hook_id: 'header_signin',
+          ...(account.signInEntryId ? { entry_id: account.signInEntryId } : {}),
           interaction_method: interactionMethod,
         });
-        window.open(account.authorizationUrl, '_blank', 'noopener,noreferrer');
+        window.open(activationUrl, '_blank', 'noopener,noreferrer');
       } else {
         void trackMotion('ui_click', {
           page_name: trackingPage,
@@ -72,8 +75,8 @@ export function StartEntry({ account, trackingPage, openAccount }: { account: Ac
     }
   }
 
-  return <Button variant="plain" type="button" className={styles.start} disabled={busy} onClick={event => void start(event)}>
+  return <Button variant="plain" type="button" className={styles.start} disabled={busy || syncing} onClick={event => void start(event)}>
     <RemixIcon className={styles.icon} name="sparkling-fill" size={14} />
-    <span>{t(authorizing ? 'Signing in…' : 'Get started')}</span>
+    <span>{t(syncing ? 'Finishing sign-in' : activationUrl ? 'Continue in browser' : authorizing ? 'Signing in…' : 'Get started')}</span>
   </Button>;
 }

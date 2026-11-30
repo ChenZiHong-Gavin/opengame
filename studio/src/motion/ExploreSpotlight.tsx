@@ -5,7 +5,7 @@ import { useI18n } from '../i18n/I18n';
 import { RemixIcon } from '../icons/RemixIcons';
 import { mediaEditorDestination, motionStudio, type StudioDestination, type StudioScene } from './creativeStudios';
 import { studioExamples } from './sceneShowcase';
-import { findModelHub } from './modelHubs';
+import { gemini4Spotlight as geminiHub } from './gemini4Spotlight';
 import { motionSkills, motionStudioCover } from './skillCatalog';
 import { useSkillPreview } from './useSkillPreview';
 import { destinationTarget, reportCreativeClick } from './exploreTracking';
@@ -33,7 +33,6 @@ interface FeaturedSlide {
   /** Highlights Game Studio with both Super Agent and direct Game Studio entry points. */
   game?: true;
 }
-const geminiHub = findModelHub('gemini-4')!;
 const slides: FeaturedSlide[] = [{
   id: 'game',
   title: 'Game Studio',

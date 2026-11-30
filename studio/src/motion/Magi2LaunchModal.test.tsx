@@ -11,6 +11,8 @@ import {
   MAGI2_MODAL_SEEN_COOKIE,
   MAGI2_MODAL_VIDEO_URL,
   buildMagi2ConsolePlanUrl,
+  endOfLocalDay,
+  localDayKey,
   isMagi2ModalOpen,
   readMagi2CountdownParts,
   resolveMagi2ModalCopy,
@@ -164,7 +166,7 @@ describe('OpenGame Magi2LaunchModal runtime behavior', () => {
     const cta = document.querySelector<HTMLAnchorElement>('[data-testid="magi2-launch-modal-cta"]');
     expect(cta?.href).toContain('https://open-design.ai/cloud/dashboard?billing=plan');
     expect(document.cookie).toContain(`${MAGI2_MODAL_SEEN_COOKIE}=1`);
-    expect(window.sessionStorage.getItem(MAGI2_MODAL_DISMISSED_STORAGE_NAME)).toBe('1');
+    expect(window.sessionStorage.getItem(MAGI2_MODAL_DISMISSED_STORAGE_NAME)).toBe(localDayKey());
   });
 
   it('opens for ALL user plans and account states without gating on tier or billing availability', () => {
@@ -372,5 +374,49 @@ describe('OpenGame Magi2LaunchModal runtime behavior', () => {
     act(() => vi.advanceTimersByTime(320));
     expect(isMagi2ModalOpen()).toBe(false);
     expect(shouldSkipExploreHeroIntro()).toBe(false);
+  });
+});
+
+describe('MAGI-2 modal daily cap', () => {
+  function newBrowserSession() {
+    // A browser restart drops sessionStorage and session cookies but keeps cookies that have an expiry.
+    window.sessionStorage.clear();
+    act(() => root.unmount());
+    root = createRoot(host);
+  }
+
+  it('computes the next local midnight', () => {
+    const end = endOfLocalDay(new Date(2026, 10, 30, 13, 45, 10));
+    expect([end.getFullYear(), end.getMonth(), end.getDate(), end.getHours(), end.getMinutes()]).toEqual([2026, 11, 1, 0, 0]);
+  });
+
+  it('shows once, stays closed after a browser restart the same day, and shows again the next day', () => {
+    vi.setSystemTime(new Date(2026, 10, 28, 10, 0, 0));
+    renderWithI18n(<Magi2LaunchModal trackingPage="creative_studio" />);
+    expect(document.querySelector('[data-testid="magi2-launch-modal"]')).toBeTruthy();
+    expect(document.cookie).toContain(`${MAGI2_MODAL_SEEN_COOKIE}=1`);
+
+    vi.setSystemTime(new Date(2026, 10, 28, 22, 0, 0));
+    newBrowserSession();
+    renderWithI18n(<Magi2LaunchModal trackingPage="creative_studio" />);
+    expect(document.querySelector('[data-testid="magi2-launch-modal"]')).toBeNull();
+
+    vi.setSystemTime(new Date(2026, 10, 29, 9, 0, 0));
+    newBrowserSession();
+    renderWithI18n(<Magi2LaunchModal trackingPage="creative_studio" />);
+    expect(document.querySelector('[data-testid="magi2-launch-modal"]')).toBeTruthy();
+  });
+
+  it('shows again after midnight in a tab that stayed open', () => {
+    vi.setSystemTime(new Date(2026, 10, 28, 23, 50, 0));
+    renderWithI18n(<Magi2LaunchModal trackingPage="creative_studio" />);
+    expect(document.querySelector('[data-testid="magi2-launch-modal"]')).toBeTruthy();
+
+    // Same tab after midnight: sessionStorage is kept, the cookie has expired.
+    vi.setSystemTime(new Date(2026, 10, 29, 0, 10, 0));
+    act(() => root.unmount());
+    root = createRoot(host);
+    renderWithI18n(<Magi2LaunchModal trackingPage="creative_studio" />);
+    expect(document.querySelector('[data-testid="magi2-launch-modal"]')).toBeTruthy();
   });
 });

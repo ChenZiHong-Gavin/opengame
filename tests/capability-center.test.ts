@@ -3,15 +3,16 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { assetHash } from '../gateway/asset-library.ts';
+import { superAgentConversations } from '../gateway/super-agent.ts';
 import { fixture } from './fixtures.ts';
 import { execute, pluginRoot } from '../hyperframes.ts';
 import { verificationBinaries } from '../scripts/verify-export.ts';
 import { Phase1Service } from '../phase1.ts';
 import { OpenDesignAccount } from '../gateway/account.ts';
 import { readCappedBytes } from '../gateway/network.ts';
-import { productionApi } from '../gateway/opendesign.ts';
+import { cloudSpatialCatalog, productionApi } from '../gateway/opendesign.ts';
 import { gatewayFor } from '../gateway/service.ts';
-import { clearOpenDesign3dDiscoveryCache, normalizeTripoAnimation } from '../gateway/opendesign-3d.ts';
+import { clearOpenDesign3dDiscoveryCache, discoverOpenDesign3d, discoverOpenDesignSpatial, normalizeTripoAnimation } from '../gateway/opendesign-3d.ts';
 import {
   capabilityRun,
   registerCapabilityQuoteEstimator,
@@ -954,7 +955,7 @@ function makeTinyWav(): Buffer {
   return buf;
 }
 
-function makeTinyGlb(): Buffer {
+function makeTinyGlb(names = ['Idle']): Buffer {
   const json = JSON.stringify({
     asset: { version: '2.0' },
     meshes: [{ name: 'HeroMesh', primitives: [{ attributes: { POSITION: 0 } }] }],
@@ -963,7 +964,7 @@ function makeTinyGlb(): Buffer {
     buffers: [{ byteLength: 36 }],
     nodes: [{ name: 'mixamorigRightHand' }],
     skins: [{ joints: [0] }],
-    animations: [{ name: 'Idle', channels: [], samplers: [] }],
+    animations: names.map(name => ({ name, channels: [], samplers: [] })),
   });
   let jsonBuf = Buffer.from(json, 'utf8');
   const jsonPad = (4 - (jsonBuf.length % 4)) % 4;
@@ -982,6 +983,42 @@ function makeTinyGlb(): Buffer {
   binHeader.write('BIN\0', 4);
   return Buffer.concat([header, jsonHeader, jsonBuf, binHeader, binBuf]);
 }
+
+test('present_asset binds pinned clips and scoped workspace files to a durable conversation', () => fixture(async store => {
+  const api = service(store);
+  const chats = superAgentConversations(store);
+  const chat = await chats.create();
+  const other = await chats.create();
+  const cwd = path.join(store.directory, 'super-agent', 'work', chat.id);
+  await mkdir(cwd, { recursive: true });
+  const model = path.join(cwd, 'hero.glb');
+  await writeFile(model, makeTinyGlb(['Idle', 'Run']));
+  await writeFile(path.join(cwd, 'unknown.dat'), 'opaque');
+  const imported = await api.call('openmotion_asset_manage', { action: 'import', sourcePath: model, requestId: 'hero-glb' });
+  const ref = { assetId: imported.asset.id, versionId: imported.asset.currentVersionId };
+  const present = (source: Record<string, unknown>) => api.call('openmotion_asset_manage', { action: 'present_asset', conversationId: chat.id, ...source });
+  const [idle, run] = await Promise.all(['Idle', 'Run'].map(animation => present({ ...ref, animation })));
+  assert.equal(idle.artifact.kind, 'asset-3d');
+  assert.notEqual(idle.artifact.id, run.artifact.id);
+  const replay = await present({ ...ref, animation: 'Idle' });
+  assert.equal(replay.artifact.id, idle.artifact.id);
+  assert.ok(replay.artifact.presentedAt > idle.artifact.presentedAt);
+  const file = await present({ path: 'hero.glb', animation: 'Run' });
+  assert.equal(file.artifact.kind, 'workspace-file');
+  assert.equal(file.artifact.filePath, 'hero.glb');
+  assert.equal(new URL(file.artifact.url, 'http://localhost').searchParams.get('chatId'), chat.id);
+  for (const source of [{ ...ref, animation: 'missing' }, { path: 'hero.glb', animation: 'missing' }]) {
+    await assert.rejects(present(source), { availableAnimations: ['Idle', 'Run'], applied: false });
+  }
+  for (const source of [{ ...ref, path: 'hero.glb' }, { path: model }, { path: 'https://example.com/file.glb' }, { path: '../hero.glb' },
+    { path: 'unknown.dat' }, { path: 'hero.glb', conversationId: other.id }, { ...ref, versionId: chat.id }, { ...ref, conversationId: ref.assetId },
+    { ...ref, url: '/fake' }, { assetId: ref.assetId }, { ...ref, conversationId: undefined }]) await assert.rejects(present(source));
+  const saved = JSON.parse(await readFile(await chats.file(chat.id), 'utf8'));
+  assert.deepEqual(new Set(saved.messages.flatMap((message: { artifactIds: string[] }) => message.artifactIds)), new Set([idle.artifact.id, run.artifact.id, file.artifact.id]));
+  assert.equal(saved.messages.length, 3);
+  assert.equal(saved.activeArtifactId, file.artifact.id);
+  assert.equal((await chats.get(other.id)).artifacts.length, 0);
+}, false));
 
 test('sound-effects capability gates honestly on AMR audio_sound_effects and submits exact AMR #1161 contract', () =>
   fixture(async store => {
@@ -2274,19 +2311,17 @@ test('direct account sound-effects discovers via control-key probe, enforces 450
       const models = await account.models(true);
       assert.ok(models.some(m => m.id === 'account:elevenlabs-sound-v3' && m.kind === 'audio' && m.mode === 'text-to-audio'));
 
-      // >450-char prompt must fail before submitting any direct account SFX request.
-      const tooLong = await api.call('openmotion_capability_run', {
-        action: 'run',
-        requestId: 'acct-sfx-too-long',
-        capabilityId: 'sound-effects',
-        model: 'account:elevenlabs-sound-v3',
-        prompt: 'x'.repeat(451),
-      });
-      await gateway.tick();
-      await Promise.all([...gateway.active.values()].map(task => task.done));
-      const failedState = await api.call('openmotion_job_manage', { action: 'status', jobId: tooLong.job.id });
-      assert.equal(failedState.job.state, 'failed');
-      assert.match(failedState.job.error ?? '', /450/);
+      // >450-char prompt must reject pre-queue with OPTIONS_INVALID before creating or submitting any account SFX job.
+      await assert.rejects(
+        () => api.call('openmotion_capability_run', {
+          action: 'run',
+          requestId: 'acct-sfx-too-long',
+          capabilityId: 'sound-effects',
+          model: 'account:elevenlabs-sound-v3',
+          prompt: 'x'.repeat(451),
+        }),
+        /450/,
+      );
       assert.equal(sfxPosts.length, 0);
 
       // Valid prompt posts expected payload, polls /audio/tasks/{id}, and completes cleanly.
@@ -2552,3 +2587,313 @@ test('3d-asset aligns with OpenDesign Cloud API + Tripo v3 contract: preset norm
       await gateway.close();
     }
   }));
+
+test('capability discovery and execution unlock live AMR-entitled account models on Go while keeping un-entitled capabilities gated', () =>
+  fixture(async store => {
+    const api = service(store);
+    const gateway = gatewayFor(store);
+    gateway.options.detect = async () => [];
+
+    const accountFetch = (async (input: string | URL) => {
+      const url = String(input);
+      if (url === `${productionApi}/api/v1/workspaces`) return Response.json({ items: [] });
+      if (url === `${productionApi}/api/v1/billing/summary`) {
+        return Response.json({ membershipTier: 'go', balanceUsd: '0.00' });
+      }
+      if (url === `${productionApi}/api/v1/media/models?include_audio=true`) {
+        return Response.json({
+          models: [{
+            model: 'magi-2',
+            kind: 'video',
+            enabled: true,
+            capabilities: { max_input_images: 1, ratios: { values: ['16:9', '9:16', '1:1', 'adaptive'], default: '16:9' } },
+          }],
+        });
+      }
+      return new Response(`unexpected ${url}`, { status: 404 });
+    }) as typeof fetch;
+
+    const account = gateway.account = new OpenDesignAccount(store.directory, {
+      fetcher: accountFetch,
+      run: async args => {
+        if (args[0] === 'model') return JSON.stringify({ source: 'remote', data: [{ id: 'language-one' }] });
+        return '{}';
+      },
+    });
+
+    await mkdir(account.home, { recursive: true });
+    await writeFile(path.join(account.root, 'session.json'), JSON.stringify({ id: 'acct-go-session' }));
+    await writeFile(path.join(account.root, 'models.json'), '[]');
+    await writeFile(path.join(account.home, 'config.json'), JSON.stringify({
+      profiles: {
+        prod: {
+          apiUrl: productionApi,
+          user: { id: 'acct-go-user' },
+          controlKey: 'acct-go-control',
+          controlKeyId: 'acct-go-key-id',
+          runtimeKey: 'acct-go-runtime',
+        },
+      },
+    }));
+
+    try {
+      await gateway.status(false, { refreshAccount: true });
+
+      const listed = await api.call('openmotion_capability_discover', { action: 'list' });
+      const t2v = listed.capabilities.find((c: any) => c.id === 'text-to-video');
+      const i2v = listed.capabilities.find((c: any) => c.id === 'image-to-video');
+      const t2i = listed.capabilities.find((c: any) => c.id === 'text-to-image');
+      const music = listed.capabilities.find((c: any) => c.id === 'music');
+      assert.equal(t2v?.available, true);
+      assert.equal(t2v?.recommendedModel, 'account:magi-2');
+      assert.equal(i2v?.available, true);
+      assert.equal(i2v?.recommendedModel, 'account:magi-2');
+      assert.equal(t2i?.available, false);
+      assert.equal(t2i?.compatibleModelCount, 0);
+      assert.equal(music?.available, false);
+      assert.equal(music?.compatibleModelCount, 0);
+
+      const described = await api.call('openmotion_capability_discover', { action: 'describe', capabilityId: 'text-to-video' });
+      assert.deepEqual(described.capability.compatibleModels.map((m: any) => m.id), ['account:magi-2']);
+
+      const videoDryRun = await api.call('openmotion_capability_run', {
+        action: 'run',
+        capabilityId: 'text-to-video',
+        prompt: 'Sunset over neon harbor',
+        dryRun: true,
+      });
+      assert.equal(videoDryRun.dryRun, true);
+      assert.equal(videoDryRun.selectedModel, 'account:magi-2');
+
+      const rawDryRun = await api.call('openmotion_capability_run', {
+        action: 'run',
+        modality: 'video',
+        model: 'account:magi-2',
+        prompt: 'Sunset over neon harbor',
+        dryRun: true,
+      });
+      assert.equal(rawDryRun.dryRun, true);
+      assert.equal(rawDryRun.selectedModel, 'account:magi-2');
+
+      await assert.rejects(
+        api.call('openmotion_capability_run', {
+          action: 'run',
+          capabilityId: 'text-to-image',
+          prompt: 'Porcelain cup',
+          dryRun: true,
+        }),
+        /CAPABILITY_UNAVAILABLE/,
+      );
+    } finally {
+      await gateway.close();
+    }
+  }));
+
+test('cloudSpatialCatalog excludes disabled 3D and world models', async () => {
+  const fetcher = (async () => Response.json({
+    models: [
+      { model: 'tripo-3.0', kind: '3d_generations', enabled: false },
+      { model: 'tripo-3.1', kind: '3d_generations', enabled: true },
+      { model: 'worldlabs-atlas', kind: 'world_generations', enabled: false },
+      { model: 'worldlabs-atlas-pro', kind: 'world_generations' },
+    ],
+  })) as typeof fetch;
+
+  const catalog = await cloudSpatialCatalog(productionApi, 'test-token', fetcher);
+  assert.deepEqual(catalog.models3d.map(m => m.modelId), ['tripo-3.1']);
+  assert.deepEqual(catalog.modelsWorld.map(m => m.modelId), ['worldlabs-atlas-pro']);
+});
+
+test('spatial discovery cache is scoped to active credentials and drops stale results on account switch or sign-out', () => fixture(async store => {
+  clearOpenDesign3dDiscoveryCache();
+  const seenAuthHeaders: string[] = [];
+  const fetcher = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    const auth = new Headers(init?.headers).get('authorization') ?? '';
+    seenAuthHeaders.push(auth);
+    if (url.endsWith('/api/v1/billing/summary')) {
+      return Response.json({ membershipTier: auth.includes('key-a') ? 'pro' : 'free', balanceUsd: '10.00' });
+    }
+    if (url.includes('/api/v1/media/models')) {
+      if (auth === 'Bearer key-a') {
+        return Response.json({
+          models: [
+            { model: 'tripo-3.0', kind: '3d_generations', enabled: true },
+            { model: 'worldlabs-atlas', kind: 'world_generations', enabled: true },
+          ],
+        });
+      }
+      return Response.json({ models: [] });
+    }
+    return new Response(`unexpected ${url}`, { status: 404 });
+  }) as typeof fetch;
+
+  const gateway = gatewayFor(store);
+  gateway.options.fetcher = fetcher;
+  const account = gateway.account = new OpenDesignAccount(store.directory, {
+    fetcher,
+    run: async args => {
+      if (args[0] === 'model') return JSON.stringify({ source: 'remote', data: [{ id: 'language-one' }] });
+      return '{}';
+    },
+  });
+
+  await mkdir(account.home, { recursive: true });
+  const writeAccountProfile = async (sessionId: string, controlKey: string, keyId: string) => {
+    await writeFile(path.join(account.root, 'session.json'), JSON.stringify({ id: sessionId }));
+    await writeFile(path.join(account.root, 'models.json'), '[]');
+    await writeFile(path.join(account.home, 'config.json'), JSON.stringify({
+      profiles: {
+        prod: {
+          apiUrl: productionApi,
+          user: { id: `${sessionId}-user` },
+          controlKey,
+          controlKeyId: keyId,
+          runtimeKey: `${controlKey}-runtime`,
+        },
+      },
+    }));
+  };
+
+  try {
+    let statusCalls = 0;
+    const origStatus = gateway.status.bind(gateway);
+    gateway.status = (async (...args: Parameters<typeof gateway.status>) => {
+      statusCalls += 1;
+      return origStatus(...args);
+    }) as typeof gateway.status;
+
+    await writeAccountProfile('session-a', 'key-a', 'key-id-a');
+    const first = await discoverOpenDesignSpatial(store, false);
+    assert.equal(first.live3d.available, true);
+    assert.equal(first.liveWorld.available, true);
+
+    // Cache hit must not re-run aggregate gateway.status() or re-fetch /api/v1/media/models.
+    const statusCallsAfterFirst = statusCalls;
+    const authCountAfterFirst = seenAuthHeaders.length;
+    const cachedHit = await discoverOpenDesignSpatial(store, false);
+    assert.equal(cachedHit.live3d.available, true);
+    assert.equal(cachedHit.liveWorld.available, true);
+    assert.equal(statusCalls, statusCallsAfterFirst);
+    assert.equal(seenAuthHeaders.length, authCountAfterFirst);
+
+    // Switch to account B without clearing the discovery cache; must not reuse account A's 60s cache
+    // and must evict account A's cached endpoint/key from the map.
+    await writeAccountProfile('session-b', 'key-b', 'key-id-b');
+    const switched = await discoverOpenDesignSpatial(store, false);
+    assert.equal(switched.live3d.available, false);
+    assert.equal(switched.liveWorld.available, false);
+
+    // Switching back to account A must re-probe rather than hitting a retained entry for account A.
+    const authCountBeforeReturn = seenAuthHeaders.length;
+    await writeAccountProfile('session-a', 'key-a', 'key-id-a');
+    const returned = await discoverOpenDesignSpatial(store, false);
+    assert.equal(returned.live3d.available, true);
+    assert.ok(seenAuthHeaders.slice(authCountBeforeReturn).includes('Bearer key-a'));
+
+    // Sign out without clearing the discovery cache; must immediately report unavailable.
+    await writeFile(path.join(account.home, 'config.json'), JSON.stringify({ profiles: {} }));
+    const signedOut = await discoverOpenDesign3d(store, false);
+    assert.equal(signedOut.available, false);
+    assert.ok(seenAuthHeaders.includes('Bearer key-a'));
+    assert.ok(seenAuthHeaders.includes('Bearer key-b'));
+  } finally {
+    clearOpenDesign3dDiscoveryCache();
+    await gateway.close();
+  }
+}));
+
+test('capabilityRun native-audio omits generate_audio on always-on audio models and dryRun enforces media request guards', () => fixture(async store => {
+  const gateway = gatewayFor(store);
+  gateway.options.fetcher = (async (input: any) => {
+    const url = String(input);
+    if (url.endsWith('/api/v1/media/models?include_audio=true')) {
+      return Response.json({
+        models: [
+          {
+            model: 'wan-2.7', kind: 'video',
+            capabilities: { durations: { values: [5, 2, 15], default: 5 }, resolutions: { values: ['720p', '1080p'], default: '720p' }, ratios: { values: ['16:9', '9:16'], default: '16:9' } },
+          },
+          {
+            model: 'doubao-seedance-2-5-260628', kind: 'video',
+            capabilities: { durations: { values: [5, 4, 10], default: 5 }, resolutions: { values: ['720p', '1080p'], default: '720p' }, ratios: { values: ['16:9', '9:16'], default: '16:9' } },
+          },
+          { model: 'elevenlabs-sound-v3', kind: 'audio_sound_effects', capabilities: {} },
+          { model: 'elevenlabs-music-v2', kind: 'audio_music', capabilities: {} },
+        ],
+      });
+    }
+    throw new Error(`unexpected HTTP call: ${url}`);
+  }) as typeof fetch;
+  try {
+    await gateway.configureProvider('opendesign', { apiKey: 'fixture-key', baseUrl: 'https://cloud.example' });
+    await gateway.listModels({ provider: 'opendesign', refresh: true });
+
+    // native-audio on always-on wan-2.7 must NOT inject undeclared generate_audio=true.
+    const wanDry = await capabilityRun(store, {
+      action: 'run',
+      capabilityId: 'native-audio',
+      model: 'opendesign:wan-2.7',
+      prompt: 'Rain on rooftop',
+      dryRun: true,
+    }) as any;
+    assert.equal(wanDry.effectiveParameters.generate_audio, undefined);
+
+    // native-audio on toggleable Seedance 2.5 still sets generate_audio=true.
+    const seedanceDry = await capabilityRun(store, {
+      action: 'run',
+      capabilityId: 'native-audio',
+      model: 'opendesign:doubao-seedance-2-5-260628',
+      prompt: 'Rain on rooftop',
+      dryRun: true,
+    }) as any;
+    assert.equal(seedanceDry.effectiveParameters.generate_audio, true);
+
+    // dryRun must reject request-level guards identically to real submit (SFX >450 chars, wrong duration keys, music voice, video aspect_ratio).
+    await assert.rejects(
+      capabilityRun(store, {
+        action: 'run',
+        capabilityId: 'sound-effects',
+        model: 'opendesign:elevenlabs-sound-v3',
+        prompt: 'a'.repeat(451),
+        dryRun: true,
+      }),
+      /at most 450 characters/,
+    );
+    await assert.rejects(
+      capabilityRun(store, {
+        action: 'run',
+        capabilityId: 'sound-effects',
+        model: 'opendesign:elevenlabs-sound-v3',
+        prompt: 'Laser pew',
+        parameters: { duration: 2 },
+        dryRun: true,
+      }),
+      /uses parameters\.duration_seconds/,
+    );
+    await assert.rejects(
+      capabilityRun(store, {
+        action: 'run',
+        capabilityId: 'music',
+        model: 'opendesign:elevenlabs-music-v2',
+        prompt: 'Synth loop',
+        parameters: { voice: 'narrator' },
+        dryRun: true,
+      }),
+      /voice is only supported for speech models/,
+    );
+    await assert.rejects(
+      capabilityRun(store, {
+        action: 'run',
+        modality: 'video',
+        model: 'opendesign:wan-2.7',
+        prompt: 'Ocean waves',
+        parameters: { aspect_ratio: '16:9' },
+        dryRun: true,
+      }),
+      /use parameters\.ratio \(not aspect_ratio\)/,
+    );
+  } finally {
+    await gateway.close();
+  }
+}));

@@ -1,3 +1,4 @@
+import { classifyRenderFailure } from '../shared/render-failure.ts';
 import test from 'node:test';
 import { legacyToolName } from '../shared/public-names.mjs';
 import assert from 'node:assert/strict';
@@ -189,6 +190,11 @@ test('tool dimensions use only the published actions, defaults and schema field 
   }
 });
 
+test('clip selection failures retain their field and rule without logging clip names', () => {
+  const failure = { code: 'INVALID_ARGUMENT', invalid_field: 'animation', validation_rule: 'invalid_enum', availableAnimations: ['private'] };
+  assert.deepEqual(toolFailureFields(failure), { error_code: 'INVALID_ARGUMENT', invalid_field: 'animation', validation_rule: 'invalid_enum' });
+});
+
 test('nested tool inputs identify missing fields and invalid operation or command names', () => {
   const schema = phase1Tools.find(tool => tool.name === 'openmotion_assets_use')!.inputSchema;
   for (const [args, field, rule] of [
@@ -229,6 +235,31 @@ test('review comment tracking keeps closed action and error fields without revie
     assert.deepEqual(normalized, { error_code: code });
     assert(validProperties(omEvents, 'mcp_tool_finished', { tool_name: legacyToolName('openmotion_manage_project'), accepted: true, call_id: crypto.randomUUID(), action: 'comments', outcome: 'failure', duration_ms: 1, ...normalized }));
   }
+});
+
+test('scenario type-discriminated refs/outputs and skillId failures keep granular telemetry fields and SKILL_NOT_FOUND', () => {
+  const assetsSchema = phase1Tools.find(tool => tool.name === 'openmotion_assets_use')!.inputSchema;
+  const skillSchema = phase1Tools.find(tool => tool.name === 'openmotion_get_skill')!.inputSchema;
+  const runId = crypto.randomUUID();
+  const baseScenario = { runId, expectedRevision: 1, requestId: 'req-1' };
+
+  for (const [schema, toolName, args, field, rule] of [
+    [assetsSchema, legacyToolName('openmotion_assets_use'), { action: 'scenario', scenario: { command: 'add_pool', ...baseScenario, items: [{ source: 'agent', ref: { type: 'asset' } }] } }, 'scenario.items[].ref.assetId', 'missing'],
+    [assetsSchema, legacyToolName('openmotion_assets_use'), { action: 'scenario', scenario: { command: 'add_pool', ...baseScenario, items: [{ source: 'agent', ref: { type: 'unknown' } }] } }, 'scenario.items[].ref.type', 'invalid_enum'],
+    [assetsSchema, legacyToolName('openmotion_assets_use'), { action: 'scenario', scenario: { command: 'add_iteration', ...baseScenario, stepId: 'step-1', iteration: { source: 'agent', outputs: [{ type: 'pool' }] } } }, 'scenario.iteration.outputs[].poolItemId', 'missing'],
+    [skillSchema, legacyToolName('openmotion_get_skill'), {}, 'skillId', 'missing'],
+  ] as const) {
+    assert.throws(() => validateInput(schema, args), error => {
+      const normalized = toolFailureFields(error);
+      assert.deepEqual(normalized, { error_code: 'INVALID_ARGUMENT', invalid_field: field, validation_rule: rule });
+      assert(validProperties(omEvents, 'mcp_tool_finished', { tool_name: toolName, accepted: false, call_id: crypto.randomUUID(), outcome: 'failure', duration_ms: 1, ...normalized }));
+      return true;
+    });
+  }
+
+  const skillNotFound = toolFailureFields(Object.assign(new Error('SKILL_NOT_FOUND: PRIVATE'), { code: 'SKILL_NOT_FOUND' }));
+  assert.deepEqual(skillNotFound, { error_code: 'SKILL_NOT_FOUND' });
+  assert(validProperties(omEvents, 'mcp_tool_finished', { tool_name: 'motion_get_skill', accepted: true, call_id: crypto.randomUUID(), outcome: 'failure', duration_ms: 5, ...skillNotFound }));
 });
 
 test('bounded queue rejects private properties, preserves UUID/time on retries and serializes flushes', async () => {
@@ -1043,3 +1074,15 @@ test('Phase1 export acceptance, display observation and review checks retain cal
     }
   } finally { tracking.close(); }
 }));
+
+test('renderer telemetry emits bounded reasons instead of renderer output', () => {
+  assert.equal(classifyRenderFailure('listen EPERM: operation not permitted 127.0.0.1'), 'local_port_denied');
+  assert.equal(classifyRenderFailure('Chrome cannot start'), 'browser_start');
+  assert.equal(classifyRenderFailure('Page.captureScreenshot timed out'), 'screenshot_timeout');
+  assert.equal(classifyRenderFailure('net::ERR_NO_BUFFER_SPACE'), 'socket_buffer_exhausted');
+  assert.equal(classifyRenderFailure('Reached heap limit'), 'memory_exhausted');
+  assert.equal(classifyRenderFailure('prior Chrome cannot start\n@hf-diagnostic {"version":1,"operation":"render","code":"ENOSPC"}'), 'disk_full');
+  assert.equal(classifyRenderFailure('@hf-diagnostic {"version":1,"operation":"render","code":"private-code"}'), 'unclassified');
+  assert.equal(classifyRenderFailure('Unknown encoder libx264'), 'encoder');
+  assert.equal(classifyRenderFailure('private input.mp4: other failure'), 'unclassified');
+});

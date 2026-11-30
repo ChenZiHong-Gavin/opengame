@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { renderFilenameStem } from './render-name.ts';
 
@@ -35,6 +35,23 @@ const safeId = (value: unknown): value is string => typeof value === 'string' &&
 const safeFilename = (value: unknown): value is string => safeId(value) && extensions.includes(path.extname(value).toLowerCase());
 const fileStat = (filename: string) => lstatSync(filename, { throwIfNoEntry: false });
 
+// Older entries use only a UUID. New entries also identify their owning Studio process.
+const liveInputNames = new Set<string>();
+const temporaryInput = /^\.openmotion-export-(?:([1-9]\d*)-)?[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}\.html$/;
+
+function sweepStudioInputs(directory: string) {
+  for (const entry of readdirSync(directory, { withFileTypes: true })) {
+    const match = entry.isFile() && temporaryInput.exec(entry.name);
+    if (!match || liveInputNames.has(entry.name)) continue;
+    if (match[1] && Number(match[1]) !== process.pid) {
+      try { process.kill(Number(match[1]), 0); continue; }
+      catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ESRCH') continue; }
+    }
+    try { rmSync(path.join(directory, entry.name), { force: true }); }
+    catch { /* A later host can retry a locked file. */ }
+  }
+}
+
 export class StudioRenderBusy extends Error {
   readonly code = 'EXPORT_BUSY';
   constructor() { super('An export is already in progress. Check the original task.'); this.name = 'StudioRenderBusy'; }
@@ -45,6 +62,7 @@ export class StudioRenderAttempts {
   readonly directory: string;
   private readonly snapshot: string;
   private readonly saved = new Map<string, SavedAttempt>();
+  private readonly inputs = new Map<string, string>();
   private readonly live = new Map<string, NativeState>();
   // Native jobs outlive deletion in the pinned host's private Map.
   private readonly deleted = new Set<string>();
@@ -56,6 +74,7 @@ export class StudioRenderAttempts {
 
   constructor(projectDirectory: string, onComplete?: (attempt: StudioRenderAttempt) => Promise<void>) {
     this.onComplete = onComplete;
+    sweepStudioInputs(projectDirectory);
     this.directory = path.join(projectDirectory, 'renders');
     this.snapshot = path.join(this.directory, '.openmotion-render-attempts.json');
     this.checkDirectory();
@@ -96,7 +115,7 @@ export class StudioRenderAttempts {
     return [...this.live.values()].some(state => !terminal.has(state.status));
   }
 
-  start<T extends NativeState>(options: RenderOptions, title: string | undefined, startRender: (options: RenderOptions) => T, requestId?: string, workId?: string): { state: T; attempt: StudioRenderAttempt } {
+  start<T extends NativeState>(options: RenderOptions, title: string | undefined, startRender: (options: RenderOptions) => T, requestId?: string, workId?: string, preparedHtml?: string): { state: T; attempt: StudioRenderAttempt } {
     if (this.hasActiveWorker()) throw new StudioRenderBusy();
     if (!safeId(options.jobId) || this.saved.has(options.jobId) || this.deleted.has(options.jobId)) throw new Error('Render attempt identity already exists or is invalid');
     this.checkDirectory();
@@ -122,7 +141,18 @@ export class StudioRenderAttempts {
       try {
         // Persist acceptance before the native worker can change its mutable state.
         this.persist();
-        const state = startRender({ ...options, outputPath: path.join(this.directory, filename) });
+        const nativeOptions: RenderOptions = { ...options, outputPath: path.join(this.directory, filename) };
+        if (preparedHtml !== undefined) {
+          // Keep relative assets and manual edits in the project used by the native renderer.
+          const name = '.openmotion-export-' + process.pid + '-' + randomUUID() + '.html';
+          const input = path.join(path.dirname(this.directory), name);
+          const fd = openSync(input, 'wx', 0o600);
+          this.inputs.set(attempt.id, input);
+          liveInputNames.add(name);
+          try { writeFileSync(fd, preparedHtml); } finally { closeSync(fd); }
+          nativeOptions.composition = name;
+        }
+        const state = startRender(nativeOptions);
         started = true;
         this.live.set(attempt.id, state);
         this.refresh(attempt);
@@ -138,6 +168,7 @@ export class StudioRenderAttempts {
       } catch (error) {
         // A worker that already started must remain discoverable even if a later save fails.
         if (!started) {
+          this.releaseInput(attempt.id);
           this.saved.delete(attempt.id);
           try { this.persist(); } finally { if (fileStat(metadata)) unlinkSync(metadata); }
         }
@@ -146,13 +177,26 @@ export class StudioRenderAttempts {
     }
   }
 
+  private releaseInput(id: string) {
+    const input = this.inputs.get(id);
+    if (!input) return;
+    try {
+      rmSync(input, { force: true });
+      this.inputs.delete(id);
+      liveInputNames.delete(path.basename(input));
+    } catch { /* Retry on reconciliation, shutdown or the next host startup. */ }
+  }
+
   private refresh(attempt: SavedAttempt) {
     const state = this.live.get(attempt.id);
     if (!state) {
       if (attempt.status === 'rendering' || attempt.status === 'cancelling') attempt.status = 'unknown';
       return;
     }
-    if (terminal.has(state.status)) attempt.status = state.status as StudioRenderStatus;
+    if (terminal.has(state.status)) {
+      attempt.status = state.status as StudioRenderStatus;
+      this.releaseInput(attempt.id);
+    }
     else if (state.status === 'rendering' && attempt.status !== 'cancelling') attempt.status = 'rendering';
     if (Number.isFinite(state.progress)) attempt.progress = state.progress;
     if (state.stage !== undefined) attempt.stage = state.stage;
@@ -304,6 +348,13 @@ export class StudioRenderAttempts {
   close() {
     if (this.timer) clearInterval(this.timer);
     this.timer = undefined;
-    this.reconcile();
+    try { this.reconcile(); }
+    finally {
+      for (const [id, input] of this.inputs) {
+        this.releaseInput(id);
+        liveInputNames.delete(path.basename(input));
+      }
+      this.inputs.clear();
+    }
   }
 }

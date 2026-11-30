@@ -1,8 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, writeFile, readFile, symlink, rm, unlink, rename } from 'node:fs/promises';
+import { copyFile, mkdtemp, mkdir, writeFile, readFile, symlink, rm, unlink, rename } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { startWorkspaceStudio } from '../shared/workspace-studio.ts';
 import { StudioRenderAttempts } from '../shared/studio-render-attempts.ts';
@@ -101,6 +103,78 @@ async function fixture(run: (context: any) => Promise<void>) {
     });
   } finally { await studio.close(); hosts.delete(project); await rm(root, {recursive: true, force: true}); }
 }
+
+test('Studio renders the corrected entry and releases it for every terminal outcome', () => fixture(async ({project, states, post, request, list}) => {
+  const entry = path.join(project, 'index.html');
+  const html = '<!doctype html><html><head><style>p{font:32px Orbitron}</style></head><body><div data-composition-id="main" data-width="640" data-height="360" data-start="0" data-duration="1" data-no-timeline><p>Test</p></div></body></html>';
+  await writeFile(entry, html);
+  const font = 'assets/fonts/12345678-1234-1234-1234-123456789abc.ttf';
+  await mkdir(path.join(project, 'assets/fonts'), { recursive: true });
+  await copyFile(new URL('./fixtures/fonts/orbitron.ttf', import.meta.url), path.join(project, font));
+  await writeFile(path.join(project, 'motion-assets.json'), JSON.stringify([{path: font, font: {family:'Orbitron'}}]));
+  for (const status of ['complete', 'failed', 'cancelled']) {
+    await post();
+    const state = states().at(-1);
+    const input = path.join(project, state.options.composition);
+    assert.notEqual(input, entry);
+    assert.match(await readFile(input, 'utf8'), /@font-face.*Orbitron/);
+    state.status = status;
+    await list();
+    await assert.rejects(readFile(input), { code: 'ENOENT' });
+    assert.equal(await readFile(entry, 'utf8'), html);
+  }
+  await unlink(path.join(project, font));
+  const refused = await request();
+  assert.equal(refused.status, 422);
+  assert.equal((await refused.json()).code, 'EXPORT_LINT_FAILED');
+  assert.equal(states().length, 3);
+}));
+
+test('shutdown releases a still-rendering input and startup recovers orphaned inputs', async t => {
+  const project = await mkdtemp(path.join(tmpdir(), 'motion-render-inputs-'));
+  const source = path.join(project, 'index.html');
+  await writeFile(source, 'authored source');
+  const manager = new StudioRenderAttempts(project);
+  let reopened: StudioRenderAttempts;
+  t.after(async () => {
+    try { reopened?.close(); manager.close(); }
+    finally { await rm(project, { recursive: true, force: true }); }
+  });
+  let input = '';
+  manager.start({jobId: 'live', outputPath: path.join(project, 'live.mp4')}, 'Live', options => {
+    input = path.join(project, options.composition);
+    return { status: 'rendering', progress: 0 };
+  }, undefined, undefined, 'private render entry');
+
+  // Exit a separate owner without observing a terminal state or closing its host.
+  const module = new URL('../shared/studio-render-attempts.ts', import.meta.url).href;
+  const child = spawnSync(process.execPath, ['--input-type=module', '-e', `
+    import { StudioRenderAttempts } from ${JSON.stringify(module)};
+    const manager = new StudioRenderAttempts(process.argv[1]);
+    manager.start({ jobId: 'interrupted', outputPath: 'clip.mp4' }, 'Interrupted', options => {
+      process.stdout.write(options.composition);
+      return { status: 'rendering', progress: 0 };
+    }, undefined, undefined, 'orphaned input');
+    process.exit(0);
+  `, project], { encoding: 'utf8' });
+  assert.equal(child.status, 0, child.stderr);
+  const orphan = path.join(project, child.stdout);
+  assert.equal(await readFile(orphan, 'utf8'), 'orphaned input');
+  const legacy = path.join(project, '.openmotion-export-' + randomUUID() + '.html');
+  const authored = path.join(project, '.openmotion-export-my-scene.html');
+  const link = path.join(project, '.openmotion-export-' + randomUUID() + '.html');
+  await writeFile(legacy, 'old temporary input');
+  await writeFile(authored, 'authored scene');
+  await symlink(source, link);
+  reopened = new StudioRenderAttempts(project);
+  await assert.rejects(readFile(orphan), { code: 'ENOENT' });
+  await assert.rejects(readFile(legacy), { code: 'ENOENT' });
+  assert.equal(await readFile(input, 'utf8'), 'private render entry');
+  assert.equal(await readFile(link, 'utf8'), 'authored source');
+  assert.equal(await readFile(authored, 'utf8'), 'authored scene');
+  manager.close();
+  await assert.rejects(readFile(input), { code: 'ENOENT' });
+});
 
 test('refresh reconciles the original native attempt and never classifies a partial video as complete', () => fixture(async ({post, list, states, origin}) => {
   const receipt = await post();

@@ -10,7 +10,7 @@ import { atomicAssetJson, assetHash } from './asset-library.ts';
 import type { CapabilityScriptContext, CapabilityScriptOutput, CapabilityScriptStage, CapabilityScriptTelemetryMeta } from './capability-scripts.ts';
 import { optimizeGlbTexturesForPublish } from './glb-optimize.ts';
 import { boundedUpstreamCode, ProviderError, publicProviderFetch, retryRead, withErrorMeta, type Fetcher } from './network.ts';
-import type { MediaGenerationMode, MediaGenerationPipelineStep } from '../tracking/tool-fields.ts';
+import { isExplicitSafetyRejectionText, resolveRemoteTaskUpstreamCode, type MediaGenerationMode, type MediaGenerationPipelineStep } from '../tracking/tool-fields.ts';
 import { cloud3dModels, cloudSpatialCatalog, cloudWorldModels, mediaSubmitHeaders, productionApi, type Cloud3dModelEntry } from './opendesign.ts';
 import { detectReferenceImageMime, prepareCloudReference, uploadOpenDesignReference } from './reference-upload.ts';
 import { gatewayFor } from './service.ts';
@@ -154,6 +154,81 @@ function parseProviderModel(rawModel?: string): { provider?: string; modelId?: s
   return { modelId: trimmed };
 }
 
+type SpatialCandidate = { provider: 'account' | 'opendesign'; baseUrl: string; key: string };
+
+async function readSpatialCredentials(
+  store: WorkspaceStore,
+  requestedProvider?: string,
+): Promise<{ candidates: SpatialCandidate[]; fingerprint: string }> {
+  const gateway = gatewayFor(store);
+  const candidates: SpatialCandidate[] = [];
+
+  if (!requestedProvider || requestedProvider === 'account') {
+    const accountAccess = await gateway.account.controlAccess().catch(() => undefined);
+    if (accountAccess) {
+      candidates.push({ provider: 'account', baseUrl: accountAccess.baseUrl, key: accountAccess.key });
+    }
+  }
+  if (!requestedProvider || requestedProvider === 'opendesign') {
+    const cloudCred = await gateway.connections.resolveCredential('opendesign').catch(() => ({ key: '' }));
+    const cloudBase = await gateway.connections.baseUrl('opendesign').catch(() => undefined);
+    if (cloudCred.key && cloudBase) {
+      candidates.push({ provider: 'opendesign', baseUrl: cloudBase.replace(/\/+$/, ''), key: cloudCred.key });
+    }
+  }
+
+  if (candidates.length === 0) return { candidates, fingerprint: 'none' };
+  const hash = createHash('sha256');
+  for (const candidate of candidates) {
+    hash.update(`${candidate.provider}\0${candidate.baseUrl}\0${candidate.key}\0`);
+  }
+  return { candidates, fingerprint: hash.digest('hex').slice(0, 16) };
+}
+
+async function filterAvailableCandidates(
+  store: WorkspaceStore,
+  candidates: SpatialCandidate[],
+): Promise<SpatialCandidate[]> {
+  if (!candidates.some(candidate => candidate.provider === 'account')) return candidates;
+  const gateway = gatewayFor(store);
+  const status = await gateway.status().catch(() => undefined);
+  const accountState = status?.providers.find(p => p.id === 'account');
+  // Server `/api/v1/media/models` enforces per-user spatial model entitlement; probe whenever signed in.
+  const accountAvailable = !accountState || accountState.available;
+  return accountAvailable ? candidates : candidates.filter(candidate => candidate.provider !== 'account');
+}
+
+function setBoundedCache(
+  cache: Map<string, { at: number; result: Resolved3dEndpoint | null }>,
+  keyPrefix: string,
+  key: string,
+  entry: { at: number; result: Resolved3dEndpoint | null },
+) {
+  // Release any prior credential's cached endpoint for this workspace/provider scope immediately on account switch or sign-out.
+  const scopePrefix = `${keyPrefix}::`;
+  for (const existingKey of cache.keys()) {
+    if (existingKey !== key && existingKey.startsWith(scopePrefix)) {
+      cache.delete(existingKey);
+    }
+  }
+  if (cache.size >= 64) {
+    const cutoff = entry.at - DISCOVERY_CACHE_TTL_MS;
+    for (const [existingKey, existing] of cache) {
+      if (existing.at <= cutoff) cache.delete(existingKey);
+    }
+    if (cache.size >= 64) {
+      const oldest = cache.keys().next().value;
+      if (oldest !== undefined) cache.delete(oldest);
+    }
+  }
+  cache.set(key, entry);
+}
+
+function discoveryFromEndpoint(endpoint: Resolved3dEndpoint | null | undefined): OpenDesign3dDiscovery {
+  if (!endpoint) return { available: false, models: [] };
+  return { available: true, provider: endpoint.provider, models: endpoint.models };
+}
+
 async function resolveSpatialEndpoint(
   store: WorkspaceStore,
   domain: '3d' | 'world',
@@ -201,36 +276,17 @@ async function resolveSpatialEndpoint(
   }
   if (requestedProvider === MESHY_PROVIDER) return null;
 
+  const { candidates: rawCandidates, fingerprint } = await readSpatialCredentials(store, requestedProvider);
   const cache = domain === 'world' ? worldDiscoveryCache : discoveryCache;
-  const cacheKey = `${(store.workspaceStore ?? store).directory}::${requestedProvider ?? '*'}`;
+  const keyPrefix = `${(store.workspaceStore ?? store).directory}::${requestedProvider ?? '*'}`;
+  const cacheKey = `${keyPrefix}::${fingerprint}`;
   const cached = !refresh ? cache.get(cacheKey) : undefined;
   if (cached && Date.now() - cached.at < DISCOVERY_CACHE_TTL_MS) {
     return cached.result;
   }
 
-  const gateway = gatewayFor(store);
+  const candidates = await filterAvailableCandidates(store, rawCandidates);
   const fetcher = resolveFetcher(store);
-  const candidates: { provider: 'account' | 'opendesign'; baseUrl: string; key: string }[] = [];
-
-  if (!requestedProvider || requestedProvider === 'account') {
-    const status = await gateway.status().catch(() => undefined);
-    const accountState = status?.providers.find(p => p.id === 'account');
-    const accountEntitled = !accountState || (accountState.available && accountState.mediaEntitlement !== 'not-included');
-    if (accountEntitled) {
-      const accountAccess = await gateway.account.controlAccess().catch(() => undefined);
-      if (accountAccess) {
-        candidates.push({ provider: 'account', baseUrl: accountAccess.baseUrl, key: accountAccess.key });
-      }
-    }
-  }
-  if (!requestedProvider || requestedProvider === 'opendesign') {
-    const cloudCred = await gateway.connections.resolveCredential('opendesign').catch(() => ({ key: '' }));
-    const cloudBase = await gateway.connections.baseUrl('opendesign').catch(() => undefined);
-    if (cloudCred.key && cloudBase) {
-      candidates.push({ provider: 'opendesign', baseUrl: cloudBase.replace(/\/+$/, ''), key: cloudCred.key });
-    }
-  }
-
   const loader = domain === 'world' ? cloudWorldModels : cloud3dModels;
   for (const candidate of candidates) {
     try {
@@ -243,7 +299,7 @@ async function resolveSpatialEndpoint(
           taskTimeoutMs,
           models,
         };
-        cache.set(cacheKey, { at: Date.now(), result: resolved });
+        setBoundedCache(cache, keyPrefix, cacheKey, { at: Date.now(), result: resolved });
         return resolved;
       }
     } catch {
@@ -251,7 +307,7 @@ async function resolveSpatialEndpoint(
     }
   }
 
-  cache.set(cacheKey, { at: Date.now(), result: null });
+  setBoundedCache(cache, keyPrefix, cacheKey, { at: Date.now(), result: null });
   return null;
 }
 
@@ -260,9 +316,7 @@ export async function discoverOpenDesign3d(
   refresh = false,
   requestedProvider?: string,
 ): Promise<OpenDesign3dDiscovery> {
-  const endpoint = await resolveSpatialEndpoint(store, '3d', refresh, requestedProvider);
-  if (!endpoint) return { available: false, models: [] };
-  return { available: true, provider: endpoint.provider, models: endpoint.models };
+  return discoveryFromEndpoint(await resolveSpatialEndpoint(store, '3d', refresh, requestedProvider));
 }
 
 export async function discoverOpenDesignWorld(
@@ -270,9 +324,7 @@ export async function discoverOpenDesignWorld(
   refresh = false,
   requestedProvider?: string,
 ): Promise<OpenDesign3dDiscovery> {
-  const endpoint = await resolveSpatialEndpoint(store, 'world', refresh, requestedProvider);
-  if (!endpoint) return { available: false, models: [] };
-  return { available: true, provider: endpoint.provider, models: endpoint.models };
+  return discoveryFromEndpoint(await resolveSpatialEndpoint(store, 'world', refresh, requestedProvider));
 }
 
 /** Discover both 3D asset and 3D world availability using one shared catalogue request per configured OpenDesign credential. */
@@ -283,7 +335,9 @@ export async function discoverOpenDesignSpatial(
   const env3d = readEnvConfig('OPENMOTION_TRIPO_ENABLED', 'OPENMOTION_TRIPO_API_KEY', 'OPENMOTION_TRIPO_KEY_FILE', 'OPENMOTION_TRIPO_BASE_URL')
     ?? readMeshyEnvConfig();
   const envWorld = readEnvConfig('OPENMOTION_WORLD_ENABLED', 'OPENMOTION_WORLD_API_KEY', 'OPENMOTION_WORLD_KEY_FILE', 'OPENMOTION_WORLD_BASE_URL');
-  const cacheKey = `${(store.workspaceStore ?? store).directory}::*`;
+  const { candidates: rawCandidates, fingerprint } = await readSpatialCredentials(store);
+  const keyPrefix = `${(store.workspaceStore ?? store).directory}::*`;
+  const cacheKey = `${keyPrefix}::${fingerprint}`;
   const now = Date.now();
   const cached3d = !refresh && !env3d ? discoveryCache.get(cacheKey) : undefined;
   const cachedWorld = !refresh && !envWorld ? worldDiscoveryCache.get(cacheKey) : undefined;
@@ -291,30 +345,14 @@ export async function discoverOpenDesignSpatial(
   const hasFreshWorld = Boolean(envWorld || (cachedWorld && now - cachedWorld.at < DISCOVERY_CACHE_TTL_MS));
   if (hasFresh3d && hasFreshWorld) {
     return {
-      live3d: await discoverOpenDesign3d(store, false),
-      liveWorld: await discoverOpenDesignWorld(store, false),
+      live3d: env3d ? await discoverOpenDesign3d(store, false) : discoveryFromEndpoint(cached3d?.result),
+      liveWorld: envWorld ? await discoverOpenDesignWorld(store, false) : discoveryFromEndpoint(cachedWorld?.result),
     };
   }
 
+  const candidates = await filterAvailableCandidates(store, rawCandidates);
   const taskTimeoutMs = resolveTaskTimeoutMs();
-  const gateway = gatewayFor(store);
   const fetcher = resolveFetcher(store);
-  const candidates: { provider: 'account' | 'opendesign'; baseUrl: string; key: string }[] = [];
-
-  const status = await gateway.status().catch(() => undefined);
-  const accountState = status?.providers.find(p => p.id === 'account');
-  const accountEntitled = !accountState || (accountState.available && accountState.mediaEntitlement !== 'not-included');
-  if (accountEntitled) {
-    const accountAccess = await gateway.account.controlAccess().catch(() => undefined);
-    if (accountAccess) {
-      candidates.push({ provider: 'account', baseUrl: accountAccess.baseUrl, key: accountAccess.key });
-    }
-  }
-  const cloudCred = await gateway.connections.resolveCredential('opendesign').catch(() => ({ key: '' }));
-  const cloudBase = await gateway.connections.baseUrl('opendesign').catch(() => undefined);
-  if (cloudCred.key && cloudBase) {
-    candidates.push({ provider: 'opendesign', baseUrl: cloudBase.replace(/\/+$/, ''), key: cloudCred.key });
-  }
 
   let resolved3d: Resolved3dEndpoint | null = null;
   let resolvedWorld: Resolved3dEndpoint | null = null;
@@ -334,8 +372,8 @@ export async function discoverOpenDesignSpatial(
   }
 
   const stamp = Date.now();
-  if (!env3d) discoveryCache.set(cacheKey, { at: stamp, result: resolved3d });
-  if (!envWorld) worldDiscoveryCache.set(cacheKey, { at: stamp, result: resolvedWorld });
+  if (!env3d) setBoundedCache(discoveryCache, keyPrefix, cacheKey, { at: stamp, result: resolved3d });
+  if (!envWorld) setBoundedCache(worldDiscoveryCache, keyPrefix, cacheKey, { at: stamp, result: resolvedWorld });
 
   return {
     live3d: env3d
@@ -457,12 +495,15 @@ async function tripoJson<T = any>(
   }
   if (!res.ok) {
     const detail = parsed?.error?.message || parsed?.error || parsed?.message || parsed?.detail || text.slice(0, 300);
-    const upstreamCode = boundedUpstreamCode(parsed?.error)
-      ?? boundedUpstreamCode(parsed?.error?.code)
+    const rawCode = boundedUpstreamCode(parsed?.error?.code)
       ?? boundedUpstreamCode(parsed?.error?.error_code)
       ?? boundedUpstreamCode(parsed?.error_code)
-      ?? boundedUpstreamCode(parsed?.code);
-    throw new ProviderError(`3D gateway HTTP ${res.status} on ${endpoint}: ${String(detail)}`, res.status, upstreamCode, 'api');
+      ?? boundedUpstreamCode(parsed?.code)
+      ?? boundedUpstreamCode(parsed?.error);
+    const upstreamCode = ((!rawCode || rawCode === 'provider_error') && isExplicitSafetyRejectionText(typeof detail === 'string' ? detail : undefined))
+      ? 'content_policy_violation'
+      : rawCode;
+    throw new ProviderError(`3D gateway HTTP ${res.status} on ${endpoint}`, res.status, upstreamCode, 'api');
   }
   return parsed as T;
 }
@@ -610,6 +651,7 @@ async function submitAndWaitTask(
   config.telemetry?.report('polling', { pipelineStep, mode, remoteId: taskId });
   const deadline = Date.now() + config.taskTimeoutMs;
   const pollController = new AbortController();
+  let lastReportedProgress: number | undefined;
   while (Date.now() < deadline) {
     const polled = await retryRead(
       () => tripoJson<any>(fetcher, config, `${taskBasePath}/${encodeURIComponent(taskId)}`),
@@ -618,19 +660,34 @@ async function submitAndWaitTask(
       async () => { config.telemetry?.report('reconnecting', { pipelineStep, mode, remoteId: taskId }); },
       async () => { config.telemetry?.report('polling', { pipelineStep, mode, remoteId: taskId }); },
     );
+    const rawProgress = typeof polled.progress === 'number' ? polled.progress : Number(polled.progress);
+    if (Number.isFinite(rawProgress) && rawProgress >= 0 && rawProgress <= 100) {
+      const normalizedProgress = Math.round(rawProgress);
+      if (normalizedProgress !== lastReportedProgress) {
+        lastReportedProgress = normalizedProgress;
+        config.telemetry?.report('polling', { pipelineStep, mode, remoteId: taskId, progress: normalizedProgress });
+      }
+    }
     const status = String(polled.status ?? polled.state ?? '').toLowerCase();
     if (status === 'succeeded' || status === 'completed' || status === 'success') {
       const artifacts = Array.isArray(polled.artifacts) ? polled.artifacts : [];
       return { taskId, status, artifacts, raw: polled };
     }
-    if (status === 'failed' || status === 'cancelled' || status === 'canceled' || status === 'error') {
+    if (status === 'failed' || status === 'expired' || status === 'cancelled' || status === 'canceled' || status === 'error') {
       const errMsg = polled?.error?.message || polled?.error || polled?.message || status;
-      const upstreamCode = typeof polled?.error?.code === 'string'
-        ? polled.error.code
-        : typeof polled?.code === 'string' ? polled.code : undefined;
+      const explicitCode = boundedUpstreamCode(polled?.error?.code)
+        ?? boundedUpstreamCode(polled?.error?.error_code)
+        ?? boundedUpstreamCode(polled?.error_code)
+        ?? boundedUpstreamCode(polled?.code)
+        ?? boundedUpstreamCode(polled?.error);
+      const upstreamCode = resolveRemoteTaskUpstreamCode(
+        status,
+        { code: explicitCode, message: typeof errMsg === 'string' ? errMsg : undefined },
+        'expired',
+      );
       config.telemetry?.report('remote_failed', { pipelineStep, mode, remoteId: taskId, remoteTerminal: true });
       throw withErrorMeta(
-        new Error(`3D task ${taskId} (${String(payload.operation ?? 'unknown')}) ${status}: ${String(errMsg)}`),
+        new Error(`3D task ${taskId} (${String(payload.operation ?? 'unknown')}) ${status}; the remote task is terminal`),
         { ...(upstreamCode ? { upstreamCode } : {}), errorSource: 'api' },
       );
     }

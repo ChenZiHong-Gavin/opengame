@@ -130,3 +130,15 @@ test('WebMCP calls share HTTP project history, request deduplication and stale-w
   assert.equal(history.versions.length, 3);
   assert.ok(history.versions.some((v: any) => v.versionId === saved.version.versionId));
 }, false));
+
+test('WebMCP normalizes optional null fields before validation just like MCP and Phase1', async () => {
+  const sent: Array<{ name: string; arguments: Record<string, unknown> }> = [];
+  const tools = buildOpenMotionWebMcpTools(async (_url, init) => {
+    sent.push(JSON.parse(String(init?.body)));
+    return Response.json({ ok: true });
+  });
+  const assetsTool = tools.find(tool => tool.name === 'openmotion_assets_use')!;
+  const res = await assetsTool.execute({ action: 'list', query: null, modality: '', limit: null });
+  assert.deepEqual(res, { ok: true });
+  assert.deepEqual(sent, [{ name: 'openmotion_assets_use', arguments: { action: 'list' } }]);
+});

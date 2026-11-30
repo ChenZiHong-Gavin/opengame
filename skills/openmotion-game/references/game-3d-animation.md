@@ -62,3 +62,62 @@ Inspect `version.result.glb` / `version.result.boneNames` (or run `node scripts/
 - **GLSL `NaN` firewall & combat VFX:** On Metal/ANGLE WebGL2, `pow(<=0.0, k)` or reversed `smoothstep(hi, lo, x)` creates `NaN` black squares under `HalfFloatType` bloom. Always clamp `pow(max(0.001, base), k)` and sanitize float bloom taps. For melee/action VFX, prefer multi-segment additive ribbon trails, circular radial sparks (`if (dot(c, c) > 1.0) discard;`, `fog: false`), brief hit-stop (`50–75 ms`), and damped camera feedback.
 - **Camera & pacing safety:** Smooth both camera position and `lookAt` target, use `shortestAngleDelta(cur, tgt)` for turns, call `camera.updateMatrixWorld()` before projecting HUD markers, hold lock-on yaw when fighters cross at very close range (`d < 1.8m`), and clamp `dt <= 1/30`.
 - **Budget & rejection valve:** Merge static geometry (`BufferGeometryUtils.mergeGeometries`), use `InstancedMesh` for repeated props (never merge skinned meshes), cap DPR `<= 1.5`, target `<= 120` draw calls / `<= 150k` triangles (report real pre-postprocess counts in `getStats()`), and discard/replace any external or generated mesh that reads blurry or fused in live captures.
+
+## 5. Vendored 3D Runtime Kits (Zero-CDN, Scaffolded on `style: "3d"`)
+
+**Default to these bundled ESM helpers in `./vendor/` instead of hand-writing sky/water shaders, PBR defaults, particle pools, triangle collision, or camera shake** (unused modules are automatically tree-shaken by `web_publish` / `exportZip`). Copy the minimal wiring below directly — you do not need to read the full vendor files unless customizing advanced options:
+
+- **Scene, PBR materials, water, sky & GLB normalization (`./vendor/VisualKit.js`) — use on every 3D scene:**
+  ```js
+  import {
+    MaterialPreset, ForwardAxis, createMaterial, createRoundedBox,
+    createSunLight, createFillLight, createSkyGradient, createWaterSurface,
+    createDistantRange, createCloudLayer, createContactShadow, prepareModel,
+  } from './vendor/VisualKit.js';
+
+  scene.add(createSkyGradient({ sunDirection: [0.3, 0.25, -1] }));
+  scene.add(createDistantRange({ radius: 75 }), createCloudLayer({ count: 10 }));
+  scene.add(createSunLight({ radius: 32 }), createFillLight({ intensity: 0.45 }));
+  const stoneMat = createMaterial(MaterialPreset.STONE, { color: 0x9b7a5e });
+  const pillar = createRoundedBox({ width: 1.4, height: 5.5, depth: 1.4, radius: 0.08, material: stoneMat });
+  const pool = createWaterSurface({ size: [10, 10], quality: 'standard' }); // tick with pool.userData.update(dt) & addRipple(x, z, strength)
+  prepareModel(importedGltf.scene, { height: 1.8, ground: true, forwardAxis: ForwardAxis.POSITIVE_Z });
+  ```
+- **Pooled single-draw-call combat VFX & trails (`./vendor/VfxKit.js`) — use instead of per-particle `THREE.Sprite` arrays or ad-hoc shaders:**
+  ```js
+  import { createVfxDirector, VfxPreset, TrailRibbon, BeamEffect } from './vendor/VfxKit.js';
+
+  const vfx = createVfxDirector({
+    presets: {
+      sparks: VfxPreset.BULLET_IMPACT, slash: VfxPreset.MELEE_IMPACT,
+      smoke: VfxPreset.IMPACT_DUST, block: VfxPreset.BLOCK_SPARK, ring: VfxPreset.SHOCK_RING,
+    },
+  });
+  scene.add(vfx.container);
+  const trail = new TrailRibbon({ segments: 18, width: 0.35, color: 0x7ce8ff });
+  scene.add(trail.object3D);
+  // On hit: vfx.play('sparks', { position: [x, y, z], count: 14 });
+  // Each frame: vfx.update(dt, camera); trail.push(bladeTipVec3, camera);
+  ```
+- **Camera occlusion & reduced-motion hit feel (`./vendor/GameFeel.js`) — works even when gameplay runs in `logic.js`:**
+  ```js
+  import { FeedbackController, CameraRig } from './vendor/GameFeel.js';
+
+  const feedback = new FeedbackController();
+  const camRig = new CameraRig(camera, {
+    offset: new THREE.Vector3(0, 4.2, 6.8), focusOffset: new THREE.Vector3(0, 1.3, 0),
+    response: 9, fov: 52, occlusionTargets: solidObstacles, clearance: 0.35,
+  });
+  // On confirmed hit: feedback.trigger({ strength: 0.16, duration: 0.18, fovKick: 3.2 });
+  // Each frame: const pulse = feedback.update(dt); camRig.update(dt, heroPosVec3, { ...pulse, reducedMotion: feedback.reducedMotion });
+  // On pause: feedback.setSuspended(true); camRig.clear();
+  ```
+- **3D world collision & tangential wall sliding (`./vendor/CollisionProbe.js`) — default for `realtime-3d` games without a pure-Node `logic.js` VM** (also supports `InstancedMesh` and `resolveEntityId(obj)`):
+  ```js
+  import { CollisionProbe } from './vendor/CollisionProbe.js';
+
+  const probe = new CollisionProbe({ targets: solidWorldMeshes, radius: 0.45, stepHeight: 0.35 });
+  const { move, blocked } = probe.resolveMove(actorPosVec3, desiredDeltaVec3); // smooth tangential slide
+  const ground = probe.sampleGround(actorPosVec3); // { hit, height, normal, object }
+  const hit = probe.hitscan(originVec3, dirVec3);  // { hit, point, normal, distance, entityId }
+  ```

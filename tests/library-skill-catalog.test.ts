@@ -105,3 +105,35 @@ test('CMS Skill tools read the shipped library without waiting on the template p
   assert.equal(detail.instructions, await readFile(path.join(detail.localSource as string, 'SKILL.md'), 'utf8'));
   await assert.rejects(catalog.index(), /unavailable|模板/);
 });
+
+test('openmotion_get_skill resolves built-in domain workflow Skills offline, derives real files, and rejects unknown or prototype keys with SKILL_NOT_FOUND', async t => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'skill-workflow-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const offline = (async () => { throw new Error('network should not be contacted for built-in workflow skills'); }) as unknown as typeof fetch;
+  const catalog = new TemplateCatalog(dir, { source: 'hosted', fetch: offline });
+  for (const [skillId, file, workflow, expectedEntry] of [
+    ['openmotion-game', 'skills/openmotion-game/SKILL.md', 'game', 'SKILL.md'],
+    ['opengame', 'skills/openmotion-game/SKILL.md', 'game', 'SKILL.md'],
+    ['openmotion-video', 'skills/openmotion-video/SKILL.md', 'video', 'SKILL.md'],
+    ['openmotion-production', 'skills/openmotion-video/workflows/production.md', 'production', 'workflows/production.md'],
+    ['openmotion-design', 'skills/openmotion-design/SKILL.md', 'design', 'SKILL.md'],
+    ['openmotion-media', 'skills/openmotion-media/SKILL.md', 'media', 'SKILL.md'],
+  ] as const) {
+    const detail = await catalog.skillDetail(skillId);
+    assert.equal(detail.skillId, skillId);
+    assert.equal(detail.source, 'workflow');
+    assert.equal(detail.workflowGuide.workflow, workflow);
+    assert.ok(detail.files.includes(expectedEntry), `expected ${expectedEntry} in ${JSON.stringify(detail.files)}`);
+    assert.equal(detail.instructions, await readFile(path.join(process.cwd(), file), 'utf8'));
+    assert.equal(detail.motionDocument.content, detail.instructions);
+  }
+  const cmsCatalog = new TemplateCatalog(dir, { source: 'cms', fetch: offline });
+  for (const badId of ['nonexistent-skill-id', 'toString', 'constructor']) {
+    await assert.rejects(cmsCatalog.skillDetail(badId), error => {
+      assert.equal((error as Error & { code?: string; applied?: boolean }).code, 'SKILL_NOT_FOUND');
+      assert.equal((error as Error & { applied?: boolean }).applied, false);
+      assert.match(String(error), /openmotion_list_skills/);
+      return true;
+    });
+  }
+});

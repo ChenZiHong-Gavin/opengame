@@ -38,6 +38,7 @@ import { materializeTemplateGuide } from './gateway/template-guide.ts';
 import { parseTemplateGuideDraft } from './shared/template-guide.ts';
 import { isEditableTemplate } from './shared/catalog.ts';
 import { getTemplate } from './template-catalog.ts';
+import { resolveProjectFont } from './shared/export-font-repair.ts';
 import { execute, inspectProject, pluginRoot } from './hyperframes.ts';
 import { verificationBinaries } from './scripts/verify-export.ts';
 import { validateInstruction } from './shared/conversation.ts';
@@ -660,8 +661,19 @@ export class Phase1Service {
         }));
         stampedRevision = scoped.revision(files);
       }
-      const checked = await inspectProject(this.runtimeRoot, this.store.projectDirectoryFor(projectId), 'lint');
-      if (checked.exitCode) throw Object.assign(new Error('PROJECT_VALIDATION_FAILED: fix HTML/timeline lint errors with openmotion_edit_project before opening preview: ' + JSON.stringify(checked.result)), { code: 'PROJECT_VALIDATION_FAILED', applied: false });
+      const checked = await inspectProject(this.runtimeRoot, scoped.projectDirectory, 'lint');
+      if (checked.exitCode) {
+        const font = await resolveProjectFont(this.runtimeRoot, scoped.projectDirectory, checked.result.findings).catch(() => false);
+        if (!font) throw Object.assign(new Error('PROJECT_VALIDATION_FAILED: fix HTML/timeline lint errors with openmotion_edit_project before opening preview: ' + JSON.stringify(checked.result)), { code: 'PROJECT_VALIDATION_FAILED', applied: false });
+        const finding = checked.result.findings.find(item => item.severity === 'error');
+        finding.severity = 'info';
+        finding.code = 'preview_uses_imported_font';
+        finding.message = 'Preview uses the matching imported font without changing the authored CSS.';
+        delete finding.fixHint;
+        checked.result.ok = true;
+        checked.result.errorCount = 0;
+        checked.result.infoCount++;
+      }
       await this.context.openProject(projectId);
       const detail = await this.detail(projectId);
       // Studio may add deterministic editor IDs; only that exact next-version change is compatible.

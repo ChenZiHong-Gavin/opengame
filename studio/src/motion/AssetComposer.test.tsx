@@ -1884,3 +1884,104 @@ it('locks 2K/4K resolution choices for Plus account plans while leaving Pro unlo
   const unlocked2k = Array.from(document.querySelectorAll<HTMLButtonElement>('.om-option-pill')).find(b => b.textContent?.includes('2K'));
   expect(unlocked2k?.dataset.locked).toBeUndefined();
 });
+
+it('unlocks live AMR-entitled account models like Magi-2 on Go in Cinema Studio and VideoMegaMenu while keeping un-entitled models and image studio gated', async () => {
+  const { VideoMegaMenu } = await import('./VideoMegaMenu');
+  const { mediaEditorDestination, sceneDestination, studioScenes } = await import('./creativeStudios');
+  const magi2: Model = {
+    id: 'account:magi-2',
+    provider: 'account',
+    modelId: 'magi-2',
+    label: 'Magi-2',
+    modality: 'video',
+    mode: 'text-to-video',
+    source: 'live',
+    maxInputImages: 1,
+  };
+  const goCatalog = {
+    models: [magi2],
+    status: {
+      routes: {},
+      providers: [
+        {
+          id: 'account',
+          label: 'OpenDesign',
+          available: true,
+          configured: true,
+          plan: 'go',
+          mediaEntitlement: 'not-included' as const,
+          entitledModelIds: ['account:magi-2'],
+        },
+        { id: 'opendesign', label: 'OpenDesign Cloud', available: false },
+      ],
+    },
+  };
+
+  // VideoMegaMenu marks Magi-2 ready while leaving locked placeholders clickable (not "Soon") without ready state.
+  const navigate = vi.fn();
+  await act(async () => root.render(<VideoMegaMenu catalog={goCatalog} destination={null} onNavigate={navigate} />));
+  const menuButtons = [...container.querySelectorAll<HTMLButtonElement>('section[aria-label="Models"] button')];
+  const magiBtn = menuButtons.find(b => b.textContent?.includes('Magi-2'))!;
+  const seedanceBtn = menuButtons.find(b => b.textContent?.includes('Seedance 2.5'))!;
+  expect(magiBtn.dataset.ready).toBe('true');
+  expect(magiBtn.disabled).toBe(false);
+  expect(seedanceBtn.dataset.ready).toBeUndefined();
+  expect(seedanceBtn.disabled).toBe(false);
+  await act(async () => root.unmount()); root = createRoot(container);
+
+  // Cinema Studio defaults to entitled Magi-2 with Submit enabled and NO upgrade badge/notice.
+  await act(async () => root.render(<AssetComposer
+    {...props}
+    draft={{ modality: 'video', prompt: 'Ocean sunset drone shot', references: [] }}
+    studio={{
+      catalog: { catalog: goCatalog, failed: false, retry: vi.fn() },
+      chooseModel: vi.fn(),
+      remember: vi.fn(),
+      destination: sceneDestination(studioScenes.find(item => item.id === 'text-to-video')!),
+    }}
+  />));
+  const modelTrigger = container.querySelector<HTMLButtonElement>('button[aria-label="Generation model"]')!;
+  expect(modelTrigger.textContent).toContain('Magi-2');
+  expect(modelTrigger.textContent).not.toContain('Requires upgrade to Plus');
+  expect(container.querySelector('.om-creation-submit-button')!.hasAttribute('disabled')).toBe(false);
+  expect(container.textContent).not.toContain('Upgrade to Plus');
+  expect(container.querySelector('[data-testid="studio-free-gate"]')).toBeNull();
+
+  // Opening the model dropdown shows Magi-2 without an upgrade badge, while Seedance 2.5 stays locked.
+  await act(async () => modelTrigger.click());
+  const options = [...document.querySelectorAll<HTMLButtonElement>('[role="option"]')];
+  const magiOption = options.find(o => o.textContent?.includes('Magi-2'))!;
+  const seedanceOption = options.find(o => o.textContent?.includes('Seedance 2.5'))!;
+  expect(magiOption.textContent).not.toContain('Requires upgrade to Plus');
+  expect(seedanceOption.textContent).toContain('Requires upgrade to Plus');
+  await act(async () => root.unmount()); root = createRoot(container);
+
+  // Explicitly selecting locked Wan 2.7 on Go still shows the upgrade gate and disables Submit.
+  await act(async () => root.render(<AssetComposer
+    {...props}
+    draft={{ modality: 'video', prompt: 'Ocean sunset drone shot', model: 'account:wan-2.7', references: [] }}
+    studio={{
+      catalog: { catalog: goCatalog, failed: false, retry: vi.fn() },
+      chooseModel: vi.fn(),
+      remember: vi.fn(),
+      destination: sceneDestination(studioScenes.find(item => item.id === 'text-to-video')!, undefined, 'account:wan-2.7'),
+    }}
+  />));
+  expect(container.querySelector('button[aria-label="Generation model"]')!.textContent).toContain('Requires upgrade to Plus');
+  expect(container.querySelector('.om-creation-submit-button')!.hasAttribute('disabled')).toBe(true);
+  await act(async () => root.unmount()); root = createRoot(container);
+
+  // Design Studio (image) has no entitled image model on Go and stays gated.
+  await act(async () => root.render(<AssetComposer
+    {...props}
+    draft={{ modality: 'image', prompt: 'Porcelain cup', references: [] }}
+    studio={{
+      catalog: { catalog: goCatalog, failed: false, retry: vi.fn() },
+      chooseModel: vi.fn(),
+      remember: vi.fn(),
+      destination: mediaEditorDestination('text-to-image'),
+    }}
+  />));
+  expect(container.querySelector('button[aria-label="Generation model"]')!.textContent).toContain('Requires upgrade to Plus');
+  expect(container.querySelector('.om-creation-submit-button')!.hasAttribute('disabled')).toBe(true);
+});

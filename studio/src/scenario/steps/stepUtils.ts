@@ -1,4 +1,4 @@
-import type { Modality, Model, ProviderState } from '../../../../shared/gateway';
+import { isModelRunnableOnProvider, type Modality, type Model } from '../../../../shared/gateway';
 import {
   scenarioAgentPrompt,
   scenarioRunAgentPrompt,
@@ -145,11 +145,6 @@ export function briefStringValue(brief: Record<string, string | string[]>, key: 
   return typeof val === 'string' ? val : '';
 }
 
-/** Account plans without media entitlement remain signed-in in providers[], so filter them from runnable media models. */
-export function isScenarioProviderReady(provider: ProviderState): boolean {
-  return Boolean(provider.available && !(provider.id === 'account' && provider.mediaEntitlement === 'not-included'));
-}
-
 /** Prefer OpenDesign Cloud/account, then configured API providers, leaving local Codex CLI as fallback. */
 export function scenarioProviderRank(providerId: string): number {
   if (providerId === 'opendesign') return 0;
@@ -164,14 +159,11 @@ export function selectScenarioModels(
   scene?: StudioScene,
 ): Model[] {
   if (!catalog) return [];
-  const readyProviders = new Set(
-    catalog.status.providers.filter(isScenarioProviderReady).map(p => p.id),
-  );
   return catalog.models
     .filter(model => {
       if (model.modality !== modality) return false;
       if (scene && !supportsScene(model, scene)) return false;
-      return readyProviders.has(model.provider);
+      return isModelRunnableOnProvider(model, catalog.status.providers);
     })
     .sort((a, b) => scenarioProviderRank(a.provider) - scenarioProviderRank(b.provider));
 }

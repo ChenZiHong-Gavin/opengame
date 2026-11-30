@@ -148,7 +148,12 @@ export function SoundComposer({
   }, []);
 
   const unconfiguredPreferred = Boolean(gateway && preferred && !selected && preferredProvider && !preferredProvider.available);
-  const accountNotIncluded = selected?.provider === 'account' && selectedProvider?.mediaEntitlement === 'not-included';
+  const accountProvider = gateway?.status.providers.find(provider => provider.id === 'account');
+  const accountNotIncluded = selected
+    ? selected.provider === 'account'
+      && selectedProvider?.mediaEntitlement === 'not-included'
+      && !selectedProvider.entitledModelIds?.includes(selected.id)
+    : Boolean(!available.length && accountProvider?.available && accountProvider.mediaEntitlement === 'not-included');
   const studioId = studio.destination.studio.id;
   const signInGateReportedRef = useRef(false);
   useEffect(() => {
@@ -467,7 +472,7 @@ export function SoundComposer({
                   </Button>
                 ) : !gateway ? (
                   <Skeleton className="om-asset-model-skeleton" />
-                ) : (
+                ) : accountNotIncluded ? null : (
                   <div className="om-creation-setup">
                     <RemixIcon name="plug-line" size={18} />
                     <p className="om-muted">

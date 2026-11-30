@@ -33,13 +33,60 @@ const uuid = /^[0-9a-f-]{36}$/;
 it('leaves the activation page to the browser and leads with the link only when the browser did not open', async () => {
   let page = await open({ state: 'authorizing', authorizationUrl: activation, userCode: 'TEST-123', browserOpened: true });
   expect(page.querySelector('[role=status]')?.textContent).toBe('Waiting for browser authorization…TEST-123');
-  const fallback = button(page, "Didn't open? Click here") as HTMLAnchorElement;
+  expect(page.querySelector('[data-account-auth-url]')?.textContent).toBe(activation);
+  const fallback = button(page, 'Continue in browser') as HTMLAnchorElement;
   expect(fallback.href).toBe(activation); expect(fallback.hasAttribute('data-primary')).toBe(false);
-  expect(actions(page)).toEqual(["Didn't open? Click here", 'Cancel']);
+  expect(actions(page)).toEqual(['Continue in browser', 'Copy sign-in link', 'Cancel']);
   act(() => root!.unmount()); document.body.innerHTML = '';
   page = await open({ state: 'authorizing', authorizationUrl: activation, userCode: 'TEST-123', browserOpened: false });
   expect(button(page, 'Continue in browser')?.hasAttribute('data-primary')).toBe(true);
   expect(page.querySelectorAll(`a[href="${activation}"]`)).toHaveLength(1);
+});
+
+it('refreshes a pending sign-in on return and keeps using the original authorization', async () => {
+  const page = await open({ state: 'authorizing', authorizationUrl: activation });
+  hooks.request.mockClear();
+  await act(async () => {
+    window.dispatchEvent(new Event('focus'));
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  expect(hooks.request.mock.calls).toEqual([['settings/account']]);
+  expect((button(page, 'Continue in browser') as HTMLAnchorElement).href).toBe(activation);
+
+  hooks.account = { state: 'signed-in', plan: 'free', consoleUrl: '' };
+  await act(async () => document.dispatchEvent(new Event('visibilitychange')));
+  expect(button(page, 'Continue in browser')).toBeUndefined();
+  expect(page.textContent).toContain('Connected to OpenDesign');
+  hooks.request.mockClear();
+  await act(async () => window.dispatchEvent(new Event('focus')));
+  expect(hooks.request).not.toHaveBeenCalled();
+});
+
+it('copies the authorization link with verified success feedback and reports an error if clipboard copy fails', async () => {
+  const writeText = vi.fn(async () => {});
+  Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+  let page = await open({ state: 'authorizing', authorizationUrl: activation, userCode: 'TEST-123', browserOpened: true });
+  expect(page.querySelector('[data-account-auth-url]')?.textContent).toBe(activation);
+  await act(async () => button(page, 'Copy sign-in link')!.click());
+  expect(writeText).toHaveBeenCalledWith(activation);
+  expect(button(page, 'Sign-in link copied')).toBeTruthy();
+  expect(document.body.textContent).toContain('Sign-in link copied');
+
+  // When both Clipboard API and execCommand fail, do not enter the copied state or show a false success toast.
+  act(() => root!.unmount()); document.body.innerHTML = '';
+  writeText.mockRejectedValueOnce(new Error('denied'));
+  const execCommand = vi.fn(() => false);
+  const originalExecCommand = document.execCommand;
+  Object.defineProperty(document, 'execCommand', { value: execCommand, configurable: true });
+  try {
+    page = await open({ state: 'authorizing', authorizationUrl: activation, userCode: 'TEST-123', browserOpened: true });
+    await act(async () => button(page, 'Copy sign-in link')!.click());
+    expect(button(page, 'Sign-in link copied')).toBeUndefined();
+    expect(button(page, 'Copy sign-in link')).toBeTruthy();
+    expect(document.body.textContent).toContain('Could not copy. Select and copy the text manually.');
+  } finally {
+    Object.defineProperty(document, 'execCommand', { value: originalExecCommand, configurable: true });
+  }
 });
 
 it('says it is connecting until the link exists, then syncing with nothing left to click', async () => {
@@ -55,7 +102,7 @@ it('says it is connecting until the link exists, then syncing with nothing left 
 });
 
 it('explains a missing sign-in component, offers Retry and a copyable command that installs it where the service looks', async () => {
-  const command = "npm install --prefix '/opt/openmotion/data/account/runtime' --ignore-scripts @powerformer/vela-cli@0.1.10";
+  const command = "npm install --prefix '/opt/openmotion/data/account/runtime' --ignore-scripts @powerformer/vela-cli@0.1.12";
   const writeText = vi.fn(async () => {}); Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
   const page = await open({ state: 'signed-out', errorCode: 'connector_unavailable', connectorInstall: { command },
     error: "OpenMotion couldn't find npm to set up the OpenDesign sign-in component. Run this command in a terminal, then select Retry:" }, 'zh-CN');

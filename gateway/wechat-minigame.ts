@@ -482,9 +482,17 @@ export class WechatMinigame {
       let data: unknown;
       if (method === 'GET' && suffix === '/environment') data = await this.environment();
       else if (method === 'GET' && /^\/state\/[^/]+$/.test(suffix)) data = await this.action({ id: decodeURIComponent(suffix.slice('/state/'.length)), action: 'status' });
-      else if (method === 'POST' && /^\/state\/[^/]+\/(appid|confirm)$/.test(suffix)) {
-        const [, , id, action] = suffix.split('/');
-        data = await this.action({ ...body, id: decodeURIComponent(id), action: action === 'appid' ? 'set_appid' : 'confirm' });
+      else if (method === 'POST' && /^\/state\/[^/]+\/(appid|confirm|confirm-upload|ip-check|preview|upload)$/.test(suffix)) {
+        const [, , id, rawAction] = suffix.split('/');
+        const actionMap: Record<string, string> = {
+          appid: 'set_appid',
+          confirm: 'confirm',
+          'confirm-upload': 'confirm_upload',
+          'ip-check': 'ip_check',
+          preview: 'preview',
+          upload: 'upload',
+        };
+        data = await this.action({ ...body, id: decodeURIComponent(id), action: actionMap[rawAction] });
       } else if (method === 'GET' && /^\/preview-image\/[^/]+$/.test(suffix)) {
         const id = decodeURIComponent(suffix.slice('/preview-image/'.length));
         const state = await this.readState(id);

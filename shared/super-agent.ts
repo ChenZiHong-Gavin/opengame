@@ -1,5 +1,7 @@
+import type { AudioKind } from './audio-kind.ts';
 import type { BrowserPickedElement, BrowserRect } from './browser.ts';
 import { findDesignScenario, type DesignScenarioId } from './design-project.ts';
+import { isGameCatalogListId } from './game-tools.ts';
 import type { ProviderSetupEntry } from './workspace-url.ts';
 
 export const SUPER_AGENT_API = '/motion-api/super-agent';
@@ -182,15 +184,47 @@ export type SuperAgentArtifactKind =
   | 'asset-image'
   | 'asset-video'
   | 'asset-audio'
+  | 'asset-3d'
   | 'brand-kit'
   | 'game-project'
   | 'workspace-file'
+  | 'model-catalog'
   | 'web';
+
+export type SuperAgentGameBuildPhase = 'building' | 'playable_preview' | 'ready';
+
+export type SuperAgentLiveMediaModality = 'image' | 'audio' | 'video' | '3d';
+export type SuperAgentLiveMediaState = 'queued' | 'running' | 'completed' | 'failed';
+
+export type SuperAgentLiveMediaJob = {
+  id: string;
+  modality: SuperAgentLiveMediaModality;
+  title: string;
+  capabilityId?: string;
+  state: SuperAgentLiveMediaState;
+  /** Real backend stage identifier (e.g. queued, generating, uploading, base, rig, retarget, postprocess, downloading, saving, completed, failed). */
+  stage?: string;
+  /** Optional real upstream numeric progress (0..100); omitted when upstream does not report one. */
+  progress?: number;
+  startedAt: number;
+  updatedAt: number;
+  finishedAt?: number;
+  artifactId?: string;
+  assetId?: string;
+  versionId?: string;
+  previewUrl?: string;
+  mimeType?: string;
+  /** True when a failed attempt was superseded by another active or completed asset in the same turn. */
+  superseded?: boolean;
+  errorSummary?: string;
+};
 
 export type SuperAgentArtifact = {
   id: string;
   kind: SuperAgentArtifactKind;
   title: string;
+  catalogQuery?: string;
+  catalogDimension?: '2d' | '3d';
   subtitle?: string;
   playableAd?: boolean;
   projectId?: string;
@@ -198,8 +232,13 @@ export type SuperAgentArtifact = {
   scenario?: string;
   entry?: string;
   revision?: string;
+  /** Playable game lifecycle stage inside an active Super Agent build turn. */
+  buildPhase?: SuperAgentGameBuildPhase;
+  /** Revision token advanced only when runnable game files pass validation or reach ready/published. */
+  playableRevision?: string;
   assetId?: string;
   versionId?: string;
+  animation?: string;
   kitId?: string;
   jobId?: string;
   exportRequestedAt?: number;
@@ -210,10 +249,23 @@ export type SuperAgentArtifact = {
   filePath?: string;
   rootKey?: string;
   sizeBytes?: number;
+  width?: number;
+  height?: number;
+  durationSec?: number;
+  /** Compact amplitude bars (0..100) for inline supporting audio previews. */
+  waveform?: number[];
+  audioKind?: AudioKind;
+  /** True when an image asset was generated with an explicit transparent background. */
+  transparent?: boolean;
+  /** Optional 3D mesh summary extracted from GLB metadata. */
+  animationCount?: number;
+  triangleCount?: number;
   createdAt: number;
   updatedAt: number;
   /** Monotonic timestamp bumped when an artifact is explicitly presented/opened in the Artifact Viewer. */
   presentedAt?: number;
+  /** Last request to show this asset. Background job updates never advance this timestamp. */
+  assetPresentationAt?: number;
 };
 
 export function isPlayableAdArtifact(item: Pick<SuperAgentArtifact | SuperAgentResourceAttachment, 'kind' | 'playableAd' | 'subtitle'>): boolean {
@@ -269,6 +321,7 @@ export type SuperAgentTurnActivity = {
   activeToolName?: string;
   plan?: SuperAgentPlanEntry[];
   usage?: SuperAgentUsage;
+  liveMediaJobs?: SuperAgentLiveMediaJob[];
 };
 
 export type SuperAgentActionCardKind =
@@ -321,12 +374,19 @@ export type SuperAgentPromptSegment =
   | { type: 'text'; text: string }
   | { type: 'mention'; attachmentKey: string; label: string; kind: SuperAgentResourceKind };
 
+export type SuperAgentMessagePhase = 'commentary' | 'partial_answer' | 'final_answer';
+
+export function normalizeSuperAgentMessagePhase(value: unknown): SuperAgentMessagePhase | undefined {
+  return value === 'commentary' || value === 'partial_answer' || value === 'final_answer' ? value : undefined;
+}
+
 export type SuperAgentMessage = {
   id: string;
   role: 'user' | 'assistant' | 'tool' | 'reasoning';
   text: string;
   createdAt: number;
   status?: 'streaming' | 'completed';
+  phase?: SuperAgentMessagePhase;
   durationMs?: number;
   attachments?: SuperAgentResourceAttachment[];
   segments?: SuperAgentPromptSegment[];
@@ -507,16 +567,35 @@ export type SuperAgentChatSummary = {
 };
 
 export function superAgentChatPresentation(chat: SuperAgentChat): Pick<SuperAgentChatSummary, 'intent' | 'designScenario' | 'isGeneratedVideo'> {
-  const { intent } = chat;
-  if (intent === 'video') {
-    return { intent, ...(isSuperAgentGeneratedVideo(chat) ? { isGeneratedVideo: true } : {}) };
-  }
-  if (intent && intent !== 'chat' && intent !== 'design' && intent !== 'website' && intent !== 'slides') return { intent };
-
   const prompt = chat.messages.find(message => message.role === 'user');
   const mode = prompt?.contextTags?.find(tag => tag.kind === 'mode');
   if (mode?.icon === 'book-open-line') return { intent: 'research' };
   if (mode?.icon === 'bar-chart-box-line') return { intent: 'visualization' };
+
+  const primaryArtifact = [...chat.artifacts].reverse().find(item => PRIMARY_PROJECT_ARTIFACT_KINDS.has(item.kind));
+  const primaryArtifactIntent = primaryArtifact ? artifactToSuperAgentIntent(primaryArtifact) : undefined;
+  let intent = chat.intent;
+  if (primaryArtifactIntent) {
+    intent = primaryArtifactIntent;
+  } else if (!intent || intent === 'audio' || intent === 'image') {
+    if (chat.projectKind === 'game') {
+      intent = 'game';
+    } else if (chat.projectKind === 'motion') {
+      intent = 'video';
+    } else if (chat.projectKind === 'design') {
+      intent = 'design';
+    } else if (prompt) {
+      const promptIntent = detectIntentFromPrompt(prompt.text, prompt.attachments);
+      if (PRIMARY_PROJECT_INTENTS.has(promptIntent) || promptIntent === 'video') {
+        intent = promptIntent;
+      }
+    }
+  }
+
+  if (intent === 'video') {
+    return { intent, ...(isSuperAgentGeneratedVideo(chat) ? { isGeneratedVideo: true } : {}) };
+  }
+  if (intent && intent !== 'chat' && intent !== 'design' && intent !== 'website' && intent !== 'slides') return { intent };
 
   const projects = chat.artifacts.filter(item => item.kind === 'design-project' && findDesignScenario(item.scenario));
   const project = projects.find(item => item.id === chat.activeArtifactId) ?? projects.at(-1);
@@ -606,11 +685,14 @@ export function artifactCanonicalAddress(artifact: SuperAgentArtifact): string {
     case 'asset-image':
     case 'asset-video':
     case 'asset-audio':
-      return `asset://${artifact.assetId ?? artifact.id}${artifact.versionId ? `/${artifact.versionId}` : ''}`;
+    case 'asset-3d':
+      return `asset://${artifact.assetId ?? artifact.id}${artifact.versionId ? `/${artifact.versionId}` : ''}${artifact.animation ? `?animation=${encodeURIComponent(artifact.animation)}` : ''}`;
     case 'brand-kit':
       return `brand://${artifact.kitId ?? artifact.id}`;
     case 'workspace-file':
       return `file://${artifact.filePath ?? artifact.title}`;
+    case 'model-catalog':
+      return `catalog://${artifact.catalogDimension === '2d' ? 'sprites' : 'models'}${artifact.catalogQuery ? `?q=${encodeURIComponent(artifact.catalogQuery)}` : ''}`;
     case 'web':
       return artifact.url || 'about:blank';
   }
@@ -690,7 +772,7 @@ export function formatSuperAgentToolLabel(tool: string, args?: Record<string, un
     case 'openmotion_game_create':
       return 'Created interactive game project';
     case 'openmotion_game_get':
-      return 'Inspected game files & state';
+      return isGameCatalogListId(args?.id) ? 'Listed workspace games & templates' : 'Inspected game files & state';
     case 'openmotion_game_read_file':
       return 'Read game source file';
     case 'openmotion_game_write_files':
@@ -760,6 +842,10 @@ export function formatSuperAgentToolLabel(tool: string, args?: Record<string, un
       if (action === 'resume') return 'Resumed generation job';
       return 'Listed generation jobs';
     case 'openmotion_asset_manage':
+      if (action === 'present_asset') return 'Presented workspace asset';
+      if (action === 'browse_models') return 'Opened game asset catalog';
+      if (action === 'search_models') return 'Searched game assets';
+      if (action === 'acquire_model') return 'Downloaded game asset';
       if (action === 'read') return 'Inspected media asset';
       if (action === 'import') return 'Imported workspace asset';
       if (action === 'import_to_project') return 'Adopted asset into Motion project';
@@ -941,7 +1027,7 @@ function shortTargetName(filePath: string): string {
   return parts.at(-1) || filePath;
 }
 
-const BINARY_FILE_RE = /\.(?:png|jpe?g|webp|gif|avif|ico|bmp|mp3|wav|ogg|m4a|mp4|webm|woff2?|ttf|otf|wasm|glb|pdf|zip)$/i;
+const BINARY_FILE_RE = /\.(?:png|jpe?g|webp|gif|avif|ico|bmp|ktx2|mp3|wav|ogg|m4a|aac|flac|mp4|webm|mov|woff2?|ttf|otf|wasm|glb|bin|pdf|zip)$/i;
 
 export function isBinaryFilePath(filePath: string): boolean {
   return BINARY_FILE_RE.test(filePath.trim());
@@ -1486,10 +1572,56 @@ export function detectIntentFromPrompt(
   return 'chat';
 }
 
+const PRIMARY_PROJECT_ARTIFACT_KINDS = new Set<SuperAgentArtifactKind>([
+  'game-project',
+  'design-project',
+  'motion-project',
+  'motion-export',
+]);
+
+const PRIMARY_PROJECT_INTENTS = new Set<SuperAgentIntent>([
+  'game',
+  'design',
+  'website',
+  'slides',
+  'coding',
+  'research',
+  'visualization',
+  'brand',
+]);
+
+export function resolveArtifactChatIntent(
+  currentIntent: SuperAgentIntent | undefined,
+  artifact: Pick<SuperAgentArtifact, 'kind' | 'scenario' | 'title'>,
+): SuperAgentIntent | undefined {
+  const artIntent = artifactToSuperAgentIntent(artifact);
+  if (!artIntent) return undefined;
+  if (PRIMARY_PROJECT_ARTIFACT_KINDS.has(artifact.kind)) {
+    if (artifact.kind === 'design-project' && (currentIntent === 'research' || currentIntent === 'visualization')) {
+      return undefined;
+    }
+    return artIntent;
+  }
+  if (currentIntent && (PRIMARY_PROJECT_INTENTS.has(currentIntent) || (currentIntent === 'video' && artifact.kind !== 'asset-video'))) {
+    return undefined;
+  }
+  return artIntent;
+}
+
 export function inferSuperAgentIntent(
   chat: Pick<SuperAgentChat, 'intent' | 'artifacts' | 'messages' | 'title'>,
 ): SuperAgentIntent {
   const artifacts = chat.artifacts ?? [];
+  const primaryProjectArtifact = [...artifacts].reverse().find(a => PRIMARY_PROJECT_ARTIFACT_KINDS.has(a.kind));
+  if (primaryProjectArtifact) {
+    const fromPrimary = artifactToSuperAgentIntent(primaryProjectArtifact);
+    if (fromPrimary) return fromPrimary;
+  }
+
+  if (chat.intent && (PRIMARY_PROJECT_INTENTS.has(chat.intent) || chat.intent === 'video')) {
+    return chat.intent;
+  }
+
   if (artifacts.length > 0) {
     const primary = [...artifacts].reverse().find(a => a.kind !== 'web') ?? artifacts[artifacts.length - 1];
     const fromArtifact = primary ? artifactToSuperAgentIntent(primary) : undefined;

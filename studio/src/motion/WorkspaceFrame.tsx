@@ -102,6 +102,7 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
   const sourceUrl = source ? new URL(source.href) : null;
   const sourcePage = sourceUrl && readWorkspacePage(sourceUrl.search, sourceUrl.hash, sourceUrl.pathname, routeCapabilities);
   const fromExplore = sourcePage?.explore && !sourcePage.templates && !sourcePage.template;
+  const fromSuperAgent = Boolean(sourcePage?.superAgent && !sourcePage.templates && !sourcePage.template);
   const { settings, assets: assetsOpen, skills: skillsOpen, templates: libraryRequested } = page;
   const standaloneMcp = settings === 'mcp' && !page.mcpInSettings;
   const selectedCinemaTemplate = findCinemaTemplate(page.cinemaTemplate);
@@ -447,6 +448,16 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
       ? { community: page.community, medium: page.medium } : lastExplore.current;
     navigatePage({ explore: true, templates: false, ...filters });
   };
+  const returnToSuperAgent = () => {
+    if (source && fromSuperAgent && restoreWorkspaceSource(source)) return;
+    const chat = sourcePage?.superAgentChat ?? lastAgentChat.current;
+    navigatePage({
+      superAgent: true,
+      superAgentChat: chat,
+      superAgentMode: chat ? null : (sourcePage?.superAgentMode ?? 'game'),
+      templates: false,
+    });
+  };
   const closeSkills = () => {
     skillsReturnFocus.current = skillsTrigger.current;
     returnToExplore();
@@ -459,7 +470,11 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
   const openPage = (target: 'explore' | 'mcp' | 'agent', client?: McpClient, example?: string) => {
     if (target === 'explore') { openHome(); return; }
     if (target === 'agent') {
-      navigatePage({ superAgent: true, superAgentChat: null, superAgentMode: null, settings: null, templates: false, template: null });
+      if (!superAgentActive && lastAgentChat.current) {
+        navigatePage({ superAgent: true, superAgentChat: lastAgentChat.current, superAgentMode: null, settings: null, templates: false, template: null });
+        return;
+      }
+      navigatePage({ superAgent: true, superAgentChat: null, superAgentMode: 'game', settings: null, templates: false, template: null });
       setAgentHomeVisit(visit => visit + 1);
       return;
     }
@@ -558,7 +573,10 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
         scenarioActive={!navTemplatesPage && !navSettings ? (navPage.scenario ?? (navPage.scenarioHub ? 'hub' : null)) : null}
         onOpenScenario={(id, runId) => openScenario(id, runId)}
         onOpenScenarioHub={() => openScenarioHub()}
-        onNewAgentChat={() => navigatePage({ superAgent: true, superAgentChat: null, superAgentMode: null, settings: null, assets: false, skills: false, templates: false, template: null })}
+        onNewAgentChat={() => {
+          navigatePage({ superAgent: true, superAgentChat: null, superAgentMode: 'game', settings: null, assets: false, skills: false, templates: false, template: null });
+          setAgentHomeVisit(visit => visit + 1);
+        }}
         onAgentChat={chatId => navigatePage({ superAgent: true, superAgentChat: chatId, superAgentMode: null, settings: null, assets: false, skills: false, templates: false, template: null })}
         onOpenDesignScene={designScene => navigatePage({ designScene, designProject: null, templates: false, ...lastExplore.current })}
         onOpenDesignProject={(id, designScene = 'projects') => navigatePage({ designScene, designProject: id, templates: false, ...lastExplore.current })}
@@ -592,6 +610,7 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
         projectId={projectId}
         source={source}
         fromExplore={Boolean(fromExplore)}
+        fromSuperAgent={fromSuperAgent}
         hostChrome={hostChrome}
         templatesPage={templatesPage}
         connectionsOpen={connectionsOpen}
@@ -629,6 +648,7 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
         openMotionEditor={openMotionEditor}
         openMotionProject={id => workspace.open('projects', id)}
         returnToExplore={returnToExplore}
+        returnToSuperAgent={returnToSuperAgent}
         selectAssetRoute={selectAssetRoute}
       />
       <OverlayLayer {...overlaySharedProps} placement="in-workspace" />

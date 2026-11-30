@@ -5,41 +5,106 @@ import { Readable } from 'node:stream';
 import type { Modality } from '../shared/gateway.ts';
 
 export type ErrorSource = 'api' | 'storage' | 'download' | 'local';
+export type InvalidRequestReason = 'model_unavailable' | 'model_edits_unsupported';
 export class ProviderError extends Error {
   status?: number;
   upstreamCode?: string;
   errorSource?: ErrorSource;
-  constructor(message: string, status?: number, upstreamCode?: string, errorSource: ErrorSource = 'api') {
+  retryAfterMs?: number;
+  invalidParam?: string;
+  invalidReason?: InvalidRequestReason;
+  constructor(
+    message: string,
+    status?: number,
+    upstreamCode?: string,
+    errorSource: ErrorSource = 'api',
+    retryAfterMs?: number,
+    invalidParam?: string,
+    invalidReason?: InvalidRequestReason,
+  ) {
     super(message);
     this.status = status;
     this.upstreamCode = upstreamCode;
     this.errorSource = errorSource;
+    if (retryAfterMs !== undefined) this.retryAfterMs = retryAfterMs;
+    const boundedParam = boundedInvalidParam(invalidParam);
+    if (boundedParam) this.invalidParam = boundedParam;
+    if (invalidReason === 'model_unavailable' || invalidReason === 'model_edits_unsupported') {
+      this.invalidReason = invalidReason;
+    }
   }
 }
-export type ErrorTelemetryMeta = { status?: number; upstreamCode?: string; errorSource?: ErrorSource };
+export type ErrorTelemetryMeta = {
+  status?: number;
+  upstreamCode?: string;
+  errorSource?: ErrorSource;
+  retryable?: boolean;
+  invalidParam?: string;
+  invalidReason?: InvalidRequestReason;
+};
 const upstreamCodePattern = /^[A-Za-z0-9_-]{1,64}$/;
+/** Fixed allowlist of media request parameter names that may be surfaced from upstream 400 validation issues. */
+const SAFE_INVALID_PARAMS = new Set([
+  'model', 'prompt', 'images', 'ratio', 'aspect_ratio', 'duration',
+  'resolution', 'generate_audio', 'size', 'output', 'quality',
+  'background', 'voice', 'music_length_ms', 'duration_seconds',
+  'loop', 'prompt_influence', 'text',
+]);
 /** Validate a bounded structured upstream error code for telemetry attribution. */
 export function boundedUpstreamCode(raw: unknown): string | undefined {
   return typeof raw === 'string' && upstreamCodePattern.test(raw) ? raw : undefined;
 }
-/** Extract a bounded structured error code from a non-2xx JSON response without forwarding raw provider text. */
-export async function readUpstreamErrorCode(response: Response, maxBytes = 65_536): Promise<string | undefined> {
+/** Map an upstream validation issue path/param to an allowlisted parameter name without echoing raw provider text. */
+export function boundedInvalidParam(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim().toLowerCase();
+  if (!trimmed) return undefined;
+  if (SAFE_INVALID_PARAMS.has(trimmed)) return trimmed;
+  const firstSegment = trimmed.split('.')[0];
+  return firstSegment && SAFE_INVALID_PARAMS.has(firstSegment) ? firstSegment : undefined;
+}
+/** Classify known AMR `path=model` rejection causes internally without retaining or echoing raw upstream text. */
+export function classifyInvalidIssueReason(invalidParam: string | undefined, rawMessage: unknown): InvalidRequestReason | undefined {
+  if (invalidParam !== 'model' || typeof rawMessage !== 'string') return undefined;
+  const normalized = rawMessage.trim().toLowerCase();
+  if (normalized === 'unknown or unavailable model') return 'model_unavailable';
+  if (normalized === 'model does not support image edits') return 'model_edits_unsupported';
+  return undefined;
+}
+/** Extract a bounded structured error code and allowlisted invalid parameter from a non-2xx JSON response. */
+export async function readUpstreamErrorDetails(
+  response: Response,
+  maxBytes = 65_536,
+): Promise<{ upstreamCode?: string; invalidParam?: string; invalidReason?: InvalidRequestReason }> {
   try {
     const errBody = JSON.parse(await readCappedText(response, maxBytes)) as {
-      error?: string | { code?: unknown; error_code?: unknown };
+      error?: string | { code?: unknown; error_code?: unknown; param?: unknown; message?: unknown };
       code?: unknown;
       error_code?: unknown;
+      issues?: Array<{ path?: unknown; message?: unknown }>;
     };
     const errorObj = typeof errBody?.error === 'object' && errBody.error ? errBody.error : undefined;
-    return boundedUpstreamCode(errBody?.error)
-      ?? boundedUpstreamCode(errorObj?.code)
+    const upstreamCode = boundedUpstreamCode(errorObj?.code)
       ?? boundedUpstreamCode(errorObj?.error_code)
       ?? boundedUpstreamCode(errBody?.error_code)
-      ?? boundedUpstreamCode(errBody?.code);
+      ?? boundedUpstreamCode(errBody?.code)
+      ?? boundedUpstreamCode(errBody?.error);
+    const firstIssue = Array.isArray(errBody?.issues) ? errBody.issues.find(item => item && typeof item === 'object') : undefined;
+    const invalidParam = boundedInvalidParam(firstIssue?.path) ?? boundedInvalidParam(errorObj?.param);
+    const invalidReason = classifyInvalidIssueReason(invalidParam, firstIssue?.message ?? errorObj?.message);
+    return {
+      ...(upstreamCode ? { upstreamCode } : {}),
+      ...(invalidParam ? { invalidParam } : {}),
+      ...(invalidReason ? { invalidReason } : {}),
+    };
   } catch {
-    /* Non-JSON or oversized error responses simply omit upstreamCode. */
-    return undefined;
+    /* Non-JSON or oversized error responses simply omit structured error metadata. */
+    return {};
   }
+}
+/** Extract a bounded structured error code from a non-2xx JSON response without forwarding raw provider text. */
+export async function readUpstreamErrorCode(response: Response, maxBytes = 65_536): Promise<string | undefined> {
+  return (await readUpstreamErrorDetails(response, maxBytes)).upstreamCode;
 }
 /** Attach bounded HTTP status / structured upstream code to an Error without changing its user-facing message. */
 export function withErrorMeta<T extends Error>(error: T, meta: ErrorTelemetryMeta): T {
@@ -53,42 +118,157 @@ export function withErrorMeta<T extends Error>(error: T, meta: ErrorTelemetryMet
   if (meta.errorSource) {
     (error as T & { errorSource?: ErrorSource }).errorSource = meta.errorSource;
   }
+  if (typeof meta.retryable === 'boolean') {
+    (error as T & { retryable?: boolean }).retryable = meta.retryable;
+  }
+  const invalidParam = boundedInvalidParam(meta.invalidParam);
+  if (invalidParam) {
+    (error as T & { invalidParam?: string }).invalidParam = invalidParam;
+  }
+  if (meta.invalidReason === 'model_unavailable' || meta.invalidReason === 'model_edits_unsupported') {
+    (error as T & { invalidReason?: InvalidRequestReason }).invalidReason = meta.invalidReason;
+  }
   return error;
 }
 export type Fetcher = typeof fetch;
+const TRANSIENT_NETWORK_CODE = /^(?:ECONNRESET|ECONNREFUSED|ECONNABORTED|ETIMEDOUT|EPIPE|ENOTFOUND|EAI_AGAIN|ENETUNREACH|EHOSTUNREACH|ERR_SSL_(?:BAD_RECORD_MAC|DECRYPTION_FAILED_OR_BAD_RECORD_MAC|UNEXPECTED_EOF_WHILE_READING)|UND_ERR_(?:CONNECT_TIMEOUT|HEADERS_TIMEOUT|BODY_TIMEOUT|SOCKET|CLOSED|DESTROYED))/;
+const TRANSIENT_TLS_CODE = /^ERR_TLS_(?!CERT_)/;
+// Any non-transient TLS/SSL/cert/undici error code must NOT fall through to the generic `fetch failed`
+// message match (undici wraps every failed fetch as `TypeError('fetch failed', { cause })`).
+const PERMANENT_TRANSPORT_CODE = /^(?:CERT_|DEPTH_ZERO_SELF_SIGNED_CERT|SELF_SIGNED_CERT_IN_CHAIN|UNABLE_TO_VERIFY_LEAF_SIGNATURE|ERR_TLS_|ERR_SSL_|UND_ERR_)/;
+const IN_PROGRESS_IDEMPOTENCY_CODES = new Set(['request_in_progress', 'output_recovery_pending']);
+
+export function parseRetryAfterMs(headerValue: string | null | undefined, maxMs = 15_000): number | undefined {
+  if (!headerValue) return undefined;
+  const secs = Number(headerValue.trim());
+  if (Number.isFinite(secs) && secs > 0) return Math.min(Math.max(Math.round(secs * 1000), 500), maxMs);
+  const dateMs = Date.parse(headerValue);
+  if (Number.isFinite(dateMs)) {
+    const delta = dateMs - Date.now();
+    if (delta > 0) return Math.min(Math.max(delta, 500), maxMs);
+  }
+  return undefined;
+}
+
+function isTerminatedStreamMessage(message: unknown): boolean {
+  if (typeof message !== 'string') return false;
+  const trimmed = message.trim();
+  return /^terminated$/i.test(trimmed) || /\b(?:stream|connection|socket)\s+terminated\b/i.test(trimmed);
+}
+
+export function isTransientNetworkError(error: unknown): boolean {
+  const status = (error as { status?: number })?.status;
+  if (status !== undefined) return false;
+  const cause = (error as { cause?: { code?: unknown; message?: unknown; cause?: { code?: unknown; message?: unknown } } })?.cause;
+  const code = String((error as { code?: unknown })?.code ?? cause?.code ?? cause?.cause?.code ?? '');
+  if (TRANSIENT_NETWORK_CODE.test(code) || TRANSIENT_TLS_CODE.test(code)) return true;
+  if (code && PERMANENT_TRANSPORT_CODE.test(code)) return false;
+  const messages = [(error as Error)?.message, cause?.message, cause?.cause?.message];
+  const combined = messages.map(m => String(m ?? '')).join(' ');
+  return (error as Error)?.name === 'TimeoutError'
+    || messages.some(isTerminatedStreamMessage)
+    || /socket hang up|timed out|fetch failed|premature close|other side closed/i.test(combined);
+}
+
 /** Repeat a read-only request (task polling or media download) after transient failures; never used for paid submissions. */
-export async function retryRead<T>(read: () => Promise<T>, signal: AbortSignal, attempts = 5, reconnecting?: () => Promise<void>, recovered?: () => Promise<void>): Promise<T> {
+export async function retryRead<T>(
+  read: () => Promise<T>,
+  signal: AbortSignal,
+  attempts = 5,
+  reconnecting?: () => Promise<void>,
+  recovered?: () => Promise<void>,
+  options?: { baseDelayMs?: number },
+): Promise<T> {
+  const baseDelayMs = options?.baseDelayMs ?? 2000;
   for (let attempt = 1; ; attempt++) {
     try { const result = await read(); if (attempt > 1) await recovered?.(); return result; }
     catch (error) {
       const status = (error as { status?: number }).status;
-      const code = String((error as any)?.code ?? (error as any)?.cause?.code ?? '');
-      const network = /^(ECONNRESET|ECONNREFUSED|ECONNABORTED|ETIMEDOUT|EPIPE|ENOTFOUND|EAI_AGAIN|ENETUNREACH|EHOSTUNREACH|UND_ERR_)/.test(code)
-        || (error as Error)?.name === 'TimeoutError' || /socket hang up|timed out|fetch failed/i.test(String((error as Error)?.message));
-      const transient = status === undefined ? network : status === 429 || status >= 500;
+      const transient = status === undefined
+        ? isTransientNetworkError(error)
+        : status === 429 || status >= 500;
       if (signal.aborted || !transient || attempt >= attempts) throw error;
       await reconnecting?.();
       signal.throwIfAborted();
       await new Promise<void>((resolve, reject) => {
         const abort = () => { clearTimeout(timer); reject(signal.reason); };
-        const timer = setTimeout(() => { signal.removeEventListener('abort', abort); resolve(); }, Math.min(2000 * attempt, 10_000));
+        const timer = setTimeout(() => { signal.removeEventListener('abort', abort); resolve(); }, Math.min(baseDelayMs * attempt, 10_000));
         signal.addEventListener('abort', abort, { once: true });
       });
     }
   }
 }
+/**
+ * Safely retry an idempotent official AMR POST submission carrying `Idempotency-Key: job.id`:
+ * - Retries at most `maxNetworkRetries` (default 1) pre-response / mid-body transient network failure.
+ * - If AMR replies HTTP 409 `request_in_progress` / `output_recovery_pending` (because the prior attempt
+ *   is still finishing on the server), waits per `Retry-After` and retries with the SAME `Idempotency-Key`
+ *   until AMR replays the original `202 { task_id }` (up to `maxInProgressRetries`, default 6).
+ * - Never retries HTTP 4xx/5xx errors or non-official custom origins (`enabled: false`).
+ */
+export async function retryIdempotentSubmit<T>(
+  submit: (attempt: number) => Promise<T>,
+  signal: AbortSignal,
+  options: {
+    enabled: boolean;
+    maxNetworkRetries?: number;
+    maxInProgressRetries?: number;
+    baseDelayMs?: number;
+    onRetry?: () => Promise<void>;
+  },
+): Promise<T> {
+  const maxNetworkRetries = options.enabled ? (options.maxNetworkRetries ?? 1) : 0;
+  const maxInProgressRetries = options.enabled ? (options.maxInProgressRetries ?? 6) : 0;
+  const baseDelayMs = options.baseDelayMs ?? 2000;
+  let networkRetries = 0;
+  let inProgressRetries = 0;
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await submit(attempt);
+    } catch (error) {
+      if (signal.aborted) throw error;
+      const status = (error as { status?: number })?.status;
+      const upstreamCode = (error as { upstreamCode?: string })?.upstreamCode;
+      const retryAfterMs = (error as { retryAfterMs?: number })?.retryAfterMs;
+      let waitMs: number | undefined;
+      if (status === 409 && upstreamCode && IN_PROGRESS_IDEMPOTENCY_CODES.has(upstreamCode)) {
+        if (inProgressRetries >= maxInProgressRetries) throw error;
+        inProgressRetries++;
+        waitMs = options.baseDelayMs !== undefined
+          ? options.baseDelayMs
+          : (retryAfterMs !== undefined ? Math.min(retryAfterMs, 15_000) : Math.min(3000 * inProgressRetries, 10_000));
+      } else if (status === undefined && isTransientNetworkError(error)) {
+        if (networkRetries >= maxNetworkRetries) throw error;
+        networkRetries++;
+        waitMs = Math.min(baseDelayMs * networkRetries, 10_000);
+      } else {
+        throw error;
+      }
+      await options.onRetry?.();
+      signal.throwIfAborted();
+      await new Promise<void>((resolve, reject) => {
+        const abort = () => { clearTimeout(timer); reject(signal.reason); };
+        const timer = setTimeout(() => { signal.removeEventListener('abort', abort); resolve(); }, waitMs);
+        signal.addEventListener('abort', abort, { once: true });
+      });
+    }
+  }
+}
+
 export async function apiJson(fetcher: Fetcher, url: string, init: RequestInit = {}, limits: { timeoutMs?: number; maxBytes?: number } = {}) {
   const maxBytes = limits.maxBytes ?? MAX_JSON_BYTES;
+  const timeoutMs = limits.timeoutMs ?? (init.signal ? 30_000 : 15_000);
   // The production transport buffers before resolving, so enforce the same cap there.
   const bounded: Fetcher = fetcher === publicProviderFetch
-    ? (input, requestInit) => publicProviderFetch(input, requestInit ?? {}, 60_000, maxBytes)
+    ? (input, requestInit) => publicProviderFetch(input, requestInit ?? {}, Math.max(60_000, timeoutMs), maxBytes)
     : fetcher;
-  const response = await bounded(url, { ...init, redirect: 'error', signal: init.signal ? AbortSignal.any([init.signal, AbortSignal.timeout(limits.timeoutMs ?? 30_000)]) : AbortSignal.timeout(limits.timeoutMs ?? 15_000) });
+  const response = await bounded(url, { ...init, redirect: 'error', signal: init.signal ? AbortSignal.any([init.signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs) });
   // Do not forward provider response text: it may echo a key or user input.
   // Extract only a bounded structured error code from JSON envelopes for telemetry attribution.
   if (!response.ok) {
-    const upstreamCode = await readUpstreamErrorCode(response);
-    throw new ProviderError(`Provider HTTP ${response.status}${response.status === 401 || response.status === 403 ? ': credentials or permissions rejected' : ''}`, response.status, upstreamCode, 'api');
+    const { upstreamCode, invalidParam, invalidReason } = await readUpstreamErrorDetails(response);
+    const retryAfterMs = parseRetryAfterMs(response.headers.get('retry-after'), 60_000);
+    throw new ProviderError(`Provider HTTP ${response.status}${response.status === 401 || response.status === 403 ? ': credentials or permissions rejected' : ''}`, response.status, upstreamCode, 'api', retryAfterMs, invalidParam, invalidReason);
   }
   const body = await readCappedText(response, maxBytes);
   try { return JSON.parse(body); } catch { throw new Error('Provider returned invalid JSON'); }

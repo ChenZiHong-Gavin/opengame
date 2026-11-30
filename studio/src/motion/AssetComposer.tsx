@@ -100,7 +100,9 @@ export function AssetComposer({ active, studio, draft, setDraft, agentReferences
   const preferredProvider = preferred && gateway?.status.providers.find(provider => provider.id === preferred.provider);
   const unconfiguredPreferred = Boolean(studio && gateway && preferred && !selected && preferredProvider && !preferredProvider.available);
   const providerLabel = preferredProvider?.label ?? (preferred && registeredProvider(preferred.provider)?.label) ?? preferred?.provider ?? '';
-  const accountNotIncluded = selected?.provider === 'account' && preferredProvider?.mediaEntitlement === 'not-included';
+  const accountNotIncluded = selected?.provider === 'account'
+    && preferredProvider?.mediaEntitlement === 'not-included'
+    && !preferredProvider.entitledModelIds?.includes(selected.id);
   const accountPlan = selected?.provider === 'account' ? preferredProvider?.plan?.trim().toLowerCase() : undefined;
   const highResLockedForPlan = Boolean(accountNotIncluded)
     || Boolean(accountPlan && !['pro', 'max', 'ultra', 'team', 'enterprise'].includes(accountPlan));
@@ -363,7 +365,7 @@ export function AssetComposer({ active, studio, draft, setDraft, agentReferences
   };
   let providerNotice;
   let setup;
-  const accountGuide = preferred?.provider === 'account' ? accountPrompt : undefined;
+  const accountGuide = preferred?.provider === 'account' && !selected ? accountPrompt : undefined;
   if (studio && accountGuide === 'sign-in') {
     providerNotice = <GenerationSignInNotice visit={offerVisit} destination={studio.destination} onSignIn={rememberAccountModel} />;
   } else if (studio && accountGuide === 'upgrade') {

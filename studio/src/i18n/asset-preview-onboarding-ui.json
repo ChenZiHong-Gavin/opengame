@@ -1,0 +1,82 @@
+{
+  "zh-CN": {
+    "Preview a game asset": "预览游戏素材",
+    "Open a workspace file or a saved asset version in the conversation viewer.": "在对话查看器中打开工作区文件或已保存的素材版本。",
+    "Show the selected asset in this Studio conversation using openmotion_asset_manage with action=present_asset and conversationId. Use the workspace-relative path or the exact assetId and versionId. For a GLB animation, use its embedded clip name.": "使用 openmotion_asset_manage、action=present_asset 和 conversationId，在此 Studio 对话中展示选定素材。请提供工作区相对路径，或准确的 assetId 和 versionId。播放 GLB 动画时使用内嵌片段名称。",
+    "Browse free game assets": "浏览免费游戏素材",
+    "Search the 2D sprite and UI catalog or switch to 3D models. Check the source and license before use.": "搜索 2D 精灵和界面素材，或切换到 3D 模型。使用前可查看来源和许可。",
+    "Use openmotion_asset_manage with browse_models, my conversationId, dimension=2d and query=tileset to show me dungeon tiles. For a 3D prop, use dimension=3d. Open the source page for items that need a provider download.": "用 openmotion_asset_manage 的 browse_models 打开当前 conversationId 的目录，传入 dimension=2d 和 query=tileset，给我看看地牢瓦片。要找 3D 道具，用 dimension=3d。需要去原站下载的条目请打开来源页。"
+  },
+  "ja": {
+    "Preview a game asset": "ゲーム素材をプレビュー",
+    "Open a workspace file or a saved asset version in the conversation viewer.": "会話のビューアでワークスペースのファイルまたは保存済みの素材バージョンを開きます。",
+    "Show the selected asset in this Studio conversation using openmotion_asset_manage with action=present_asset and conversationId. Use the workspace-relative path or the exact assetId and versionId. For a GLB animation, use its embedded clip name.": "openmotion_asset_manage に action=present_asset と conversationId を指定し、この Studio の会話に選択した素材を表示してください。ワークスペース相対パスか、正確な assetId と versionId を使用してください。GLB アニメーションには内蔵クリップ名を指定してください。",
+    "Browse free game assets": "無料のゲーム素材を探す",
+    "Search the 2D sprite and UI catalog or switch to 3D models. Check the source and license before use.": "2DのスプライトやUI素材、3Dモデルを検索できます。利用前に配布元とライセンスを確認してください。",
+    "Use openmotion_asset_manage with browse_models, my conversationId, dimension=2d and query=tileset to show me dungeon tiles. For a 3D prop, use dimension=3d. Open the source page for items that need a provider download.": "openmotion_asset_manage の browse_models に私の conversationId、dimension=2d、query=tileset を指定してダンジョンタイルを表示してください。3Dの小物には dimension=3d を使い、配布元でダウンロードする素材は元ページを開いてください。"
+  },
+  "ko": {
+    "Preview a game asset": "게임 에셋 미리 보기",
+    "Open a workspace file or a saved asset version in the conversation viewer.": "대화 뷰어에서 작업 공간 파일이나 저장된 에셋 버전을 엽니다.",
+    "Show the selected asset in this Studio conversation using openmotion_asset_manage with action=present_asset and conversationId. Use the workspace-relative path or the exact assetId and versionId. For a GLB animation, use its embedded clip name.": "openmotion_asset_manage에 action=present_asset과 conversationId를 지정해 이 Studio 대화에서 선택한 에셋을 보여 주세요. 작업 공간 상대 경로 또는 정확한 assetId와 versionId를 사용하세요. GLB 애니메이션은 내장 클립 이름을 지정하세요.",
+    "Browse free game assets": "무료 게임 에셋 찾기",
+    "Search the 2D sprite and UI catalog or switch to 3D models. Check the source and license before use.": "2D 스프라이트와 UI 또는 3D 모델을 검색하세요. 사용하기 전에 출처와 라이선스를 확인하세요.",
+    "Use openmotion_asset_manage with browse_models, my conversationId, dimension=2d and query=tileset to show me dungeon tiles. For a 3D prop, use dimension=3d. Open the source page for items that need a provider download.": "openmotion_asset_manage의 browse_models에 내 conversationId, dimension=2d, query=tileset을 전달해 던전 타일을 보여 줘. 3D 소품은 dimension=3d로 찾고 제공처에서 받아야 하는 항목은 출처 페이지를 열어 줘."
+  },
+  "de": {
+    "Preview a game asset": "Spielasset ansehen",
+    "Open a workspace file or a saved asset version in the conversation viewer.": "Eine Arbeitsbereichsdatei oder gespeicherte Asset-Version im Gespräch anzeigen.",
+    "Show the selected asset in this Studio conversation using openmotion_asset_manage with action=present_asset and conversationId. Use the workspace-relative path or the exact assetId and versionId. For a GLB animation, use its embedded clip name.": "Zeige das ausgewählte Asset in diesem Studio-Gespräch mit openmotion_asset_manage, action=present_asset und conversationId. Verwende den relativen Arbeitsbereichspfad oder die genaue assetId und versionId. Gib bei GLB-Animationen den Namen des eingebetteten Clips an.",
+    "Browse free game assets": "Kostenlose Spielassets durchsuchen",
+    "Search the 2D sprite and UI catalog or switch to 3D models. Check the source and license before use.": "Durchsuche 2D-Sprites und UI-Grafiken oder wechsle zu 3D-Modellen. Prüfe Quelle und Lizenz vor der Verwendung.",
+    "Use openmotion_asset_manage with browse_models, my conversationId, dimension=2d and query=tileset to show me dungeon tiles. For a 3D prop, use dimension=3d. Open the source page for items that need a provider download.": "Zeige mir Dungeon-Kacheln mit openmotion_asset_manage, browse_models, meiner conversationId, dimension=2d und query=tileset. Für 3D-Objekte nutze dimension=3d. Öffne die Quellseite für Downloads beim Anbieter."
+  },
+  "fr": {
+    "Preview a game asset": "Prévisualiser un asset de jeu",
+    "Open a workspace file or a saved asset version in the conversation viewer.": "Ouvrir un fichier de l’espace de travail ou une version enregistrée dans la conversation.",
+    "Show the selected asset in this Studio conversation using openmotion_asset_manage with action=present_asset and conversationId. Use the workspace-relative path or the exact assetId and versionId. For a GLB animation, use its embedded clip name.": "Affiche l’asset sélectionné dans cette conversation Studio avec openmotion_asset_manage, action=present_asset et conversationId. Utilise le chemin relatif à l’espace de travail ou les identifiants assetId et versionId exacts. Pour une animation GLB, indique le nom du clip intégré.",
+    "Browse free game assets": "Parcourir les ressources de jeu gratuites",
+    "Search the 2D sprite and UI catalog or switch to 3D models. Check the source and license before use.": "Recherchez des sprites et interfaces 2D ou des modèles 3D. Vérifiez la source et la licence avant utilisation.",
+    "Use openmotion_asset_manage with browse_models, my conversationId, dimension=2d and query=tileset to show me dungeon tiles. For a 3D prop, use dimension=3d. Open the source page for items that need a provider download.": "Montre-moi des tuiles de donjon avec openmotion_asset_manage, browse_models, mon conversationId, dimension=2d et query=tileset. Utilise dimension=3d pour les objets 3D. Ouvre la page source pour les téléchargements chez le fournisseur."
+  },
+  "ru": {
+    "Preview a game asset": "Просмотр игрового ресурса",
+    "Open a workspace file or a saved asset version in the conversation viewer.": "Откройте файл рабочего пространства или сохранённую версию ресурса в окне просмотра беседы.",
+    "Show the selected asset in this Studio conversation using openmotion_asset_manage with action=present_asset and conversationId. Use the workspace-relative path or the exact assetId and versionId. For a GLB animation, use its embedded clip name.": "Покажи выбранный ресурс в этой беседе Studio через openmotion_asset_manage с action=present_asset и conversationId. Используй относительный путь в рабочем пространстве либо точные assetId и versionId. Для анимации GLB укажи имя встроенного клипа.",
+    "Browse free game assets": "Найти бесплатные игровые ресурсы",
+    "Search the 2D sprite and UI catalog or switch to 3D models. Check the source and license before use.": "Ищите 2D-спрайты и графику интерфейса или переключитесь на 3D-модели. Проверьте источник и лицензию.",
+    "Use openmotion_asset_manage with browse_models, my conversationId, dimension=2d and query=tileset to show me dungeon tiles. For a 3D prop, use dimension=3d. Open the source page for items that need a provider download.": "Покажи тайлы подземелья через openmotion_asset_manage с browse_models, моим conversationId, dimension=2d и query=tileset. Для 3D-объектов используй dimension=3d. Если загрузка доступна у поставщика, открой исходную страницу."
+  },
+  "es": {
+    "Preview a game asset": "Previsualizar un recurso de juego",
+    "Open a workspace file or a saved asset version in the conversation viewer.": "Abre un archivo del espacio de trabajo o una versión guardada en el visor de la conversación.",
+    "Show the selected asset in this Studio conversation using openmotion_asset_manage with action=present_asset and conversationId. Use the workspace-relative path or the exact assetId and versionId. For a GLB animation, use its embedded clip name.": "Muestra el recurso seleccionado en esta conversación de Studio con openmotion_asset_manage, action=present_asset y conversationId. Usa la ruta relativa al espacio de trabajo o los valores exactos de assetId y versionId. Para una animación GLB, usa el nombre del clip integrado.",
+    "Browse free game assets": "Explorar recursos de juego gratuitos",
+    "Search the 2D sprite and UI catalog or switch to 3D models. Check the source and license before use.": "Busca sprites y elementos de interfaz 2D o cambia a modelos 3D. Revisa la fuente y la licencia antes de usarlos.",
+    "Use openmotion_asset_manage with browse_models, my conversationId, dimension=2d and query=tileset to show me dungeon tiles. For a 3D prop, use dimension=3d. Open the source page for items that need a provider download.": "Muéstrame teselas de mazmorra con openmotion_asset_manage, browse_models, mi conversationId, dimension=2d y query=tileset. Para objetos 3D usa dimension=3d. Abre la página de origen si el recurso se descarga allí."
+  },
+  "pt-BR": {
+    "Preview a game asset": "Visualizar um recurso de jogo",
+    "Open a workspace file or a saved asset version in the conversation viewer.": "Abra um arquivo do espaço de trabalho ou uma versão salva no visualizador da conversa.",
+    "Show the selected asset in this Studio conversation using openmotion_asset_manage with action=present_asset and conversationId. Use the workspace-relative path or the exact assetId and versionId. For a GLB animation, use its embedded clip name.": "Mostre o recurso selecionado nesta conversa do Studio usando openmotion_asset_manage com action=present_asset e conversationId. Use o caminho relativo ao espaço de trabalho ou os valores exatos de assetId e versionId. Para uma animação GLB, use o nome do clipe incorporado.",
+    "Browse free game assets": "Explorar recursos gratuitos para jogos",
+    "Search the 2D sprite and UI catalog or switch to 3D models. Check the source and license before use.": "Pesquise sprites e interfaces 2D ou alterne para modelos 3D. Confira a fonte e a licença antes do uso.",
+    "Use openmotion_asset_manage with browse_models, my conversationId, dimension=2d and query=tileset to show me dungeon tiles. For a 3D prop, use dimension=3d. Open the source page for items that need a provider download.": "Mostre peças de masmorra com openmotion_asset_manage, browse_models, meu conversationId, dimension=2d e query=tileset. Para objetos 3D use dimension=3d. Abra a página de origem quando o download for pelo fornecedor."
+  },
+  "it": {
+    "Preview a game asset": "Anteprima di una risorsa di gioco",
+    "Open a workspace file or a saved asset version in the conversation viewer.": "Apri un file dello spazio di lavoro o una versione salvata nel visualizzatore della conversazione.",
+    "Show the selected asset in this Studio conversation using openmotion_asset_manage with action=present_asset and conversationId. Use the workspace-relative path or the exact assetId and versionId. For a GLB animation, use its embedded clip name.": "Mostra la risorsa selezionata in questa conversazione di Studio con openmotion_asset_manage, action=present_asset e conversationId. Usa il percorso relativo allo spazio di lavoro oppure assetId e versionId esatti. Per un’animazione GLB usa il nome della clip incorporata.",
+    "Browse free game assets": "Esplora risorse di gioco gratuite",
+    "Search the 2D sprite and UI catalog or switch to 3D models. Check the source and license before use.": "Cerca sprite e interfacce 2D o passa ai modelli 3D. Controlla la fonte e la licenza prima dell’uso.",
+    "Use openmotion_asset_manage with browse_models, my conversationId, dimension=2d and query=tileset to show me dungeon tiles. For a 3D prop, use dimension=3d. Open the source page for items that need a provider download.": "Mostrami tessere per dungeon con openmotion_asset_manage, browse_models, il mio conversationId, dimension=2d e query=tileset. Per gli oggetti 3D usa dimension=3d. Apri la pagina di origine se il download avviene dal fornitore."
+  },
+  "tr": {
+    "Preview a game asset": "Oyun varlığını önizle",
+    "Open a workspace file or a saved asset version in the conversation viewer.": "Çalışma alanındaki bir dosyayı veya varlığın kayıtlı sürümünü sohbet görüntüleyicisinde açın.",
+    "Show the selected asset in this Studio conversation using openmotion_asset_manage with action=present_asset and conversationId. Use the workspace-relative path or the exact assetId and versionId. For a GLB animation, use its embedded clip name.": "Seçili varlığı bu Studio sohbetinde openmotion_asset_manage ile göster. action=present_asset ve conversationId kullan. Çalışma alanına göre yolu ya da tam assetId ve versionId değerlerini belirt. GLB animasyonu için gömülü klip adını kullan.",
+    "Browse free game assets": "Ücretsiz oyun varlıklarına göz at",
+    "Search the 2D sprite and UI catalog or switch to 3D models. Check the source and license before use.": "2B hareketli görseller ve arayüz öğeleri arayın veya 3B modellere geçin. Kullanmadan önce kaynağı ve lisansı kontrol edin.",
+    "Use openmotion_asset_manage with browse_models, my conversationId, dimension=2d and query=tileset to show me dungeon tiles. For a 3D prop, use dimension=3d. Open the source page for items that need a provider download.": "openmotion_asset_manage ile browse_models, conversationId değerim, dimension=2d ve query=tileset kullanarak zindan karolarını göster. 3B nesneler için dimension=3d kullan. Sağlayıcıdan indirilen öğeler için kaynak sayfasını aç."
+  }
+}

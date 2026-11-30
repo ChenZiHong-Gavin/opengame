@@ -26,6 +26,20 @@ export type WebPublishTarget = {
   multiplayer?: boolean;
 };
 
+export type WebPublishOptimizationSummary = {
+  originalFileCount: number;
+  optimizedFileCount: number;
+  originalBytes: number;
+  optimizedBytes: number;
+  savedBytes: number;
+  packCount: number;
+  packedAssetCount: number;
+  deduplicatedCount: number;
+  treeShakenModules: number;
+  minifiedFiles: number;
+  optimizedMediaCount: number;
+};
+
 export type WebPublicationRecord = {
   schemaVersion: 1;
   targetKind: WebPublishTargetKind;
@@ -53,6 +67,7 @@ export type WebPublicationRecord = {
   fileCount: number;
   totalBytes: number;
   bundledAssetCount?: number;
+  optimization?: WebPublishOptimizationSummary;
   contentFingerprint?: string;
   multiplayer?: boolean;
   sourceRevision: string;
@@ -72,6 +87,7 @@ export type WebPublishStatusResponse = {
   fileCount?: number;
   totalBytes?: number;
   bundledAssetCount?: number;
+  optimization?: WebPublishOptimizationSummary;
   multiplayer?: boolean;
   publications: WebPublicationRecord[];
   /** Compatibility alias preserved for Design Studio consumers (= publications). */

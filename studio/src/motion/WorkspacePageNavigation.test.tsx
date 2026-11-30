@@ -17,7 +17,22 @@ import { preloadAllWorkspacePages } from '../router/lazyPages';
 import { resetBannerDismissal } from './campaignAttribution';
 
 const editor = vi.hoisted(() => ({ mounts: 0, fail: false, wait: async () => {} }));
-vi.mock('./AssetsPage', () => ({ AssetsPage: ({ studio }: { studio?: StudioCreation }) => <input aria-label="Asset draft" defaultValue={studio?.initialDraft?.prompt ?? 'Asset prompt'} /> }));
+vi.mock('./AssetsPage', () => ({
+  AssetsPage: ({
+    studio,
+    backLabel,
+    onBackToSource,
+  }: {
+    studio?: StudioCreation;
+    backLabel?: string;
+    onBackToSource?: () => void;
+  }) => (
+    <>
+      <input aria-label="Asset draft" defaultValue={studio?.initialDraft?.prompt ?? 'Asset prompt'} />
+      {onBackToSource && <button type="button" onClick={onBackToSource}>{backLabel ?? 'Back'}</button>}
+    </>
+  ),
+}));
 vi.mock('./tracking', () => ({ trackMotion: vi.fn() }));
 vi.mock('./ArtifactViewer', () => ({ ArtifactViewer: ({ artifact }: { artifact: { projectId: string } }) => {
   const { registerEditor } = useWorkspaceChrome();
@@ -1438,7 +1453,7 @@ it('keeps Agent Skills available while the 3D studio is pending and preserves th
   expect(page()).toMatchObject({ specialty: { id: '3d' }, skill: 'three-js', community: '3d-motion' });
   expect(container.querySelector('.om-studio-coming-soon')).toBeNull();
   expect(container.querySelector('.om-specialty-intro .om-specialty-status')?.textContent).toBe('Coming soon');
-  expect(container.querySelector<HTMLAnchorElement>('.om-specialty-intro .om-coming-soon-actions a')?.href).toBe('https://github.com/nexu-io/openmotion');
+  expect(container.querySelector<HTMLAnchorElement>('.om-specialty-intro .om-coming-soon-actions a')?.href).toBe('https://github.com/nexu-io/opengame');
   expect(container.querySelector('.om-specialty-intro .om-specialty-actions')).toBeNull();
   expect(container.querySelector('.om-studio-template-shelf')).not.toBeNull();
   expect([...container.querySelectorAll('.om-skills-grid [data-skill-id]')].map(node => node.getAttribute('data-skill-id'))).toEqual([
@@ -1456,10 +1471,10 @@ it('lists each primary destination once in order, with the Image mega menu and t
   await mount();
   const nav = container.querySelector('.om-app-header nav.om-creative-navigation')!;
   const destinations = [...nav.querySelectorAll('button:not([aria-expanded]),a')].map(node => node.getAttribute('aria-label') ?? node.textContent?.trim());
-  expect(destinations).toEqual(['Explore', 'Image', 'Video', 'Audio', 'MCP', 'Super Agent', 'Workflows', 'Design Studio', 'Motion Studio', 'Cinema Studio', 'Sound Studio', 'Shorts Studio', 'Marketing Studio', 'Explainer Studio', '3D Studio', 'Game Studio']);
+  expect(destinations).toEqual(['Explore', 'Image', 'Video', 'Audio', 'MCP', 'Super Agent', 'Workflows', 'Game Studio', 'Motion Studio', 'Design Studio', 'Cinema Studio', 'Sound Studio', 'Shorts Studio', 'Marketing Studio', 'Explainer Studio', '3D Studio']);
   const badges = [...nav.querySelectorAll('button[aria-describedby]')].map(node =>
     [node.getAttribute('aria-label'), document.getElementById(node.getAttribute('aria-describedby')!)?.textContent]);
-  expect(badges).toEqual([['Design Studio', 'New'], ['Motion Studio', 'Top'], ['Cinema Studio', 'Hot'], ['Game Studio', 'New']]);
+  expect(badges).toEqual([['Game Studio', 'Hot'], ['Motion Studio', 'Top'], ['Design Studio', 'New'], ['Cinema Studio', 'Hot']]);
   await click('Image · Scenes');
   const menu = document.querySelector('.om-creative-menu-image')!;
   expect([...menu.querySelectorAll('.om-media-mega-columns h2')].map(node => node.textContent)).toEqual(['Features', 'Models']);
@@ -1542,12 +1557,12 @@ it('localizes every top navigation Studio label in Chinese while keeping English
   await act(async () => root.render(<I18nProvider initialLocale="zh-CN"><MotionApp /></I18nProvider>));
   const nav = container.querySelector('.om-app-header nav.om-creative-navigation')!;
   const destinations = [...nav.querySelectorAll('button:not([aria-expanded]),a')].map(node => node.getAttribute('aria-label') ?? node.textContent?.trim());
-  expect(destinations).toEqual(['探索', '图片', '视频', '音频', 'MCP', 'Super Agent', '工作流', '设计工作室', 'Motion 工作室', '影视工作室', '音频工作室', '短视频工作室', '营销工作室', '讲解视频工作室', '3D 工作室', '游戏工作室']);
+  expect(destinations).toEqual(['探索', '图片', '视频', '音频', 'MCP', 'Super Agent', '工作流', '游戏工作室', 'Motion 工作室', '设计工作室', '影视工作室', '音频工作室', '短视频工作室', '营销工作室', '讲解视频工作室', '3D 工作室']);
   const badges = [...nav.querySelectorAll('button[aria-describedby]')].map(node => {
     const badge = document.getElementById(node.getAttribute('aria-describedby')!);
     return [node.getAttribute('aria-label'), badge?.textContent, badge?.getAttribute('lang')];
   });
-  expect(badges).toEqual([['设计工作室', 'New', 'en'], ['Motion 工作室', 'Top', 'en'], ['影视工作室', 'Hot', 'en'], ['游戏工作室', 'New', 'en']]);
+  expect(badges).toEqual([['游戏工作室', 'Hot', 'en'], ['Motion 工作室', 'Top', 'en'], ['设计工作室', 'New', 'en'], ['影视工作室', 'Hot', 'en']]);
 });
 
 it.each([
@@ -1844,7 +1859,7 @@ it.each(['text-to-video', 'image-to-video'])('shows Coming soon for a direct 3D 
   expect(container.querySelector('.om-asset-tabs')).toBeNull();
   expect(container.querySelector('[aria-label="Asset draft"]')).toBeNull();
   expect(button('3D Creative Skills')).toBeDefined();
-  expect(container.querySelector<HTMLAnchorElement>('.om-studio-coming-soon a')?.href).toBe('https://github.com/nexu-io/openmotion');
+  expect(container.querySelector<HTMLAnchorElement>('.om-studio-coming-soon a')?.href).toBe('https://github.com/nexu-io/opengame');
   await click('3D Creative Skills');
   expect(page()).toMatchObject({ specialty: { id: '3d' }, skill: null });
   expect(container.querySelector('.om-studio-coming-soon')).toBeNull();
@@ -2172,13 +2187,13 @@ it('surfaces Game Studio in the Explore spotlight carousel and featured showcase
   expect(gameBand).toBeTruthy();
   expect(gameBand.querySelector('h2#explore-games')?.textContent).toBe('Game Studio');
   const storyTitles = [...gameBand.querySelectorAll('.om-story-card strong')].map(el => el.textContent);
-  expect(storyTitles).toEqual(['What the Water Keeps', 'Evensong']);
+  expect(storyTitles).toEqual(['The Little Prince: Star Journey', 'Tennis (Go Wild)']);
 
   await act(async () => {
     gameBand.querySelectorAll<HTMLButtonElement>('.om-story-card')[0].click();
   });
   expect(page().specialty?.id).toBe('game');
-  expect(page().gameId).toBe('community-what-the-water-keeps');
+  expect(page().gameId).toBe('community-little-prince');
   expect(location.pathname).toBe('/studios/game');
 
   await clickWorkspaceBack();
@@ -2191,14 +2206,116 @@ it('surfaces Game Studio in the Explore spotlight carousel and featured showcase
   expect(location.pathname).toBe('/agent');
 });
 
-it('returns to the Agent home when the top navigation is clicked from Game mode', async () => {
+it('opens Game mode from the top Super Agent navigation and New task while letting Clear mode return to the Agent home', async () => {
   history.replaceState(null, '', '/agent');
   await mount();
-
-  await act(async () => container.querySelector<HTMLButtonElement>('.om-sa-game-feature')!.click());
-  expect(container.querySelector('.om-sa-stream')?.getAttribute('data-mode')).toBe('game');
+  expect(container.querySelector('.om-sa-home')).not.toBeNull();
 
   await click('Super Agent');
+  expect(location.pathname + location.search).toBe('/agent?mode=game');
+  expect(container.querySelector('.om-sa-stream')?.getAttribute('data-mode')).toBe('game');
+  expect(container.querySelector('.om-sa-home')).toBeNull();
+  expect(container.querySelector('.om-sa-active-mode-pill .om-sa-mode-select [data-select-arrow]')).not.toBeNull();
+
+  await act(async () => container.querySelector<HTMLButtonElement>('.om-sa-chip-remove[aria-label="Clear mode"]')!.click());
   expect(location.pathname + location.search).toBe('/agent');
   expect(container.querySelector('.om-sa-home')).not.toBeNull();
+
+  await act(async () => container.querySelector<HTMLButtonElement>('.om-sa-new-chat-btn')!.click());
+  expect(location.pathname + location.search).toBe('/agent?mode=game');
+  expect(container.querySelector('.om-sa-stream')?.getAttribute('data-mode')).toBe('game');
+
+  // Browser Back from New task returns to `/agent` and must restore CreationHome instead of staying pinned in Game mode.
+  await traverse(-1);
+  expect(location.pathname + location.search).toBe('/agent');
+  expect(container.querySelector('.om-sa-home')).not.toBeNull();
+  expect(container.querySelector('.om-sa-stream')?.getAttribute('data-mode')).toBeNull();
+
+  await act(async () => ([...container.querySelectorAll<HTMLButtonElement>('.om-sa-starter-card')]
+    .find(card => card.textContent?.includes('Design Studio'))!).click());
+  expect(container.querySelector('.om-sa-stream')?.getAttribute('data-mode')).toBe('design');
+
+  await click('Super Agent');
+  expect(location.pathname + location.search).toBe('/agent?mode=game');
+  expect(container.querySelector('.om-sa-stream')?.getAttribute('data-mode')).toBe('game');
+});
+
+it('returns to the originating Super Agent conversation from Assets back action and top-nav Super Agent', async () => {
+  const chatId = '33333333-3333-4333-8333-333333333333';
+  const assetId = '44444444-4444-4444-8444-444444444444';
+  const versionId = '55555555-5555-4555-8555-555555555555';
+  const mockChat = {
+    id: chatId,
+    title: 'Swan Coin Pond',
+    intent: 'game',
+    engine: 'codex',
+    model: 'default',
+    reasoning: 'default',
+    permissionMode: 'auto',
+    state: 'idle',
+    createdAt: 1000,
+    updatedAt: 2000,
+    messages: [
+      { id: 'u1', role: 'user', text: 'Make a white swan game', createdAt: 1000 },
+      { id: 'a1', role: 'assistant', text: 'Done.', createdAt: 2000 },
+    ],
+    artifacts: [
+      {
+        id: 'game:swan',
+        kind: 'game-project',
+        title: 'Swan Coin Pond',
+        gameId: 'swan',
+        createdAt: 1400,
+        updatedAt: 1400,
+      },
+      {
+        id: `asset:${assetId}:${versionId}`,
+        kind: 'asset-image',
+        title: 'Swan Reference',
+        assetId,
+        versionId,
+        previewUrl: `/motion-api/assets/${assetId}/versions/${versionId}/file`,
+        createdAt: 1500,
+        updatedAt: 1500,
+      },
+    ],
+    approvals: [],
+  };
+  const baseFetcher = fetcher.getMockImplementation()!;
+  fetcher.mockImplementation(async (input: string, init?: RequestInit) => {
+    const url = new URL(input, location.origin);
+    if (url.pathname.endsWith(`/super-agent/chats/${chatId}`)) return Response.json({ conversation: mockChat });
+    if (url.pathname.endsWith('/super-agent/chats')) return Response.json({ conversations: [mockChat] });
+    return baseFetcher(input, init);
+  });
+
+  history.replaceState(null, '', `/agent/${chatId}`);
+  await mount();
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
+
+  // Open an asset directly from the supporting assets card in the Super Agent conversation.
+  const openInAssetsBtn = container.querySelector<HTMLButtonElement>('button[aria-label="Open in Assets"]');
+  expect(openInAssetsBtn).toBeTruthy();
+  await act(async () => { openInAssetsBtn!.click(); await new Promise(resolve => setTimeout(resolve, 0)); });
+  expect(location.pathname).toBe(`/assets/${assetId}`);
+  expect(new URLSearchParams(location.search).get('version')).toBe(versionId);
+
+  // Clicking the in-page back button returns directly to the originating conversation.
+  const backToAgentBtn = button('Back to Super Agent');
+  expect(backToAgentBtn).toBeTruthy();
+  await act(async () => { backToAgentBtn.click(); await new Promise(resolve => setTimeout(resolve, 0)); });
+  expect(location.pathname).toBe(`/agent/${chatId}`);
+
+  // Navigating away to Assets and clicking top-nav Super Agent also restores the last active conversation.
+  await act(async () => {
+    container.querySelector<HTMLButtonElement>('button[aria-label="Open in Assets"]')!.click();
+    await new Promise(resolve => setTimeout(resolve, 0));
+  });
+  expect(location.pathname).toBe(`/assets/${assetId}`);
+  await click('Super Agent');
+  expect(location.pathname).toBe(`/agent/${chatId}`);
+
+  // Clicking Super Agent again while already on the conversation starts a fresh Game mode home.
+  await click('Super Agent');
+  expect(location.pathname + location.search).toBe('/agent?mode=game');
 });

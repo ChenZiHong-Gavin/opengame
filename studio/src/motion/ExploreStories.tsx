@@ -73,7 +73,7 @@ export const ModelCollection = memo(function ModelCollection({ story, gateway, o
   </section>;
 });
 
-const FEATURED_GAME_IDS = ['community-what-the-water-keeps', 'community-evensong'] as const;
+const FEATURED_GAME_IDS = ['community-little-prince', 'community-tennis-go-wild'] as const;
 
 export const GameStories = memo(function GameStories({ onOpenGameStudio, onBuildGameInSuperAgent }: {
   onOpenGameStudio: (gameId?: string) => void;

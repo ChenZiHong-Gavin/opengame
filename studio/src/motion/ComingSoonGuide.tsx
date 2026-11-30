@@ -2,7 +2,7 @@ import { Button } from 'open-design-ui/button';
 import { GitHubMark } from '../../../packages/design-system/react/GitHubMark';
 import { useI18n } from '../i18n/I18n';
 import { RemixIcon } from '../icons/RemixIcons';
-import { GITHUB_REPOSITORY } from './githubRepository';
+import { OPENGAME_GITHUB_REPOSITORY } from './githubRepository';
 
 export function ComingSoonGuide({ description, action, compact = false, showStatus = true }: {
   description?: string;
@@ -16,7 +16,7 @@ export function ComingSoonGuide({ description, action, compact = false, showStat
     {showStatus && <p className="om-coming-soon-status om-studio-coming-soon-status om-specialty-status">{t('Coming soon')}</p>}
     <div className="om-coming-soon-actions om-studio-coming-soon-actions">
       {action && <Button variant="ghost" className="om-button h-auto" data-primary onClick={action.onClick}><RemixIcon name={action.icon ?? 'sparkling-line'} size={16} />{t(action.label)}</Button>}
-      <a className="om-button" href={GITHUB_REPOSITORY} target="_blank" rel="noopener noreferrer"><GitHubMark />{t('Star us on GitHub')}</a>
+      <a className="om-button" href={OPENGAME_GITHUB_REPOSITORY} target="_blank" rel="noopener noreferrer"><GitHubMark />{t('Star us on GitHub')}</a>
     </div>
   </div>;
 }

@@ -110,7 +110,7 @@ export class AssetLibrary {
     if (input.references !== undefined && !Array.isArray(input.references)) throw new Error('Asset references must be an array');
     for (const reference of input.references ?? []) {
       if (!reference || typeof reference !== 'object' || Array.isArray(reference) || Object.keys(reference).some(key => !['assetId', 'versionId'].includes(key))
-        || !libraryId(reference.assetId) || !libraryId(reference.versionId)) throw new Error('Invalid asset reference');
+        || !libraryId(reference.assetId) || !libraryId(reference.versionId)) throw new Error('Invalid asset reference (expected { assetId, versionId })');
       await this.resolve(reference);
     }
   }

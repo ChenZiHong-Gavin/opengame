@@ -20,13 +20,22 @@ export class WebPublishApiError extends Error {
 }
 
 async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(url, {
-    ...init,
-    headers: {
-      ...(init?.body && !(init.body instanceof FormData) ? { 'Content-Type': 'application/json' } : {}),
-      ...(init?.headers ?? {}),
-    },
-  });
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      ...init,
+      headers: {
+        ...(init?.body && !(init.body instanceof FormData) ? { 'Content-Type': 'application/json' } : {}),
+        ...(init?.headers ?? {}),
+      },
+    });
+  } catch {
+    throw new WebPublishApiError(
+      'NETWORK_ERROR',
+      'Could not reach the local OpenMotion service. Make sure the server is running and refresh the page.',
+      0,
+    );
+  }
   if (!res.ok) {
     let code = 'REQUEST_FAILED';
     let message = `Request failed (${res.status})`;

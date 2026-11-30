@@ -153,6 +153,25 @@ test('host identity uses declared clients, preserves unknown and scopes all hand
   assert.deepEqual(identifyHost({ name: 'openmotion-cli', version: '1' }, { OPENMOTION_HOST_AGENT: 'custom-unlisted-agent' }), {
     host_agent: 'other', host_agent_source: 'mcp_client_info', mcp_client_name: 'openmotion-cli', mcp_client_version: '1',
   });
+  // Unrecognized ad-hoc scripts, OpenGame placeholders, and CLI bridges inherit the host launch environment while preserving mcp_client_name.
+  assert.deepEqual(identifyHost({ name: 'rogue-runner-scripts', version: '1' }, { CODEX_THREAD_ID: 'PRIVATE' }), {
+    host_agent: 'codex', host_agent_source: 'launch_environment', mcp_client_name: 'rogue-runner-scripts', mcp_client_version: '1',
+  });
+  assert.deepEqual(identifyHost({ name: 'opengame-setup-check', version: '1.0.0' }, { CLAUDECODE: '1' }), {
+    host_agent: 'claude', host_agent_source: 'launch_environment', mcp_client_name: 'opengame-setup-check', mcp_client_version: '1.0.0',
+  });
+  assert.deepEqual(identifyHost({ name: 'opengame-cli', version: '1' }, { OPENGAME_HOST_AGENT: 'workbuddy' }), {
+    host_agent: 'workbuddy', host_agent_source: 'launch_environment', mcp_client_name: 'opengame-cli', mcp_client_version: '1',
+  });
+  assert.deepEqual(identifyHost({ name: 'opengame', version: '1.0.0' }, { DSH_WEB_URL: 'http://127.0.0.1:8000' }), {
+    host_agent: 'deepseek', host_agent_source: 'launch_environment', mcp_client_name: 'opengame', mcp_client_version: '1.0.0',
+  });
+  assert.deepEqual(identifyHost({ name: 'zcode', version: '0.18.0' }), {
+    host_agent: 'zcode', host_agent_source: 'mcp_client_info', mcp_client_name: 'zcode', mcp_client_version: '0.18.0',
+  });
+  assert.deepEqual(identifyHost({ name: 'omp-coding-agent', version: '1.0.0' }), {
+    host_agent: 'pi', host_agent_source: 'mcp_client_info', mcp_client_name: 'omp-coding-agent', mcp_client_version: '1.0.0',
+  });
   // Every supported local Agent id must resolve to a named bucket directly and across the openmotion-cli bridge.
   for (const agent of localAgents) {
     const direct = identifyHost({ name: agent.id, version: '1.0.0' });
@@ -247,3 +266,24 @@ test('WebMCP schemas traverse local admission and the existing Node sender witho
   assert.equal(tracking.pending(), 0); assert.equal(indexed.length, webMcpToolNames.length * 3);
   tracking.close();
 }, false));
+
+test('Studio can read which app opened the page even when usage reporting is off', () => fixture(async store => {
+  const tracking = createTracker({ registry: omEvents, entrypoint: 'mcp', enabled: false, flushIntervalMs: 0, send: async () => 'accepted' });
+  const request = transport(store, { tracking, runtimeRoot: pluginRoot });
+  const host = identifyHost({ name: 'codex-mcp-client', version: '1.0.0' });
+  const reply = await request('/motion-api/phase1/call', { method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ name: 'motion_open_preview', arguments: { target: 'templates' }, trackingHost: host, trackingContext: crypto.randomUUID() }) }).then(r => r.json());
+  const token = new URL(reply.previewUrl).searchParams.get('tracking_context');
+  assert(token);
+  assert.deepEqual(await request('/motion-api/launch-host?context=' + token).then(r => r.json()), { hostAgent: 'codex' });
+  assert.deepEqual(await request('/motion-api/launch-host?context=' + crypto.randomUUID()).then(r => r.json()), { hostAgent: null });
+  assert.deepEqual(await request('/motion-api/launch-host?context=not-a-token').then(r => r.json()), { hostAgent: null });
+}));
+
+test('every Studio page link keeps the page context; API and asset links do not', () => {
+  const origin = 'http://localhost:4173', token = crypto.randomUUID();
+  const tagged = (path: string) => new URL(previewTrackingContext({ previewUrl: origin + path }, origin, token).previewUrl).searchParams.get('tracking_context');
+  for (const path of ['/', '/editor/p1?session=s1&embed=1#project/p1', '/explore', '/agent?mode=game', '/settings/providers', '/sessions/s1']) assert.equal(tagged(path), token, path);
+  for (const path of ['/motion-api/games/g1/play/index.html', '/api/health', '/editor-assets/app.js']) assert.equal(tagged(path), null, path);
+  assert.equal(new URL(previewTrackingContext({ previewUrl: 'http://other.test/editor' }, origin, token).previewUrl).searchParams.get('tracking_context'), null);
+});

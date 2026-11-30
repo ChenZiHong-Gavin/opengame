@@ -373,4 +373,30 @@ describe('OpenGame monetization attribution & gate hooks', () => {
       modality: 'video',
     });
   });
+
+  it('renders plan-upgrade copy instead of depleted-credits copy when reason is plan_not_included', async () => {
+    await act(async () => {
+      root.render(<I18nProvider initialLocale="en"><MonetizationGateModal /></I18nProvider>);
+    });
+    await act(async () => {
+      openMonetizationGate({
+        kind: 'balance',
+        reason: 'plan_not_included',
+        hookId: 'studio_free_gate',
+        pageName: 'creative_studio',
+        studioId: 'game',
+        modality: 'all',
+      });
+    });
+
+    const dialog = document.querySelector('[data-testid="balance-gate-dialog"]')!;
+    expect(dialog).not.toBeNull();
+    expect(dialog.textContent).toContain('Upgrade to Plus');
+    expect(dialog.textContent).toContain('Upgrade to Plus to generate 3D assets, game art, SFX, music, and video.');
+    expect(dialog.textContent).not.toContain('Credits required to continue');
+    expect(dialog.textContent).not.toContain('depleted');
+    const cta = dialog.querySelector<HTMLAnchorElement>('[data-testid="monetization-gate-cta"]')!;
+    expect(cta.textContent).toContain('Upgrade plan');
+    expect(new URL(cta.href).searchParams.get('od_entry_source')).toBe('studio_free_gate');
+  });
 });

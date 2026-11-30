@@ -6,6 +6,8 @@ import { I18nProvider, LOCALE_STORAGE_KEY } from '../i18n/I18n';
 import { readStudioUiPreferences } from '../utils/studioUiPreferences';
 import { ApplicationAccountMenu } from './ApplicationChrome';
 import { SettingsCenter } from './SettingsCenter';
+import { SOURCE_UPDATE_COMMAND, SourceUpdateNotice } from './SourceUpdateNotice';
+import { gatewayRequest } from './gatewayClient';
 
 vi.mock('./WorkspaceFrame', () => ({ useWorkspaceChrome: () => ({ openHome: vi.fn(), openLibrary: vi.fn(), switchingDisabled: false, navigationCollapsed: false }) }));
 vi.mock('./AccountSettings', () => ({ useAccountSummary: () => ({ account: null }), AccountSettings: () => null }));
@@ -13,7 +15,13 @@ vi.mock('./ModelSwitcher', () => ({ ModelSwitcher: () => null }));
 vi.mock('./GitHubLink', () => ({ GitHubLink: () => null }));
 vi.mock('./gatewayClient', () => ({ gatewayRequest: vi.fn(async () => ({ version: 'test' })) }));
 
-beforeEach(() => { localStorage.clear(); history.replaceState(null, '', '/'); });
+beforeEach(() => {
+  localStorage.clear();
+  sessionStorage.clear();
+  vi.mocked(gatewayRequest).mockReset();
+  vi.mocked(gatewayRequest).mockImplementation(async () => ({ version: 'test' }));
+  history.replaceState(null, '', '/');
+});
 afterEach(() => {
   cleanupMounted();
   delete document.documentElement.dataset.theme;
@@ -80,4 +88,162 @@ it('switches the theme from the appearance submenu without navigating to setting
   expect(appearance().textContent).toBe('AppearanceLight');
   await click(appearance());
   expect(light().getAttribute('aria-checked')).toBe('true');
+});
+
+it('shows top-bar SourceUpdateNotice when /api/update/status reports an update, applies it, copies command, and dismisses per commit', async () => {
+  const onNotify = vi.fn();
+  const writeText = vi.fn(async () => {});
+  const originalClipboard = navigator.clipboard;
+  Object.defineProperty(navigator, 'clipboard', {
+    configurable: true,
+    value: { writeText },
+  });
+
+  vi.mocked(gatewayRequest).mockImplementation(async (path: string, method?: string) => {
+    if (path === 'update/status?automatic=1') {
+      return {
+        status: 'update_available',
+        checked: true,
+        updateAvailable: true,
+        currentCommit: '1111111abcdef',
+        remoteCommit: '2222222fedcba',
+      };
+    }
+    if (path === 'update/apply' && method === 'POST') {
+      return {
+        status: 'updated',
+        updated: true,
+        restartRequired: true,
+        previousCommit: '1111111abcdef',
+        currentCommit: '2222222fedcba',
+      };
+    }
+    return { version: 'test' };
+  });
+
+  try {
+    mountHost(
+      <I18nProvider initialLocale="en">
+        <SourceUpdateNotice onNotify={onNotify} />
+      </I18nProvider>,
+    );
+    await settle();
+
+    expect(gatewayRequest).toHaveBeenCalledWith('update/status?automatic=1');
+    const notice = document.querySelector<HTMLElement>('.om-header-update-notice');
+    expect(notice).not.toBeNull();
+    expect(notice?.textContent).toContain('Update available');
+    // Registered ri-arrow-up-line glyph (must not fall back to ri-question-line)
+    expect(notice?.querySelector('.om-header-update-icon path')?.getAttribute('d')).toContain('M13.0001 7.82843V20');
+
+    // Copy update command button copies `npm run update`
+    await click(notice!.querySelector('button[aria-label="Copy update command"]'));
+    expect(writeText).toHaveBeenCalledWith(SOURCE_UPDATE_COMMAND);
+    expect(onNotify).toHaveBeenCalledWith(`Copied update command: ${SOURCE_UPDATE_COMMAND}`, 'info');
+
+    // Click Update -> calls POST update/apply and transitions to Restart to apply
+    await click(notice!.querySelector('button.om-header-update-action'));
+    expect(gatewayRequest).toHaveBeenCalledWith('update/apply', 'POST');
+    expect(notice?.getAttribute('data-phase')).toBe('applied');
+    expect(notice?.textContent).toContain('Restart to apply');
+    expect(onNotify).toHaveBeenCalledWith(
+      'Updated to the latest version. Restart the local server to finish.',
+      'info',
+    );
+
+    // Dismissing stores remoteCommit in sessionStorage so remount stays quiet for the same commit
+    await click(notice!.querySelector('button[aria-label="Dismiss"]'));
+    expect(document.querySelector('.om-header-update-notice')).toBeNull();
+
+    cleanupMounted();
+    mountHost(
+      <I18nProvider initialLocale="en">
+        <SourceUpdateNotice onNotify={onNotify} />
+      </I18nProvider>,
+    );
+    await settle();
+    expect(document.querySelector('.om-header-update-notice')).toBeNull();
+  } finally {
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: originalClipboard,
+    });
+  }
+});
+
+it('keeps SourceUpdateNotice hidden when local checkout is already up to date or auto-update is disabled', async () => {
+  vi.mocked(gatewayRequest).mockImplementation(async (path: string) => {
+    if (path === 'update/status?automatic=1') {
+      return { status: 'up_to_date', checked: true, updateAvailable: false };
+    }
+    return { version: 'test' };
+  });
+
+  mountHost(
+    <I18nProvider initialLocale="en">
+      <SourceUpdateNotice />
+    </I18nProvider>,
+  );
+  await settle();
+  expect(document.querySelector('.om-header-update-notice')).toBeNull();
+
+  cleanupMounted();
+  vi.mocked(gatewayRequest).mockImplementation(async (path: string) => {
+    if (path === 'update/status?automatic=1') {
+      return { status: 'disabled', checked: false, updateAvailable: false, reason: 'disabled_by_env' };
+    }
+    return { version: 'test' };
+  });
+  mountHost(
+    <I18nProvider initialLocale="en">
+      <SourceUpdateNotice />
+    </I18nProvider>,
+  );
+  await settle();
+  expect(document.querySelector('.om-header-update-notice')).toBeNull();
+});
+
+it('re-shows SourceUpdateNotice on a new session when skipped_ttl reports differing cached commits, and stays hidden when commits match', async () => {
+  vi.mocked(gatewayRequest).mockImplementation(async (path: string) => {
+    if (path === 'update/status?automatic=1') {
+      return {
+        status: 'skipped_ttl',
+        checked: false,
+        updateAvailable: false,
+        currentCommit: 'aaaa111',
+        remoteCommit: 'bbbb222',
+      };
+    }
+    return { version: 'test' };
+  });
+
+  mountHost(
+    <I18nProvider initialLocale="en">
+      <SourceUpdateNotice />
+    </I18nProvider>,
+  );
+  await settle();
+  expect(document.querySelector('.om-header-update-notice')?.textContent).toContain('Update available');
+
+  // Matching cached commits under skipped_ttl remain hidden.
+  cleanupMounted();
+  vi.mocked(gatewayRequest).mockImplementation(async (path: string) => {
+    if (path === 'update/status?automatic=1') {
+      return {
+        status: 'skipped_ttl',
+        checked: false,
+        updateAvailable: false,
+        currentCommit: 'bbbb222',
+        remoteCommit: 'bbbb222',
+      };
+    }
+    return { version: 'test' };
+  });
+  mountHost(
+    <I18nProvider initialLocale="en">
+      <SourceUpdateNotice />
+    </I18nProvider>,
+  );
+  await settle();
+  expect(document.querySelector('.om-header-update-notice')).toBeNull();
 });

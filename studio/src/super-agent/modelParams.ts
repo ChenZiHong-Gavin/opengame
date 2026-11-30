@@ -1,4 +1,4 @@
-import { modelReferenceLimit, type GatewayStatus, type Modality, type Model } from '../../../shared/gateway';
+import { isModelRunnableOnProvider, modelReferenceLimit, type GatewayStatus, type Modality, type Model } from '../../../shared/gateway';
 import { providerRank } from '../motion/imageMenuModels';
 import {
   classifyParameterTier,
@@ -38,16 +38,12 @@ export type MediaParamSummaryEntry = {
 
 export type ModelFilter = (model: Model) => boolean;
 
-function isProviderReady(
+function isModelReady(
   providers: readonly GatewayStatus['providers'][number][] | undefined,
-  providerId: string,
+  model: Model,
 ): boolean {
   if (!providers?.length) return true;
-  return providers.some(provider =>
-    provider.id === providerId
-    && provider.available
-    && provider.mediaEntitlement !== 'not-included',
-  );
+  return isModelRunnableOnProvider(model, providers);
 }
 
 export function preferredAudioModelFilters(audioType: 'music' | 'voiceover' | 'sfx'): readonly ModelFilter[] {
@@ -132,7 +128,7 @@ export function resolveEffectiveMediaModel(
     if (explicit) return explicit;
   }
   const readyCandidates = providers?.length
-    ? candidates.filter(item => isProviderReady(providers, item.provider))
+    ? candidates.filter(item => isModelReady(providers, item))
     : candidates;
   const unsortedPool = readyCandidates.length ? readyCandidates : candidates;
   const pool = [...unsortedPool].sort(

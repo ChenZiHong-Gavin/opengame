@@ -1,5 +1,6 @@
 import { blackFridayReference } from './shared/black-friday-collection.ts';
 import { loadLibrarySkills, assertSkillIds, skillUsage, skillNextStep } from './shared/library-skill-catalog.ts';
+import { getWorkflow, workflowRegistry } from './shared/workflow.ts';
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
@@ -282,9 +283,53 @@ export class TemplateCatalog {
   }
 
   async skillDetail(id: string) {
+    const packagedWorkflowSkills = new Map<string, keyof typeof workflowRegistry>([
+      ['openmotion-game', 'game'],
+      ['opengame', 'game'],
+      ['openmotion-video', 'video'],
+      ['openmotion-design', 'design'],
+      ['openmotion-media', 'media'],
+      ['openmotion-production', 'production'],
+      ['openmotion-director', 'director'],
+      ['openmotion-template-to-video', 'template'],
+      ['openmotion-recreate', 'recreate'],
+      ['openmotion-video-to-template', 'video-to-template'],
+    ]);
+    const workflowName = packagedWorkflowSkills.get(id);
+    if (workflowName) {
+      const doc = await getWorkflow('start', workflowName);
+      const skillPrefix = doc.documentId.split('/').slice(0, 2).join('/') + '/';
+      const sectionFiles = Object.values(workflowRegistry[workflowName].sections)
+        .filter(relative => relative.startsWith(skillPrefix))
+        .map(relative => relative.slice(skillPrefix.length));
+      const files = sectionFiles.length ? [...new Set(sectionFiles)] : [path.posix.basename(doc.documentId)];
+      return {
+        id,
+        skillId: id,
+        kind: 'skill' as const,
+        title: id,
+        description: `Built-in ${workflowName} workflow skill (also available via openmotion://workflow/${workflowName}/start).`,
+        instructions: doc.content,
+        files,
+        motionDocument: { path: doc.path, content: doc.content },
+        source: 'workflow' as const,
+        workflowGuide: {
+          workflow: workflowName,
+          section: 'start',
+          resourceUri: `openmotion://workflow/${workflowName}/start`,
+          sections: doc.sections,
+          nextStep: `Read additional ${workflowName} workflow sections as needed via MCP resource openmotion://workflow/${workflowName}/<section>.`,
+        },
+      };
+    }
     const { skills, snapshot } = await this.skillSource();
     const skill = skills.find(item => item.id === id);
-    if (!skill) throw new Error('Skill 不存在，请先调用 openmotion_list_skills 获取 Skill 目录');
+    if (!skill) {
+      throw Object.assign(
+        new Error(`SKILL_NOT_FOUND: Skill "${id}" does not exist. Call openmotion_list_skills for library skills, or read MCP resource openmotion://workflow/<domain>/start for built-in workflows.`),
+        { code: 'SKILL_NOT_FOUND', applied: false },
+      );
+    }
     // Hosted/npm installs have no library files; publish them as hash-verified objects like template sources.
     const objects = skill.localSource ? undefined : skill.objects?.map(file => ({ ...file, url: `${snapshot!.hosted!.objectBaseUrl}/${file.sha256}` }));
     return { ...skill, ...(objects ? { objects } : {}), skillId: skill.id, motionDocument: { path: skill.localSource ? path.join(skill.localSource, 'SKILL.md') : 'SKILL.md', content: skill.instructions }, source: this.source,

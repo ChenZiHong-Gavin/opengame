@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { atomicJson, jsonFile } from '../phase1-versions.ts';
 import { withProcessLock } from '../shared/process-lock.ts';
+import { currentProductId, type ProductId } from '../shared/product-identity.ts';
 import type { AccountSummary } from '../shared/provider-directory.ts';
 import type {
   WebPublicationRecord,
@@ -157,17 +158,30 @@ export function verifiedShareUrl(rawUrl: unknown, projectId: string, slug: strin
 
 /**
  * Game shares are meant to be played, not reviewed: with `kind=game` the cloud
- * share viewer hides its comments UI and shows the "Made with OpenMotion" bar
- * with one-click Remix. Other target kinds keep the default review viewer.
+ * share viewer hides its comments UI and shows the product bar with one-click
+ * Remix. Under OpenGame, also attach `product=opengame` and
+ * `od_entry_source=opengame_share_play` for share-to-play attribution without
+ * altering OpenMotion share URLs.
  */
 export const SHARE_VIEWER_KIND_PARAM = 'kind';
 export const SHARE_VIEWER_GAME_KIND = 'game';
+export const SHARE_VIEWER_PRODUCT_PARAM = 'product';
+export const SHARE_VIEWER_ENTRY_SOURCE_PARAM = 'od_entry_source';
+export const SHARE_VIEWER_OPENGAME_ENTRY_SOURCE = 'opengame_share_play';
 
-export function shareViewerUrlForTarget(kind: WebPublishTargetKind, url: string | null): string | null {
+export function shareViewerUrlForTarget(
+  kind: WebPublishTargetKind,
+  url: string | null,
+  product: ProductId = currentProductId(),
+): string | null {
   if (!url || kind !== 'game') return url;
   try {
     const parsed = new URL(url);
     parsed.searchParams.set(SHARE_VIEWER_KIND_PARAM, SHARE_VIEWER_GAME_KIND);
+    if (product === 'opengame') {
+      parsed.searchParams.set(SHARE_VIEWER_PRODUCT_PARAM, 'opengame');
+      parsed.searchParams.set(SHARE_VIEWER_ENTRY_SOURCE_PARAM, SHARE_VIEWER_OPENGAME_ENTRY_SOURCE);
+    }
     return parsed.toString();
   } catch {
     return url;
@@ -643,6 +657,9 @@ export class WebPublishService {
       fileCount: bundle?.fileCount ?? active?.fileCount ?? 0,
       totalBytes: bundle?.totalBytes ?? active?.totalBytes ?? 0,
       bundledAssetCount: bundle?.bundledAssetCount ?? active?.bundledAssetCount ?? 0,
+      ...((bundle?.optimization ?? active?.optimization)
+        ? { optimization: bundle?.optimization ?? active?.optimization }
+        : {}),
       ...(target.multiplayer !== undefined
         ? { multiplayer: target.multiplayer }
         : active?.multiplayer !== undefined
@@ -668,7 +685,8 @@ export class WebPublishService {
     updated: boolean;
   }> {
     const mode: WebPublishMode = options.mode ?? 'publish';
-    const displayName = (options.name || target.title || filePath).trim().slice(0, 120) || 'OpenMotion Web';
+    const defaultBrandName = currentProductId() === 'opengame' ? 'OpenGame Web' : 'OpenMotion Web';
+    const displayName = (options.name || target.title || filePath).trim().slice(0, 120) || defaultBrandName;
 
     const workspaces = await this.account.listWorkspaces();
     const workspace = selectTargetWorkspace(workspaces, options.workspaceId);
@@ -734,6 +752,7 @@ export class WebPublishService {
         fileCount: bundle.fileCount,
         totalBytes: bundle.totalBytes,
         bundledAssetCount: bundle.bundledAssetCount,
+        ...(bundle.optimization ? { optimization: bundle.optimization } : {}),
         contentFingerprint: bundle.contentFingerprint,
         ...(target.multiplayer !== undefined ? { multiplayer: target.multiplayer } : {}),
         updatedAt: Date.now(),
@@ -836,6 +855,7 @@ export class WebPublishService {
           '--metadata-json',
           JSON.stringify({
             source: 'open-design',
+            product: currentProductId(),
             projectId: cloudProjectId,
             targetKind: target.kind,
             targetId: target.id,
@@ -959,6 +979,7 @@ export class WebPublishService {
         fileCount: bundle.fileCount,
         totalBytes: bundle.totalBytes,
         bundledAssetCount: bundle.bundledAssetCount,
+        ...(bundle.optimization ? { optimization: bundle.optimization } : {}),
         contentFingerprint: bundle.contentFingerprint,
         ...(target.multiplayer !== undefined ? { multiplayer: target.multiplayer } : {}),
         sourceRevision: target.sourceRevision,

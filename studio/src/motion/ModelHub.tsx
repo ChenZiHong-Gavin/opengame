@@ -13,6 +13,7 @@ import { ModelAvatar } from './settingsPrimitives';
 import { useMediaCatalog } from './useMediaCatalog';
 import { useAccountSummary } from './AccountSettings';
 import { mediaLabels, sceneDestination, type StudioDestination } from './creativeStudios';
+import { isModelRunnableOnProvider } from '../../../shared/gateway';
 import { isOpenDesignProvider } from './imageMenuModels';
 import type { AssetDraft } from './AssetComposer';
 import { findModelHub, type HubShowcaseCase } from './modelHubs';
@@ -271,19 +272,15 @@ export function ModelHub({ id, onExplore, onProvider, onModel, onUse, onScene, o
     <div><BackToExploreButton onClick={onExplore} /></div>
     <section><h1 className="om-title">{t('Page unavailable')}</h1><p className="om-muted">{id}</p></section>
   </div></main>;
-  const availableProviders = new Set(
-    (catalog?.status.providers ?? [])
-      .filter(item => item.available && item.mediaEntitlement !== 'not-included')
-      .map(item => item.id),
-  );
+  const providers = catalog?.status.providers ?? [];
   const served = (catalog?.models ?? [])
     .filter(model => hub.modelPattern.test(model.id) || hub.modelPattern.test(model.modelId) || hub.modelPattern.test(model.label))
     .sort((a, b) => {
       const aOpen = Number(isOpenDesignProvider(a.provider));
       const bOpen = Number(isOpenDesignProvider(b.provider));
       if (bOpen !== aOpen) return bOpen - aOpen;
-      const aAvail = Number(availableProviders.has(a.provider));
-      const bAvail = Number(availableProviders.has(b.provider));
+      const aAvail = Number(isModelRunnableOnProvider(a, providers));
+      const bAvail = Number(isModelRunnableOnProvider(b, providers));
       return bAvail - aAvail;
     });
   const companions = catalog?.models.filter(model => !served.includes(model) && (hub.companionPattern.test(model.id) || hub.companionPattern.test(model.modelId))) ?? [];

@@ -13,7 +13,15 @@ import {
   WebPublishService,
   type WebPublishAccountClient,
 } from '../gateway/web-publish.ts';
-import { buildPublishBundle } from '../gateway/web-publish-bundle.ts';
+import {
+  buildPublishBundle,
+  clearPublishBundleCache,
+  DEFAULT_SOCIAL_IMAGE_URL,
+  injectGameShareMetadata,
+  publishBrandName,
+} from '../gateway/web-publish-bundle.ts';
+import { renderCloudGameWrapperHtml } from '../gateway/web-publish-ops.ts';
+import { currentProductId } from '../shared/product-identity.ts';
 import { pluginRoot } from '../hyperframes.ts';
 import { atomicJson } from '../phase1-versions.ts';
 import { startServer } from '../server.ts';
@@ -571,12 +579,23 @@ test('buildPublishBundle and WebPublishService rewrite local assets/routes into 
     assert.equal(initialStatus.freshness, 'unknown');
     assert.equal(initialStatus.bundledAssetCount, 1);
 
-    const published = await service.publish(target);
+    const published = await service.publish(target, { name: 'Custom Launch Title' });
     assert.equal(published.publication.bundledAssetCount, 1);
     assert.ok(published.publication.contentFingerprint);
 
     const freshStatus = await service.status(target);
     assert.equal(freshStatus.freshness, 'fresh');
+
+    // Switching UI locale / display title after publishing must not flip an unchanged game to outdated.
+    const localizedStatus = await service.status({ ...target, title: '霓虹大冒险' });
+    assert.equal(localizedStatus.freshness, 'fresh');
+    const untitledStatus = await service.status({
+      kind: target.kind,
+      id: target.id,
+      entryPath: target.entryPath,
+      sourcePath: target.sourcePath,
+    });
+    assert.equal(untitledStatus.freshness, 'fresh');
 
     await games.write(created.id, [{ path: 'logic.js', content: `export const SPRITE = "${mediaUrl}"; export const score = 99;\n` }]);
     const outdatedStatus = await service.status(target);
@@ -818,7 +837,16 @@ test('WebPublishService migrates legacy cloud-shares records and preserves cloud
     });
     assert.equal(updated.publication.slug, 'legacy-cloud-slug');
     assert.equal(updated.publication.cloudProjectId, `om-game-${created.id}`);
-    assert.equal(updated.url, `https://open-design.app/artifact/om-game-${created.id}/legacy-cloud-slug?kind=game`);
+    assert.equal(
+      updated.url,
+      shareViewerUrlForTarget('game', `https://open-design.app/artifact/om-game-${created.id}/legacy-cloud-slug`),
+    );
+    const updatedParams = new URL(updated.url ?? '').searchParams;
+    assert.equal(updatedParams.get('kind'), 'game');
+    if (currentProductId() === 'opengame') {
+      assert.equal(updatedParams.get('product'), 'opengame');
+      assert.equal(updatedParams.get('od_entry_source'), 'opengame_share_play');
+    }
   }));
 
 test('OpenDesignAccount Vela JSON error envelope parsing and signed-out workspace guard', async () => {
@@ -960,9 +988,16 @@ test('WebPublish deploys embeddable community games via an OpenDesign Cloud wrap
   assert.equal(target.entryPath, 'index.html');
   assert.ok(target.sourcePath.includes(path.join('web-publish-cache', 'games', 'community-turbo-kart')));
 
+  const expectedBrand = publishBrandName();
   const wrapperHtml = await readFile(path.join(target.sourcePath, 'index.html'), 'utf8');
   assert.ok(wrapperHtml.includes('src="https://bridge-mind.github.io/turbo-kart-rally/"'));
-  assert.ok(wrapperHtml.includes('<title>Turbo Kart Rally · OpenDesign</title>'));
+  assert.ok(wrapperHtml.includes(`<title>Turbo Kart Rally · ${expectedBrand}</title>`));
+  assert.equal(wrapperHtml.includes('· OpenDesign</title>'), false);
+  assert.ok(wrapperHtml.includes('<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />'));
+  assert.ok(wrapperHtml.includes(`<meta property="og:title" content="Turbo Kart Rally · ${expectedBrand}" />`));
+  assert.ok(wrapperHtml.includes('<meta property="og:description"'));
+  assert.ok(wrapperHtml.includes('<meta property="og:image"'));
+  assert.ok(wrapperHtml.includes('<meta name="twitter:card" content="summary_large_image" />'));
   assert.ok(wrapperHtml.includes('sandbox="allow-scripts allow-same-origin allow-pointer-lock"'));
   assert.equal(wrapperHtml.includes('clipboard-write'), false);
 
@@ -996,7 +1031,7 @@ test('WebPublish deploys embeddable community games via an OpenDesign Cloud wrap
   assert.equal(statusAfter.active?.url, published.url);
   assert.equal(statusAfter.freshness, 'fresh');
 
-  // 2b. Status with embedUrl and omitted title stays read-only and preserves wrapper title & freshness
+  // 2b. Status with embedUrl and omitted or localized title stays read-only and preserves wrapper title & freshness
   const statusWithEmbedNoTitle = (await webPublishOperation(
     store,
     {
@@ -1010,8 +1045,21 @@ test('WebPublish deploys embeddable community games via an OpenDesign Cloud wrap
   )) as any;
   assert.equal(statusWithEmbedNoTitle.active?.url, published.url);
   assert.equal(statusWithEmbedNoTitle.freshness, 'fresh');
+  const statusWithLocalizedTitle = (await webPublishOperation(
+    store,
+    {
+      command: 'status',
+      targetKind: 'game',
+      targetId: 'community-turbo-kart',
+      embedUrl: 'https://bridge-mind.github.io/turbo-kart-rally/',
+      title: '涡轮卡丁车拉力赛',
+    },
+    'http://127.0.0.1:4173',
+    service,
+  )) as any;
+  assert.equal(statusWithLocalizedTitle.freshness, 'fresh');
   const wrapperAfterStatus = await readFile(path.join(target.sourcePath, 'index.html'), 'utf8');
-  assert.ok(wrapperAfterStatus.includes('<title>Turbo Kart Rally · OpenDesign</title>'));
+  assert.ok(wrapperAfterStatus.includes(`<title>Turbo Kart Rally · ${expectedBrand}</title>`));
 
   // 2c. Status with a changed embedUrl reports outdated without rewriting the cached wrapper on disk
   const statusChangedEmbed = (await webPublishOperation(
@@ -1076,12 +1124,232 @@ test('WebPublish deploys embeddable community games via an OpenDesign Cloud wrap
     /GAME_NOT_FOUND|not found/i,
   );
 }));
-test('shareViewerUrlForTarget marks only game shares and is idempotent', () => {
+test('shareViewerUrlForTarget marks game shares with product-aware attribution and is idempotent', () => {
   const base = 'https://open-design.app/artifact/p1/slug-1';
-  assert.equal(shareViewerUrlForTarget('game', base), `${base}?kind=game`);
-  assert.equal(shareViewerUrlForTarget('game', `${base}?kind=game`), `${base}?kind=game`);
-  assert.equal(shareViewerUrlForTarget('design', base), base);
-  assert.equal(shareViewerUrlForTarget('html', base), base);
-  assert.equal(shareViewerUrlForTarget('motion', base), base);
-  assert.equal(shareViewerUrlForTarget('game', null), null);
+  const prevProduct = process.env.OPENMOTION_PRODUCT;
+  try {
+    process.env.OPENMOTION_PRODUCT = 'opengame';
+    const ogUrl = shareViewerUrlForTarget('game', base);
+    assert.equal(ogUrl, `${base}?kind=game&product=opengame&od_entry_source=opengame_share_play`);
+    assert.equal(shareViewerUrlForTarget('game', ogUrl), ogUrl);
+    assert.equal(shareViewerUrlForTarget('design', base), base);
+    assert.equal(shareViewerUrlForTarget('html', base), base);
+    assert.equal(shareViewerUrlForTarget('motion', base), base);
+    assert.equal(shareViewerUrlForTarget('game', null), null);
+
+    process.env.OPENMOTION_PRODUCT = 'openmotion';
+    const omUrl = shareViewerUrlForTarget('game', base);
+    assert.equal(omUrl, `${base}?kind=game`);
+    assert.equal(shareViewerUrlForTarget('game', omUrl), omUrl);
+    assert.equal(new URL(omUrl!).searchParams.get('product'), null);
+    assert.equal(new URL(omUrl!).searchParams.get('od_entry_source'), null);
+  } finally {
+    if (prevProduct === undefined) delete process.env.OPENMOTION_PRODUCT;
+    else process.env.OPENMOTION_PRODUCT = prevProduct;
+  }
+});
+
+test('game publish bundles and cloud wrapper inject OG/Twitter cards, cover priority, viewport-fit=cover, product brand, and XSS escaping', async () => {
+  clearPublishBundleCache();
+  const prevProduct = process.env.OPENMOTION_PRODUCT;
+  const root = await mkdtemp(path.join(os.tmpdir(), 'om-web-publish-og-'));
+  try {
+    process.env.OPENMOTION_PRODUCT = 'opengame';
+    const dataDir = path.join(root, 'data');
+    const gameDir = path.join(root, 'game-og');
+    await mkdir(path.join(gameDir, 'assets'), { recursive: true });
+    await writeFile(path.join(gameDir, 'assets', 'cover.png'), Buffer.from(TINY_PNG_BASE64, 'base64'));
+    await writeFile(
+      path.join(gameDir, 'game.json'),
+      JSON.stringify({
+        id: 'sky-drift',
+        title: 'Sky Drift <script>alert("x")</script>',
+        description: 'Race across "floating" neon islands & boost!',
+        cover: 'assets/cover.png',
+      }),
+    );
+    await writeFile(
+      path.join(gameDir, 'index.html'),
+      '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Sky Drift · OpenDesign</title></head><body><canvas></canvas></body></html>',
+    );
+
+    const bundle = await buildPublishBundle({
+      dataDirectory: dataDir,
+      kind: 'game',
+      targetId: 'sky-drift',
+      sourcePath: gameDir,
+      entryPath: 'index.html',
+    });
+    const html = bundle.files.find(f => f.file === 'index.html')!.data.toString('utf8');
+
+    // Rewrites hardcoded OpenDesign title to OpenGame and appends viewport-fit=cover without duplicating viewport meta.
+    assert.ok(html.includes('<title>Sky Drift · OpenGame</title>'));
+    assert.equal(html.includes('· OpenDesign</title>'), false);
+    assert.equal((html.match(/name="viewport"/gi) ?? []).length, 1);
+    assert.ok(html.includes('viewport-fit=cover'));
+
+    // Injects OG & Twitter cards with full HTML attribute escaping (XSS-safe) and absolute HTTPS social image URLs.
+    // Relative local cover paths fall back to DEFAULT_SOCIAL_IMAGE_URL so social unfurlers never drop the card image.
+    assert.ok(!html.includes('<script>alert'));
+    assert.ok(html.includes('<meta property="og:site_name" content="OpenGame" />'));
+    assert.ok(html.includes('<meta property="og:title" content="Sky Drift &lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt; · OpenGame" />'));
+    assert.ok(html.includes('<meta property="og:description" content="Race across &quot;floating&quot; neon islands &amp; boost!" />'));
+    assert.ok(html.includes(`<meta property="og:image" content="${DEFAULT_SOCIAL_IMAGE_URL}" />`));
+    assert.ok(html.includes('<meta name="twitter:card" content="summary_large_image" />'));
+    assert.ok(html.includes(`<meta name="twitter:image" content="${DEFAULT_SOCIAL_IMAGE_URL}" />`));
+    assert.equal(html.includes('./assets/cover.png'), false);
+
+    // Game with absolute https cover URL in game.json emits that exact absolute URL for og:image and twitter:image.
+    const httpsCoverDir = path.join(root, 'game-https-cover');
+    await mkdir(httpsCoverDir, { recursive: true });
+    await writeFile(
+      path.join(httpsCoverDir, 'game.json'),
+      JSON.stringify({
+        id: 'mahjong-demo',
+        title: 'Mahjong Demo',
+        description: 'Match tiles.',
+        cover: 'https://cdn.example.com/covers/mahjong-demo.webp',
+      }),
+    );
+    await writeFile(path.join(httpsCoverDir, 'index.html'), '<!doctype html><html><body><canvas></canvas></body></html>');
+    const httpsCoverBundle = await buildPublishBundle({
+      dataDirectory: dataDir,
+      kind: 'game',
+      targetId: 'mahjong-demo',
+      sourcePath: httpsCoverDir,
+      entryPath: 'index.html',
+      title: 'Localized Display Title Should Not Override Canonical Title',
+    });
+    const httpsCoverHtml = httpsCoverBundle.files.find(f => f.file === 'index.html')!.data.toString('utf8');
+    assert.ok(httpsCoverHtml.includes('<meta property="og:title" content="Mahjong Demo · OpenGame" />'));
+    assert.ok(httpsCoverHtml.includes('<meta property="og:image" content="https://cdn.example.com/covers/mahjong-demo.webp" />'));
+    assert.ok(httpsCoverHtml.includes('<meta name="twitter:image" content="https://cdn.example.com/covers/mahjong-demo.webp" />'));
+
+    // Direct injectGameShareMetadata callers passing relative or non-https ogImage fall back to DEFAULT_SOCIAL_IMAGE_URL.
+    const relativeFallbackHtml = injectGameShareMetadata('<!doctype html><html><head></head><body></body></html>', {
+      title: 'Relative Cover',
+      ogImage: './assets/cover.png',
+      product: 'opengame',
+    });
+    assert.ok(relativeFallbackHtml.includes(`<meta property="og:image" content="${DEFAULT_SOCIAL_IMAGE_URL}" />`));
+    assert.ok(relativeFallbackHtml.includes(`<meta name="twitter:image" content="${DEFAULT_SOCIAL_IMAGE_URL}" />`));
+
+    // Cloud game wrapper escapes XSS payloads, rejects unsafe javascript: cover URL, and honors dynamic product identity.
+    const hostileWrapper = renderCloudGameWrapperHtml(
+      'https://example.com/play/?a=1&b="2"',
+      'Evil </title><script>alert(1)</script> "Game"',
+      {
+        description: 'Play "now" <img src=x onerror=alert(1)>',
+        coverImage: 'javascript:alert(1)',
+        product: 'opengame',
+      },
+    );
+    assert.equal(hostileWrapper.includes('<script>alert(1)</script>'), false);
+    assert.equal(hostileWrapper.includes('<img src=x'), false);
+    assert.equal(hostileWrapper.includes('javascript:alert'), false);
+    assert.ok(hostileWrapper.includes('<title>Evil &lt;/title&gt;&lt;script&gt;alert(1)&lt;/script&gt; &quot;Game&quot; · OpenGame</title>'));
+    assert.ok(hostileWrapper.includes(`<meta property="og:image" content="${DEFAULT_SOCIAL_IMAGE_URL}" />`));
+    assert.ok(hostileWrapper.includes('<meta name="twitter:card" content="summary_large_image" />'));
+    assert.ok(hostileWrapper.includes('viewport-fit=cover'));
+
+    // Valid https cover image and OpenMotion product brand work cleanly.
+    const safeCoverWrapper = renderCloudGameWrapperHtml(
+      'https://example.com/play/',
+      'Neon Kart',
+      {
+        description: 'Fast arcade racer',
+        coverImage: 'https://cdn.example.com/covers/neon-kart.png',
+        product: 'openmotion',
+      },
+    );
+    assert.ok(safeCoverWrapper.includes('<title>Neon Kart · OpenMotion</title>'));
+    assert.ok(safeCoverWrapper.includes('<meta property="og:site_name" content="OpenMotion" />'));
+    assert.ok(safeCoverWrapper.includes('<meta property="og:image" content="https://cdn.example.com/covers/neon-kart.png" />'));
+
+    // injectGameShareMetadata is idempotent when invoked twice.
+    const once = injectGameShareMetadata('<!doctype html><html><head></head><body></body></html>', {
+      title: 'Idem Game',
+      product: 'opengame',
+    });
+    const twice = injectGameShareMetadata(once, {
+      title: 'Idem Game',
+      product: 'opengame',
+    });
+    assert.equal(twice, once);
+  } finally {
+    if (prevProduct === undefined) delete process.env.OPENMOTION_PRODUCT;
+    else process.env.OPENMOTION_PRODUCT = prevProduct;
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('WebPublishService freshness ignores caller display title and custom publish name for games', async () => {
+  clearPublishBundleCache();
+  const root = await mkdtemp(path.join(os.tmpdir(), 'om-web-publish-title-fp-'));
+  try {
+    const dataDir = path.join(root, 'data');
+    const gameDir = path.join(root, 'game-canonical');
+    await mkdir(gameDir, { recursive: true });
+    await writeFile(
+      path.join(gameDir, 'game.json'),
+      JSON.stringify({
+        id: 'canonical-arena',
+        title: 'Canonical Arena',
+        description: 'Canonical description',
+        cover: 'https://cdn.example.com/covers/canonical-arena.png',
+      }),
+    );
+    await writeFile(
+      path.join(gameDir, 'index.html'),
+      '<!doctype html><html><head><meta charset="utf-8"></head><body><canvas></canvas></body></html>',
+    );
+
+    const { client } = createMockWebPublishAccount();
+    const service = new WebPublishService(dataDir, client);
+    const baseTarget = {
+      kind: 'game' as const,
+      id: 'canonical-arena',
+      title: 'Canonical Arena (EN)',
+      entryPath: 'index.html',
+      sourceRevision: 'rev-1',
+      sourcePath: gameDir,
+    };
+
+    const published = await service.publish(baseTarget, { name: 'Custom Share Label' });
+    assert.equal(published.publication.name, 'Custom Share Label');
+    assert.ok(published.publication.contentFingerprint);
+
+    // Querying status with a different locale-dependent display title or without a title stays fresh.
+    const zhStatus = await service.status({ ...baseTarget, title: '经典竞技场' });
+    assert.equal(zhStatus.freshness, 'fresh');
+    const jaStatus = await service.status({ ...baseTarget, title: 'カノニカルアリーナ' });
+    assert.equal(jaStatus.freshness, 'fresh');
+    const untitledStatus = await service.status({
+      kind: 'game',
+      id: 'canonical-arena',
+      entryPath: 'index.html',
+      sourcePath: gameDir,
+    });
+    assert.equal(untitledStatus.freshness, 'fresh');
+
+    // Editing canonical game.json metadata changes the published HTML and marks freshness outdated.
+    await writeFile(
+      path.join(gameDir, 'game.json'),
+      JSON.stringify({
+        id: 'canonical-arena',
+        title: 'Canonical Arena Reloaded',
+        description: 'Canonical description',
+        cover: 'https://cdn.example.com/covers/canonical-arena.png',
+      }),
+    );
+    clearPublishBundleCache();
+    const afterCanonicalEdit = await service.status({ ...baseTarget, title: '经典竞技场' });
+    assert.equal(afterCanonicalEdit.freshness, 'outdated');
+
+    await service.publish(baseTarget);
+    const afterRepublish = await service.status({ ...baseTarget, title: 'Another Locale Title' });
+    assert.equal(afterRepublish.freshness, 'fresh');
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });

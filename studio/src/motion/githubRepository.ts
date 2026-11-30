@@ -4,8 +4,10 @@ export const repositorySupportLinks = [
   { label: "What's new", href: `${GITHUB_REPOSITORY}/releases`, icon: 'history-line' },
   { label: 'Feedback', href: `${GITHUB_REPOSITORY}/issues/new/choose`, icon: 'chat-1-line' },
 ] as const;
-const STARS_API = 'https://api.github.com/repos/nexu-io/openmotion';
-const CACHE_KEY = 'openmotion.github-stars';
+const OPENGAME_REPOSITORY_SLUG = 'nexu-io/opengame';
+export const OPENGAME_GITHUB_REPOSITORY = `https://github.com/${OPENGAME_REPOSITORY_SLUG}`;
+const STARS_API = `https://api.github.com/repos/${OPENGAME_REPOSITORY_SLUG}`;
+const CACHE_KEY = 'opengame.github-stars';
 const CACHE_TTL = 5 * 60 * 1000;
 type StarsCache = { count: number; at: number };
 

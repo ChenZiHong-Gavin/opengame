@@ -9,7 +9,12 @@ import { canChoosePlayableAd, DEFAULT_MODE_COMPOSER_OPTIONS, effectiveGameOrient
 import {
   buildDirectGamePrompt,
   buildGameHiddenInstructions,
+  GAME_EDIT_STEPS,
   GAME_STUDIO_QUICK_IDEAS,
+  gameEditProgress,
+  isBuiltInTemplateCopyInstruction,
+  isPlayableGameCopy,
+  planRemixCopySend,
   matchesDefaultGameDescription,
   readDirectGameBrief,
   toGameArtifact,
@@ -226,5 +231,60 @@ describe('playable ads in Super Agent', () => {
     } finally {
       await rm(workspace, { recursive: true, force: true });
     }
+  });
+});
+
+describe('editing a playable remix copy', () => {
+  const tool = (name: string) => ({ role: 'tool', toolEvent: { tool: name } });
+
+  it('keeps copies with project files playable and leaves fresh drafts to the waiting state', () => {
+    // A remix copy holds the source game's files.
+    expect(isPlayableGameCopy(game({ remixOf: 'catch-goose-3d', status: 'draft' }))).toBe(true);
+    expect(isPlayableGameCopy(game({ remixOf: 'catch-goose-3d', status: 'building' }))).toBe(true);
+    // A game scaffolded from a brief has no playable files yet.
+    expect(isPlayableGameCopy(game({ remixOf: null, status: 'building' }))).toBe(false);
+    expect(isPlayableGameCopy(game({ remixOf: 'catch-goose-3d', status: 'failed' }))).toBe(false);
+    expect(isPlayableGameCopy(game({ remixOf: 'catch-goose-3d', status: 'ready' }))).toBe(false);
+    expect(isPlayableGameCopy(game({ source: 'template', remixOf: 'x', status: 'draft' }))).toBe(false);
+    expect(isPlayableGameCopy(null)).toBe(false);
+  });
+
+  it('reports the furthest edit step of the current turn, scoped to the games it attached', () => {
+    expect(GAME_EDIT_STEPS).toHaveLength(4);
+    const user = (...ids: string[]) => ({ role: 'user', attachments: ids.map(id => ({ kind: 'game-project', id })) });
+    expect(gameEditProgress([user('copy')])).toEqual({ step: 0, gameIds: ['copy'] });
+    const earlierTurn = [user('copy'), tool('openmotion_game_capture_cover')];
+    expect(gameEditProgress([...earlierTurn, user('copy'), tool('mcp__openmotion__openmotion_game_read_file')])?.step).toBe(0);
+    expect(gameEditProgress([...earlierTurn, user('copy'), tool('openmotion_game_write_files')])?.step).toBe(1);
+    expect(gameEditProgress([user('copy'), tool('openmotion_game_write_files'), tool('openmotion_game_playtest'), tool('openmotion_game_read_file')])?.step).toBe(2);
+    expect(gameEditProgress([user('copy'), tool('openmotion_game_validate'), tool('openmotion_present_artifact')])?.step).toBe(3);
+    // A turn that attached no game (a poster request, plain chat) edits no copy.
+    expect(gameEditProgress([...earlierTurn, { role: 'user', attachments: [{ kind: 'image', id: 'img' }] }])).toBeNull();
+    expect(gameEditProgress([...earlierTurn, { role: 'user' }])).toBeNull();
+    expect(gameEditProgress([])).toBeNull();
+  });
+
+  it('edits an attached copy in place unless a fresh template remix can run', () => {
+    const plan = (o: Partial<Parameters<typeof planRemixCopySend>[0]>) =>
+      planRemixCopySend({ hasCopy: true, canScaffold: true, templatePicked: false, paramsDiffer: false, ...o });
+    expect(plan({ hasCopy: false })).toBe('default');
+    // New chat: plain prompts edit the copy; a new template or new parameters re-copy the template.
+    expect(plan({})).toBe('edit-copy');
+    expect(plan({ paramsDiffer: true })).toBe('fresh-remix');
+    expect(plan({ templatePicked: true })).toBe('fresh-remix');
+    // Chat with messages: parameter changes keep the copy and edit it in place instead of being dropped.
+    expect(plan({ canScaffold: false, paramsDiffer: true })).toBe('edit-copy');
+    expect(plan({ canScaffold: false, templatePicked: true })).toBe('default');
+  });
+
+  it('recognises the built-in template copy handoff', () => {
+    expect(isBuiltInTemplateCopyInstruction('This workspace game g1 is a remix game copied from a complete, playable built-in template (code, …)', 'g1')).toBe(true);
+    expect(isBuiltInTemplateCopyInstruction('Use the openmotion-game Skill to remix game g1 in this workspace.', 'g1')).toBe(false);
+  });
+
+  it('asks the Agent to keep the copy playable and verify once when the user asks for changes', () => {
+    const text = buildGameHiddenInstructions(game({ remixOf: 'tpl', status: 'ready' }), 'This workspace game g1 is a remix game copied from a complete, playable built-in template.', undefined, { builtInTemplateRemix: true, hasUserPromptText: true, locale: 'en' });
+    expect(text).toContain('keep the copy playable while you work (do not set its status to "building"');
+    expect(text).toContain('verify once (openmotion_game_validate and a single openmotion_game_playtest)');
   });
 });

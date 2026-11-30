@@ -1,5 +1,5 @@
 import { capabilitySupportsModel, findCapability, type CapabilityDefinition } from '../../../shared/capability-registry';
-import { modelReferenceLimit, type Modality, type Model } from '../../../shared/gateway';
+import { isModelRunnableOnProvider, modelReferenceLimit, type Modality, type Model } from '../../../shared/gateway';
 import { imageFeatures } from '../../../shared/image-features';
 import { videoFeatures } from '../../../shared/video-features';
 import { isFeatureScene, sceneFeature, sceneVideoFeature, supportsScene, type StudioDestination, type StudioScene } from './creativeStudios';
@@ -41,7 +41,7 @@ export function creationModels(
   // When nothing takes every reference, keep the list so the page can explain the limit instead of offering setup.
   const fitting = referenceCount >= 2 && modality === 'image' ? listed.filter(model => modelReferenceLimit(model) >= referenceCount) : listed;
   const compatible = fitting.length ? fitting : listed;
-  const available = compatible.filter(model => providerReady(providers, model.provider) && !(accountPrompt && model.provider === 'account'));
+  const available = compatible.filter(model => providerReady(providers, model.provider) && !(accountPrompt && model.provider === 'account' && !isModelRunnableOnProvider(model, providers)));
   const pinned = modelId ? compatible.find(model => model.id === modelId) : undefined;
   const capRecommended = activeCap && (activeCap.executor.kind === 'prompt-preset' || activeCap.executor.kind === 'dedicated-model')
     ? activeCap.executor.recommendedModel

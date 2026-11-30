@@ -1,6 +1,51 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createPreviewFontPreparation } from '../shared/preview-fonts.ts';
+import { createPreviewFontCache, createPreviewFontPreparation } from '../shared/preview-fonts.ts';
+
+test('preview font lookups share one result per revision, including an absent face', async () => {
+  const pending: Array<{signal: AbortSignal; resolve: (css?: string) => void}> = [];
+  const cache = createPreviewFontCache(signal => new Promise(resolve => pending.push({ signal, resolve })));
+  const a = cache.get('a');
+  assert.equal(cache.get('a'), a);
+  pending[0].resolve('Orbitron');
+  assert.equal(await a, 'Orbitron');
+  assert.equal(await cache.get('a'), 'Orbitron');
+  const b = cache.get('b');
+  pending[1].resolve();
+  assert.equal(await b, undefined);
+  assert.equal(await cache.get('b'), undefined);
+  const stale = cache.get('c');
+  const latest = cache.get('d');
+  assert.equal(pending[2].signal.aborted, true);
+  assert.equal(await stale, undefined);
+  pending[2].resolve('Old font');
+  pending[3].resolve('New font');
+  assert.equal(await latest, 'New font');
+  assert.equal(await cache.get('d'), 'New font');
+  const closing = cache.get('e');
+  cache.clear();
+  assert.equal(pending[4].signal.aborted, true);
+  assert.equal(await closing, undefined);
+  pending[4].resolve();
+  assert.equal(pending.length, 5);
+});
+
+test('a slow preview font lookup yields on timeout and can retry the same revision', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let signal: AbortSignal;
+  let calls = 0;
+  const cache = createPreviewFontCache(current => {
+    signal = current;
+    return ++calls === 1 ? new Promise(() => {}) : Promise.resolve('Orbitron');
+  }, 50);
+  const preview = cache.get('a');
+  t.mock.timers.tick(50);
+  assert.equal(signal!.aborted, true);
+  assert.equal(await preview, undefined);
+  assert.equal(await cache.get('a'), 'Orbitron');
+  assert.equal(calls, 2);
+  cache.clear();
+});
 
 const family = 'https://fonts.googleapis.com/css2?family=Inter:ital,wght@0,400;1,700';
 const css = '@font-face { font-family: Inter; src: url(https://fonts.gstatic.com/inter.woff2); unicode-range: U+0000-00FF; }';

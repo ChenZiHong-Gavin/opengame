@@ -10,6 +10,7 @@ import { startServer } from '../server.ts';
 import { configureNativeEnvironment } from '../scripts/npm-runtime.mjs';
 import { transcriptsFor } from '../gateway/transcription.ts';
 import { gatewayFor } from '../gateway/service.ts';
+import { assertCampaignLaunchModalAbsent, suppressCampaignLaunchModal } from './fixtures/campaign-modal.ts';
 
 const output = process.argv[2]; assert(output && path.isAbsolute(output), 'Pass an absolute evidence directory'); await mkdir(output, { recursive: true });
 await configureNativeEnvironment(pluginRoot);
@@ -68,6 +69,7 @@ try {
     }
     void request.continue();
   });
+  await suppressCampaignLaunchModal(page, origin);
   await page.goto(`${origin}/#project/${store.projectId}`, { waitUntil: 'domcontentloaded' });
   const click = async (selector, text) => {
     await page.bringToFront();
@@ -102,6 +104,7 @@ try {
     const { x, y } = await point.jsonValue(); await page.mouse.click(x, y); await handle.dispose(); await point.dispose();
   };
   await page.waitForSelector('button[aria-label="Expand left panel"]');
+  await assertCampaignLaunchModalAbsent(page);
   await page.$eval('button[aria-label="Expand left panel"]', node => node.click());
   console.log('Expand action sent');
   await page.waitForSelector('button[aria-label="Collapse left panel"]');

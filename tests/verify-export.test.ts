@@ -82,13 +82,25 @@ test('wrong dimensions/fps, truncated media, and missing tools cannot silently p
 test('soundtracks are decoded and required/silent audio policies cannot silently pass mismatches', { skip: !available }, () => fixture(async directory => {
   const silent = path.join(directory, 'silent.mp4'); clip(silent);
   const required = await verifyExport(silent, { ...spec, audio: 'required' });
+  assert.equal(required.checks.find(c => c.name === 'audio')?.reason, 'missing_audio');
   assert.equal(required.status, 'failed'); assert.equal(required.checks.find(c => c.name === 'audio')?.status, 'failed');
   const audible = path.join(directory, 'audible.mp4'); clip(audible, '320x180', '30', 1);
+  for (const file of [silent, audible]) assert.equal((await verifyExport(file, { ...spec, audio: 'optional' })).status, 'passed');
   const report = await verifyExport(audible, { ...spec, audio: 'required' });
   assert.equal(report.status, 'passed', JSON.stringify(report));
   assert.equal(report.checks.find(c => c.name === 'full-decode')?.status, 'passed');
   const forbidden = await verifyExport(audible, spec);
   assert.equal(forbidden.status, 'failed'); assert.equal(forbidden.checks.find(c => c.name === 'audio')?.status, 'failed');
+}));
+
+test('seek checks use encoded frames while duration checks enforce the authored tolerance', { skip: !available }, () => fixture(async directory => {
+  const file = path.join(directory, 'one-second.mp4');
+  clip(file);
+  const within = await verifyExport(file, { ...spec, duration: 1.04 });
+  assert.equal(within.status, 'passed', JSON.stringify(within.checks));
+  const outside = await verifyExport(file, { ...spec, duration: 1.25 });
+  assert.equal(outside.status, 'failed');
+  assert.equal(outside.checks.find(check => check.name === 'decoded-duration')?.status, 'failed');
 }));
 
 test('MP4 duration includes audio beyond the video stream', { skip: !available }, () => fixture(async directory => {

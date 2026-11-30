@@ -6,27 +6,28 @@ import { useAccountSummary } from '../../motion/AccountSettings';
 import { BLACK_FRIDAY_CAMPAIGN, campaignPricingUrl, newCampaignEntryId, useBlackFridayActive } from '../../motion/campaignAttribution';
 import { readAccountPlan, useCheckoutReturnRefresh } from '../../motion/entitlementAttribution';
 import { reportEntitlementGateClick, reportEntitlementGateView } from '../../motion/pageTracking';
-import { gamePublishActions, useGamePublishSession, type GamePublishChooseOptions, type GamePublishSession } from './gamePublishStore';
-import { GamePublishResultAction } from './GamePublishThread';
-import { ENABLED_PUBLISH_PLATFORMS, GAME_PUBLISH_PLATFORMS, gamePublishPlatform, type GamePublishPlatform, type GamePublishPlatformId } from './platforms';
+import { gamePublishActions, useGamePublishSession, type GamePublishSession } from './gamePublishStore';
+import { ENABLED_PUBLISH_PLATFORMS, GAME_PUBLISH_PLATFORMS, sessionPublishPlatform, type GamePublishPlatformId } from './platforms';
+import { PLAYABLE_NETWORKS, type PlayableNetworkId } from './playableNetworks';
 import { ChoiceTiles } from '../../components/ui/ChoiceTiles';
 import { PlatformIcon } from '../../../../packages/design-system/react/PlatformIcon';
 import { CompactLink, WechatProgress } from './WechatProgress';
-import { PlatformInlineControls, PlatformProgress } from './PlatformStepControls';
+import { PlatformStepFlow } from './PlatformStepControls';
 import { useOpenDesignPublishSignIn } from './useOpenDesignPublishSignIn';
+import { reportGamePublishClick } from './gamePublishTracking';
 import './gamePublish.css';
 
 type Notify = (message: string, tone?: 'info' | 'error') => void;
 
 /**
  * Right-hand publish panel, docked inside the Artifact viewer next to the game preview.
- * Fixed position and height; one step at a time. Real work (OpenDesign link, packages) reports
- * its real result; console steps record what the user says they did.
+ * Fixed position and height; all non-WeChat platforms complete end-to-end inside this panel
+ * without touching the conversation stream, while WeChat mirrors local-service progress.
  */
-export function GamePublishPanel({ artifactId, coverUrl, onChooseDouyin, onNotify }: {
+export function GamePublishPanel({ artifactId, coverUrl, presentation = 'drawer', onNotify }: {
   artifactId: string;
   coverUrl?: string;
-  onChooseDouyin?: (artifactId: string, options: GamePublishChooseOptions) => void;
+  presentation?: 'drawer' | 'studio';
   onNotify?: Notify;
 }) {
   const { t } = useI18n();
@@ -40,7 +41,8 @@ export function GamePublishPanel({ artifactId, coverUrl, onChooseDouyin, onNotif
   }, [account, accountError, artifactId, session?.linkDeferred]);
 
   if (!session?.open) return null;
-  const platform = gamePublishPlatform(session.platformId);
+  const platform = sessionPublishPlatform(session);
+  const platformTitle = platform && session.network ? t('{name} playable ad', { name: platform.name }) : platform ? t(platform.name) : '';
   const close = () => gamePublishActions.close(artifactId);
 
   const header = (title: string, back?: { label: string; onClick: () => void }) => (
@@ -58,40 +60,47 @@ export function GamePublishPanel({ artifactId, coverUrl, onChooseDouyin, onNotif
     </header>
   );
 
+  const choose = (id: GamePublishPlatformId, network?: PlayableNetworkId) => {
+    reportGamePublishClick('choose_platform', id);
+    const options = !account && !accountError ? { deferLink: true, network } : { signedIn: account?.state === 'signed-in', network };
+    gamePublishActions.choose(artifactId, id, options);
+  };
+
   // Same tiles as the video export panel: one square per platform with its mark. OpenDesign is not a tile: it is the
   // checked-by-default line under them (OpenDesignChoice), and every platform picked above also gets its link.
-  const tiles = (list: readonly GamePublishPlatform[]) => (
-    <ChoiceTiles<GamePublishPlatformId | ''>
-      label={t('Choose a platform')}
-      value=''
-      className="om-gp-platforms"
-      options={[
-        ...list.map(item => ({
-          value: item.id,
-          label: t(item.name),
-          icon: item.icon
-            ? <PlatformIcon platform={item.icon} />
-            : <span className="om-platform-icon om-gp-badge" aria-hidden="true">{item.badge}</span>,
-        })),
-      ]}
-      onChange={id => {
-        if (!id) return;
-        const options = !account && !accountError ? { deferLink: true } : { signedIn: account?.state === 'signed-in' };
-        if (id === 'douyin-minigame' && onChooseDouyin) onChooseDouyin(artifactId, options);
-        else gamePublishActions.choose(artifactId, id, options);
-      }}
-    />
+  // Playable ads are one tile per ad network, so each network's package rules are reached in one click.
+  type Tile = { value: string; label: string; icon: ReactNode };
+  const tileIcon = (item: { icon?: Parameters<typeof PlatformIcon>[0]['platform']; badge: string }) => item.icon
+    ? <PlatformIcon platform={item.icon} />
+    : <span className="om-platform-icon om-gp-badge" aria-hidden="true">{item.badge}</span>;
+  const tileGroup = (title: string, options: Tile[], onPick: (value: string) => void) => (
+    <section className="om-gp-platform-group" aria-label={title}>
+      <h3 className="om-gp-platform-group-title">{title}</h3>
+      <ChoiceTiles<string>
+        label={title}
+        value=''
+        className="om-gp-platforms"
+        options={options}
+        onChange={value => { if (value) onPick(value); }}
+      />
+    </section>
   );
 
   const enabled = GAME_PUBLISH_PLATFORMS.filter(item => ENABLED_PUBLISH_PLATFORMS.includes(item.id));
+  const tiles = (
+    <>
+      {tileGroup(t('Game platforms'), enabled.map(item => ({ value: item.id, label: t(item.name), icon: tileIcon(item) })), value => choose(value as GamePublishPlatformId))}
+      {tileGroup(t('Playable ad networks'), PLAYABLE_NETWORKS.map(network => ({ value: network.id, label: network.short ?? network.name, icon: tileIcon(network) })), value => choose('playable-ad', value as PlayableNetworkId))}
+    </>
+  );
 
   let body: ReactNode;
   let foot: ReactNode;
   let head: ReactNode;
 
   if (platform?.id === 'wechat' && session.view !== 'list') {
-    // WeChat is guided by the Agent in the conversation; the panel only shows where things stand.
-    head = header(t(platform.name), { label: t('Platforms'), onClick: () => gamePublishActions.showList(artifactId) });
+    // WeChat Mini Game runs end-to-end inside the right-hand publish panel (4-step stepper).
+    head = header(platformTitle, { label: t('Platforms'), onClick: () => gamePublishActions.showList(artifactId) });
     body = <WechatProgress session={session} onNotify={onNotify} />;
     foot = (
       <>
@@ -110,20 +119,14 @@ export function GamePublishPanel({ artifactId, coverUrl, onChooseDouyin, onNotif
             <p>{t('Pick one to start. Steps are shown one at a time.')}</p>
           </div>
         </div>
-        {tiles(enabled)}
+        {tiles}
         <OpenDesignChoice session={session} onNotify={onNotify} />
       </>
     );
   } else {
-    // Without a conversation, the same step controls stay beside the game preview.
-    head = header(t(platform.name), { label: t('Platforms'), onClick: () => gamePublishActions.showList(artifactId) });
-    body = (
-      <>
-        {!session.chatId && <PlatformInlineControls session={session} onNotify={onNotify} />}
-        <PlatformProgress session={session} onNotify={onNotify} />
-        {session.view === 'result' && <GamePublishResultAction action={platform.resultAction} href={platform.resultHref} />}
-      </>
-    );
+    // All 7 non-WeChat platforms run end-to-end inside the right-hand publish panel.
+    head = header(platformTitle, { label: t('Platforms'), onClick: () => gamePublishActions.showList(artifactId) });
+    body = <PlatformStepFlow session={session} onNotify={onNotify} />;
     foot = session.view === 'result' ? (
       <>
         <Button variant="plain" type="button" className="om-gp-secondary" onClick={() => gamePublishActions.showList(artifactId)}>{t('Publish to another platform')}</Button>
@@ -139,7 +142,7 @@ export function GamePublishPanel({ artifactId, coverUrl, onChooseDouyin, onNotif
   }
 
   return (
-    <aside className="om-gp-panel" aria-label={t('Publish panel')}>
+    <aside className="om-gp-panel" data-presentation={presentation} aria-label={t('Publish panel')}>
       {head}
       <div className="om-gp-body">{body}</div>
       {foot && <footer className="om-gp-foot">{foot}</footer>}

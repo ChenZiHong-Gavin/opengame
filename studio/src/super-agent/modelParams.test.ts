@@ -447,5 +447,37 @@ describe('Super Agent SSOT modelParams', () => {
         bothReady,
       )?.id,
     ).toBe(accountGpt2.id);
+
+    // Go account with live entitled video model (magi-2) resolves it for video while skipping un-entitled image models.
+    const accountMagi2: Model = {
+      id: 'account:magi-2',
+      provider: 'account',
+      modelId: 'magi-2',
+      label: 'Magi-2',
+      modality: 'video',
+      mode: 'text-to-video',
+      source: 'live',
+      maxInputImages: 1,
+    };
+    const falVideo: Model = {
+      id: 'fal:kling-v2',
+      provider: 'fal',
+      modelId: 'kling-v2',
+      label: 'Kling v2',
+      modality: 'video',
+      mode: 'text-to-video',
+      source: 'builtin',
+    };
+    const goProviders = [
+      { id: 'codex', label: 'Codex', enabled: true, configured: true, available: true, credentialSource: 'none' as const, verification: 'unverified' as const },
+      { id: 'fal', label: 'fal.ai', enabled: true, configured: true, available: true, credentialSource: 'stored' as const, verification: 'verified' as const },
+      { id: 'account', label: 'OpenDesign', enabled: true, configured: true, available: true, credentialSource: 'account' as const, verification: 'unverified' as const, plan: 'go', mediaEntitlement: 'not-included' as const, entitledModelIds: ['account:magi-2'] },
+    ];
+    expect(
+      resolveEffectiveMediaModel([falVideo, accountMagi2], {}, 'video', 'auto', undefined, goProviders)?.id,
+    ).toBe(accountMagi2.id);
+    expect(
+      resolveEffectiveMediaModel([codexImage, accountFlare], {}, 'image', 'auto', undefined, goProviders)?.id,
+    ).toBe(codexImage.id);
   });
 });

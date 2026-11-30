@@ -63,6 +63,12 @@ export function fixCaptureModule(url, source) {
     `        pendingTransientRetry = true;
         currentWorkers = nextWorkers;
         continue;`);
+  // Reuse the initialization retry budget only when reducing parallelism is possible.
+  source = replace(source,
+    String.raw`/\bNetwork\.enable timed out/i.test(failure.message)`,
+    String.raw`(/\bNetwork\.enable timed out/i.test(failure.message) || (currentWorkers > 1 && /\bPage\.captureScreenshot timed out/i.test(failure.message)))`);
+  source = replace(source, 'Browser initialization timed out; retrying once with fresh sessions.',
+    'Browser capture timed out before producing a frame; retrying once with fresh sessions.');
   return replace(source,
     'Capture attempt made no forward progress; composition is likely structurally broken, not retrying.',
     'Capture attempt produced no frames; see the capture error for the cause. No further automatic retry is available.', 2);

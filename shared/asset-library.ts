@@ -49,6 +49,104 @@ export const assetMediaUrl = (assetId: string, versionId: string) => `/motion-ap
 export const assetDownloadUrl = (assetId: string, versionId: string, title: string) =>
   `${assetMediaUrl(assetId, versionId)}?${new URLSearchParams({ download: '', title })}`;
 
+export type ParsedLibraryAssetRef = {
+  assetId: string;
+  versionId: string;
+  filename?: string;
+  modality?: AssetModality;
+};
+
+const LIBRARY_UUID_PATTERN = '([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})';
+const LIBRARY_API_PATH_RE = new RegExp(`^/(?:motion-api|api)/assets/${LIBRARY_UUID_PATTERN}/versions/${LIBRARY_UUID_PATTERN}/(?:file|media)$`, 'i');
+const LIBRARY_DISK_PATH_RE = new RegExp(`(?:^|[\\\\/])asset-library[\\\\/]files[\\\\/]${LIBRARY_UUID_PATTERN}[\\\\/]${LIBRARY_UUID_PATTERN}(?:[\\\\/]([^\\\\/]+))?$`, 'i');
+
+function inferAssetModalityFromFilename(filename?: string): AssetModality | undefined {
+  if (!filename) return undefined;
+  const ext = filename.split('.').pop()?.toLowerCase();
+  if (!ext) return undefined;
+  if (ext === 'glb' || ext === 'gltf') return '3d';
+  if (['mp3', 'wav', 'm4a', 'aac', 'ogg', 'opus', 'flac'].includes(ext)) return 'audio';
+  if (['mp4', 'mov', 'm4v', 'webm', 'mkv'].includes(ext)) return 'video';
+  if (['png', 'jpg', 'jpeg', 'webp', 'gif', 'avif', 'svg'].includes(ext)) return 'image';
+  return undefined;
+}
+
+/**
+ * Resolve either a studio library media URL (`/motion-api/assets/<id>/versions/<vid>/file`)
+ * or a local disk path under `<dataDir>/asset-library/files/<id>/<vid>/<file>` into a
+ * typed library asset reference so inline links open native media viewers instead of
+ * failing workspace file sandboxing.
+ */
+export function parseLibraryAssetRef(raw: string, allowedOrigin?: string): ParsedLibraryAssetRef | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+
+  const stripMeta = (value: string) => value.split(/[?#]/)[0];
+
+  if (/^https?:\/\//i.test(trimmed)) {
+    try {
+      const parsed = new URL(trimmed);
+      let originAllowed = false;
+      if (allowedOrigin) {
+        try {
+          const current = new URL(allowedOrigin);
+          const isLoopbackHost = (host: string) => {
+            const h = host.toLowerCase();
+            return h === 'localhost' || h === '127.0.0.1' || h === '[::1]';
+          };
+          originAllowed = parsed.origin === current.origin
+            || (parsed.protocol === current.protocol
+              && parsed.port === current.port
+              && isLoopbackHost(parsed.hostname)
+              && isLoopbackHost(current.hostname));
+        } catch {
+          originAllowed = false;
+        }
+      } else {
+        const h = parsed.hostname.toLowerCase();
+        originAllowed = h === 'localhost' || h === '127.0.0.1' || h === '[::1]';
+      }
+      if (!originAllowed) return null;
+      const match = LIBRARY_API_PATH_RE.exec(parsed.pathname);
+      if (!match) return null;
+      return { assetId: match[1].toLowerCase(), versionId: match[2].toLowerCase() };
+    } catch {
+      return null;
+    }
+  }
+
+  const cleanApi = stripMeta(trimmed);
+  const apiMatch = LIBRARY_API_PATH_RE.exec(cleanApi);
+  if (apiMatch) {
+    return { assetId: apiMatch[1].toLowerCase(), versionId: apiMatch[2].toLowerCase() };
+  }
+
+  let diskPath = trimmed;
+  if (/^file:\/\/\/(?!\/)/i.test(diskPath)) {
+    try {
+      diskPath = decodeURIComponent(new URL(diskPath).pathname).replace(/^\/(?=[a-z]:\/)/i, '');
+    } catch {
+      diskPath = diskPath.replace(/^file:\/\//i, '');
+    }
+  } else {
+    diskPath = diskPath.replace(/^file:\/\//i, '');
+  }
+  diskPath = stripMeta(diskPath).trim();
+  try {
+    if (diskPath.includes('%')) diskPath = decodeURIComponent(diskPath);
+  } catch { /* keep raw */ }
+
+  const diskMatch = LIBRARY_DISK_PATH_RE.exec(diskPath);
+  if (!diskMatch) return null;
+  const filename = diskMatch[3] || undefined;
+  return {
+    assetId: diskMatch[1].toLowerCase(),
+    versionId: diskMatch[2].toLowerCase(),
+    ...(filename ? { filename } : {}),
+    ...(inferAssetModalityFromFilename(filename) ? { modality: inferAssetModalityFromFilename(filename) } : {}),
+  };
+}
+
 export type AssetReadContent = { type: 'text'; text: string } | { type: 'image' | 'audio'; mimeType: string; data: string };
 export type AssetReadBatchItem = {
   index: number; assetId: string; versionId: string; name: string; modality: 'image';

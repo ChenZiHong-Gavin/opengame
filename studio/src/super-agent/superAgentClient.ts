@@ -1,4 +1,5 @@
 import type { BrowserScreenshotResult } from '../../../shared/browser';
+import type { PreviewKind } from '../../../shared/game-asset-preview';
 import { assetMediaUrl, assetVersion } from '../../../shared/asset-library';
 import type { Modality } from '../../../shared/gateway';
 import {
@@ -77,6 +78,8 @@ export function clearSuperAgentCache(): void {
   inflightChatList = null;
   resourcesCache.clear();
   inflightResources.clear();
+  activeSilentPublishChatIds.clear();
+  reconcilingSilentPublishChatIds.clear();
 }
 
 export function peekCachedSuperAgentChat(id: string): SuperAgentChat | undefined {
@@ -189,18 +192,86 @@ export async function updateSuperAgentPreferences(patch: Partial<SuperAgentPrefe
   return saRequest<{ preferences: SuperAgentPreferences }>('/preferences', 'PATCH', patch);
 }
 
+export const SILENT_PUBLISH_CHAT_PREFIX = '__opengame_publish_bg__:';
+
+const activeSilentPublishChatIds = new Set<string>();
+const reconcilingSilentPublishChatIds = new Set<string>();
+let pageHideCleanupInstalled = false;
+
+function ensurePageHideSilentChatCleanup(): void {
+  if (pageHideCleanupInstalled || typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
+  pageHideCleanupInstalled = true;
+  window.addEventListener('pagehide', () => {
+    for (const id of activeSilentPublishChatIds) {
+      try {
+        void fetch(`${SUPER_AGENT_API}/chats/${encodeURIComponent(id)}/stop`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: '{}',
+          keepalive: true,
+        }).catch(() => {});
+      } catch {
+        // Best-effort stop during page unload.
+      }
+    }
+  });
+}
+
+/**
+ * Registers an active silent background publish chat for the current page session so
+ * `pagehide` sends a best-effort stop and reload reconciliation leaves in-flight work intact.
+ */
+export function trackSilentPublishChat(id: string): () => void {
+  activeSilentPublishChatIds.add(id);
+  ensurePageHideSilentChatCleanup();
+  return () => {
+    activeSilentPublishChatIds.delete(id);
+  };
+}
+
+export function isSilentPublishChat(chat: Pick<SuperAgentChatSummary, 'title'>): boolean {
+  return typeof chat.title === 'string' && chat.title.startsWith(SILENT_PUBLISH_CHAT_PREFIX);
+}
+
+function reconcileOrphanedSilentPublishChats(list: SuperAgentChatSummary[] | undefined): void {
+  if (!Array.isArray(list)) return;
+  for (const chat of list) {
+    if (!isSilentPublishChat(chat)) continue;
+    if (activeSilentPublishChatIds.has(chat.id) || reconcilingSilentPublishChatIds.has(chat.id)) continue;
+    reconcilingSilentPublishChatIds.add(chat.id);
+    const needsStop = chat.state === 'running' || chat.state === 'waiting';
+    void (async () => {
+      try {
+        if (needsStop) await stopSuperAgentChat(chat.id).catch(() => {});
+        await deleteSuperAgentChat(chat.id).catch(() => {});
+      } finally {
+        reconcilingSilentPublishChatIds.delete(chat.id);
+      }
+    })();
+  }
+}
+
+function filterVisibleChats(list: SuperAgentChatSummary[] | undefined): SuperAgentChatSummary[] {
+  reconcileOrphanedSilentPublishChats(list);
+  return Array.isArray(list) ? list.filter(chat => !isSilentPublishChat(chat)) : [];
+}
+
 export async function listSuperAgentChats(gameId?: string) {
-  if (gameId) return saRequest<{ conversations: SuperAgentChatSummary[] }>(`/chats?${new URLSearchParams({ gameId })}`);
+  if (gameId) {
+    const res = await saRequest<{ conversations: SuperAgentChatSummary[] }>(`/chats?${new URLSearchParams({ gameId })}`);
+    return { conversations: filterVisibleChats(res?.conversations) };
+  }
   if (isClientCacheEnabled() && chatListCache && chatListCache.expiresAt > Date.now()) {
     return { conversations: chatListCache.value };
   }
   if (inflightChatList) return inflightChatList;
   const gen = listCacheGeneration;
   const run = saRequest<{ conversations: SuperAgentChatSummary[] }>('/chats').then(res => {
-    if (isClientCacheEnabled() && gen === listCacheGeneration && Array.isArray(res?.conversations)) {
-      chatListCache = { value: res.conversations, expiresAt: Date.now() + CHAT_LIST_TTL_MS };
+    const conversations = filterVisibleChats(res?.conversations);
+    if (isClientCacheEnabled() && gen === listCacheGeneration) {
+      chatListCache = { value: conversations, expiresAt: Date.now() + CHAT_LIST_TTL_MS };
     }
-    return res;
+    return { conversations };
   });
   inflightChatList = run;
   return run.finally(() => {
@@ -365,24 +436,39 @@ export function subscribeSuperAgentChat(
   return () => source.close();
 }
 
-export function superAgentBrowserEndpoint(chatId: string, tabId: string) {
-  return `${SUPER_AGENT_API}/chats/${encodeURIComponent(chatId)}/browser/${encodeURIComponent(tabId)}`;
+export function superAgentBrowserEndpoint(
+  chatId: string | null,
+  tabId: string,
+  previewSessionId = 'preview',
+) {
+  if (chatId) {
+    return `${SUPER_AGENT_API}/chats/${encodeURIComponent(chatId)}/browser/${encodeURIComponent(tabId)}`;
+  }
+  return `${SUPER_AGENT_API}/browser/${encodeURIComponent(previewSessionId)}/${encodeURIComponent(tabId)}`;
 }
 
 /** Releases the server-side headless browser tab when the viewer closes or deletes a web tab. */
-export function closeSuperAgentBrowserTab(chatId: string, tabId: string): Promise<void> {
-  return fetch(superAgentBrowserEndpoint(chatId, tabId), { method: 'DELETE' }).then(
+export function closeSuperAgentBrowserTab(
+  chatId: string | null,
+  tabId: string,
+  previewSessionId = 'preview',
+): Promise<void> {
+  return fetch(superAgentBrowserEndpoint(chatId, tabId, previewSessionId), { method: 'DELETE' }).then(
     () => undefined,
     () => undefined,
   );
 }
 
-/** Uploads a PNG annotation screenshot for a Super Agent conversation and returns its serving URL + workspace path. */
+/** Uploads a PNG annotation screenshot for a chat or standalone preview session and returns its serving URL + workspace path. */
 export async function uploadSuperAgentAnnotationImage(
-  chatId: string,
+  chatId: string | null,
   dataUrl: string,
+  previewSessionId = 'preview',
 ): Promise<{ id: string; screenshotUrl: string; screenshotPath: string }> {
-  const response = await fetch(`${SUPER_AGENT_API}/chats/${encodeURIComponent(chatId)}/annotations`, {
+  const endpoint = chatId
+    ? `${SUPER_AGENT_API}/chats/${encodeURIComponent(chatId)}/annotations`
+    : `${SUPER_AGENT_API}/preview-annotations/${encodeURIComponent(previewSessionId)}`;
+  const response = await fetch(endpoint, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ dataUrl }),
@@ -487,6 +573,7 @@ export async function readSuperAgentFileContent(params: {
 }): Promise<{
   path: string;
   content?: string;
+  previewKind?: PreviewKind | null;
   binary: boolean;
   sizeBytes: number;
   mimeType: string;

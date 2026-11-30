@@ -4,7 +4,7 @@ import { isClientCacheEnabled } from '../utils/clientCacheMode';
 
 export const GATEWAY_CACHE_TTL_MS = 30_000;
 
-export type LoadedGateway = { status: GatewayStatus; models: Model[]; capabilities?: CapabilityDefinition[] };
+export type LoadedGateway = { status: GatewayStatus; models: Model[]; capabilities?: CapabilityDefinition[]; catalogRefreshing?: boolean };
 
 let cacheGeneration = 0;
 let cachedGateway: { value: LoadedGateway; expiresAt: number } | null = null;

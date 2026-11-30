@@ -15,7 +15,7 @@ import {
   type GameSetting,
   type GameStyle,
 } from '../../../shared/game-contract';
-import type { GatewayStatus, Modality, Model } from '../../../shared/gateway';
+import { isModelRunnableOnProvider, type GatewayStatus, type Modality, type Model } from '../../../shared/gateway';
 import type { SuperAgentContextTag, SuperAgentResourceAttachment } from '../../../shared/super-agent';
 import { Popover } from '../components/ui/Popover';
 import { Tooltip } from '../components/ui/Tooltip';
@@ -1477,7 +1477,7 @@ export function ModeComposerTopBar({
 
             {list.map(model => {
               const isSelected = modelsActive && selectedId === model.id;
-              const ready = providerReady(providers, model.provider);
+              const ready = isModelRunnableOnProvider(model, providers);
               return (
                 <Button
                   key={model.id}

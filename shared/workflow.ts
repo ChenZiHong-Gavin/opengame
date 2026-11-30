@@ -115,6 +115,7 @@ export const workflowRegistry = {
       controls: 'skills/openmotion-game/references/game-3c-modules.md',
       craft: 'skills/openmotion-game/references/game-feel-craft.md',
       lookup: 'skills/openmotion-game/references/game-lookup.md',
+      sourcing: 'skills/openmotion-game/references/game-model-sourcing.md',
       genres: 'skills/openmotion-game/references/game-genres.md',
       playable: 'skills/openmotion-game/references/game-playable-ad.md',
       flow: 'skills/openmotion-game/references/game-flow.md',
@@ -127,6 +128,7 @@ export const workflowRegistry = {
       textures: 'skills/openmotion-game/references/game-textures.md',
       review: 'skills/openmotion-game/references/review-rubric.md',
       wechat: 'skills/openmotion-game/references/wechat-minigame-port.md',
+      taptap: 'skills/openmotion-game/references/taptap-h5-publish.md',
     },
   },
   design: {

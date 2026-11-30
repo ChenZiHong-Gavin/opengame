@@ -25,6 +25,7 @@ export type CapabilityScriptTelemetryMeta = {
   pipelineStep?: MediaGenerationPipelineStep;
   remoteId?: string;
   remoteTerminal?: boolean;
+  progress?: number;
   accountPlan?: string;
   outputBytes?: number;
 };

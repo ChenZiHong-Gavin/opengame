@@ -867,6 +867,30 @@ test('HTTP /motion-api/update/status and /motion-api/update/apply reject cross-s
   const applyJson = await okPost.json();
   assert.equal(applyJson.status, 'unsupported');
   assert.equal(applyJson.restartRequired, false);
+
+  // Automatic status check honors OPENMOTION_AUTO_UPDATE=0 while explicit apply stays opt-in
+  const prevAutoUpdate = process.env.OPENMOTION_AUTO_UPDATE;
+  process.env.OPENMOTION_AUTO_UPDATE = '0';
+  try {
+    const autoGet = await fetch(`${origin}/motion-api/update/status?automatic=1`);
+    assert.equal(autoGet.status, 200);
+    const autoJson = await autoGet.json();
+    assert.equal(autoJson.status, 'disabled');
+    assert.equal(autoJson.reason, 'disabled_by_env');
+    assert.equal(autoJson.updateAvailable, false);
+
+    const optInPost = await fetch(`${origin}/motion-api/update/apply`, {
+      method: 'POST',
+      headers: { Origin: origin },
+    });
+    assert.equal(optInPost.status, 200);
+    const optInJson = await optInPost.json();
+    assert.equal(optInJson.status, 'unsupported');
+    assert.equal(optInJson.reason, 'not_git_checkout');
+  } finally {
+    if (prevAutoUpdate === undefined) delete process.env.OPENMOTION_AUTO_UPDATE;
+    else process.env.OPENMOTION_AUTO_UPDATE = prevAutoUpdate;
+  }
 });
 
 test('rollback restores studio/build and leaves no untracked .rollback-* leftovers even when rollback npm ci fails', async t => {

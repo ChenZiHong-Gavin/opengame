@@ -10,10 +10,62 @@ import test from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { GameProjects } from '../game-projects.ts';
-import { buildGameTemplateBundles, checkGameDownloadIndex } from '../scripts/game-template-publication.ts';
+import { buildGameTemplateBundles, checkGameDownloadIndex, readGameDownloadIndex, stageOptimizedGameBundles } from '../scripts/game-template-publication.ts';
 import { HostedGameTemplates, defaultLfsBatchUrl, gameBundleUrl, lfsBatchUrlFromRemote } from '../shared/hosted-game-templates.ts';
+import { readProjectZip } from '../shared/project-zip.ts';
+import { mediaDigest } from '../shared/repository-media.ts';
+import { zip } from '../scripts/zip.mjs';
 
 const execGit = promisify(execFile);
+
+test('hosted bundle staging reduces a stored ZIP and round trips the same verified game files', async t => {
+  const root = await mkdtemp(path.join(tmpdir(), 'opengame-compressed-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const index = path.join(root, 'game-downloads.json');
+  const output = path.join(root, 'optimized');
+  const archive = zip([
+    { name: 'game.json', data: Buffer.from('{"id":"arcade"}') },
+    { name: 'index.html', data: Buffer.from('<script src="game.js"></script>') },
+    { name: 'game.js', data: Buffer.from('const tile = "forest";\n'.repeat(2048)) },
+  ]);
+  const lock = { sha256: mediaDigest(archive), bytes: archive.length };
+  await writeFile(index, JSON.stringify({ schemaVersion: 1, games: { arcade: lock } }));
+  await assert.rejects(stageOptimizedGameBundles(index, output, async () => Buffer.alloc(archive.length)), /integrity check failed/);
+
+  const staged = await stageOptimizedGameBundles(index, output, async () => archive);
+  const optimized = (await readGameDownloadIndex(path.join(output, 'game-downloads.json'))).arcade;
+  const plan = JSON.parse(await readFile(path.join(output, 'optimization.json'), 'utf8'));
+  const bytes = await readFile(path.join(output, 'objects', optimized.sha256 + '.zip'));
+  assert.equal(staged.updated, 1);
+  assert.equal(staged.savedBytes, lock.bytes - optimized.bytes);
+  assert(optimized.bytes < lock.bytes / 2);
+  assert.equal(mediaDigest(bytes), optimized.sha256);
+  assert.deepEqual((await readGameDownloadIndex(index)).arcade, lock);
+  assert.equal(plan.source, mediaDigest(Buffer.from(JSON.stringify({ arcade: lock }))));
+  assert.equal(plan.candidate, mediaDigest(Buffer.from(JSON.stringify({ arcade: optimized }))));
+  assert.deepEqual(readProjectZip(bytes), readProjectZip(archive));
+});
+
+test('hosted bundle staging rejects a repack that changes an asset path', async t => {
+  const root = await mkdtemp(path.join(tmpdir(), 'opengame-roundtrip-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const index = path.join(root, 'game-downloads.json');
+  const output = path.join(root, 'optimized');
+  // The ZIP reader strips one leading UTF-8 BOM each time it decodes a name.
+  const archive = zip([
+    { name: 'game.json', data: Buffer.from('{"id":"arcade"}') },
+    { name: 'index.html', data: Buffer.from('<p>Game</p>') },
+    { name: '\uFEFF\uFEFFasset.txt', data: Buffer.from('asset'.repeat(2048)) },
+  ]);
+  assert(readProjectZip(archive).has('\uFEFFasset.txt'));
+  const lock = { sha256: mediaDigest(archive), bytes: archive.length };
+  await writeFile(index, JSON.stringify({ schemaVersion: 1, games: { arcade: lock } }));
+
+  await assert.rejects(stageOptimizedGameBundles(index, output, async () => archive), /Optimized game bundle changed files: arcade/);
+  assert.deepEqual(await readdir(path.join(output, 'objects')), []);
+  await assert.rejects(readFile(path.join(output, 'game-downloads.json')), { code: 'ENOENT' });
+  await assert.rejects(readFile(path.join(output, 'optimization.json')), { code: 'ENOENT' });
+});
 
 test('shallow source checkout fetches only the selected LFS game and reuses it offline', {
   skip: spawnSync('git', ['lfs', 'version']).status !== 0 && 'requires Git LFS',
@@ -322,4 +374,122 @@ test('mixed in-repo and card-only R2-hosted game templates validate and merge cl
   // Orphan lock without a card folder must fail.
   await writeFile(indexPath, JSON.stringify({ schemaVersion: 1, games: { 'hosted-one': builtOrigin['hosted-one'], ghost: builtOrigin['hosted-one'] } }));
   await assert.rejects(checkGameDownloadIndex(templates, indexPath), /Orphan entry/);
+});
+
+test('HostedGameTemplates tracks streaming byte progress, retries stalled downloads, and supports resetDownload', async t => {
+  const root = await mkdtemp(path.join(tmpdir(), 'opengame-stream-progress-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const installed = path.join(root, 'app/templates/games');
+  const cache = path.join(root, 'workspace/game-template-cache');
+  const source = path.join(root, 'source');
+  await mkdir(path.join(source, 'racer'), { recursive: true });
+  await mkdir(path.join(installed, 'racer'), { recursive: true });
+  const meta = { id: 'racer', title: 'Racer', description: 'Race', genre: 'racing', multiplayer: false, status: 'published', cover: 'cover.webp' };
+  await writeFile(path.join(source, 'racer/game.json'), JSON.stringify(meta));
+  await writeFile(path.join(source, 'racer/cover.webp'), 'poster');
+  await writeFile(path.join(source, 'racer/index.html'), '<h1>Racer</h1>');
+  await writeFile(path.join(source, 'racer/main.js'), 'console.log("ok");\n'.repeat(4096));
+  let archive!: Buffer;
+  const games = await buildGameTemplateBundles(source, async (_lock, bytes) => { archive = bytes; });
+  await writeFile(path.join(installed, '../game-downloads.json'), JSON.stringify({ schemaVersion: 1, games }));
+
+  let callCount = 0;
+  const hosted = new HostedGameTemplates(path.join(installed, '../game-downloads.json'), cache, {
+    stallTimeoutMs: 60,
+    retryBackoffsMs: [10],
+    fetcher: async (_url, init) => {
+      callCount += 1;
+      const attempt = callCount;
+      const mid = Math.floor(archive.length / 2);
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new Uint8Array(archive.subarray(0, mid)));
+          if (attempt === 1) {
+            // Leave stream hung so the 60ms chunk stall watchdog triggers a clean automatic retry.
+            init?.signal?.addEventListener('abort', () => controller.error(init.signal?.reason ?? new Error('aborted')), { once: true });
+            return;
+          }
+          setTimeout(() => {
+            controller.enqueue(new Uint8Array(archive.subarray(mid)));
+            controller.close();
+          }, 15);
+        },
+      });
+      return new Response(stream, { status: 200 });
+    },
+  });
+
+  const before = await hosted.getStatus('racer');
+  assert.equal(before.phase, 'idle');
+  assert.equal(before.totalBytes, archive.length);
+
+  const dirPromise = hosted.directory('racer', path.join(installed, 'racer'));
+  await new Promise(resolve => setTimeout(resolve, 20));
+  const midStatus = await hosted.getStatus('racer');
+  assert.equal(midStatus.phase, 'downloading');
+  assert.ok(midStatus.downloadedBytes > 0);
+
+  const resolvedDir = await dirPromise;
+  assert.equal(callCount, 2);
+  const doneStatus = await hosted.getStatus('racer');
+  assert.ok(doneStatus.phase === 'ready' || doneStatus.phase === 'cached');
+  assert.equal(doneStatus.cached, true);
+  assert.equal((await readFile(path.join(resolvedDir, 'index.html'), 'utf8')), '<h1>Racer</h1>');
+
+  // Verify resetDownload aborts an active hung download immediately and returns to idle.
+  const hangDir = await mkdtemp(path.join(tmpdir(), 'opengame-hang-reset-'));
+  t.after(() => rm(hangDir, { recursive: true, force: true }));
+  await mkdir(path.join(hangDir, 'app/templates/games/racer'), { recursive: true });
+  await writeFile(path.join(hangDir, 'app/templates/game-downloads.json'), JSON.stringify({ schemaVersion: 1, games }));
+  const hangHosted = new HostedGameTemplates(path.join(hangDir, 'app/templates/game-downloads.json'), path.join(hangDir, 'cache'), {
+    stallTimeoutMs: 5000,
+    retryBackoffsMs: [],
+    fetcher: async (_url, init) => new Response(new ReadableStream<Uint8Array>({
+      start(controller) {
+        init?.signal?.addEventListener('abort', () => controller.error(new DOMException('Reset', 'AbortError')), { once: true });
+      },
+    }), { status: 200 }),
+  });
+  const pendingHang = hangHosted.directory('racer', path.join(hangDir, 'app/templates/games/racer'));
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.equal((await hangHosted.getStatus('racer')).phase, 'downloading');
+  assert.equal(await hangHosted.resetDownload('racer'), true);
+  await assert.rejects(pendingHang, /Download reset for racer/);
+  assert.equal((await hangHosted.getStatus('racer')).phase, 'idle');
+
+  // Verify resetDownload during the retry backoff cancels the stale loop and allows a fresh retry to succeed.
+  const backoffDir = await mkdtemp(path.join(tmpdir(), 'opengame-backoff-reset-'));
+  t.after(() => rm(backoffDir, { recursive: true, force: true }));
+  await mkdir(path.join(backoffDir, 'app/templates/games/racer'), { recursive: true });
+  await writeFile(path.join(backoffDir, 'app/templates/game-downloads.json'), JSON.stringify({ schemaVersion: 1, games }));
+  let backoffCalls = 0;
+  let allowSuccess = false;
+  const backoffHosted = new HostedGameTemplates(path.join(backoffDir, 'app/templates/game-downloads.json'), path.join(backoffDir, 'cache'), {
+    stallTimeoutMs: 40,
+    retryBackoffsMs: [200],
+    fetcher: async () => {
+      backoffCalls += 1;
+      if (!allowSuccess) {
+        return new Response(new ReadableStream<Uint8Array>({
+          start() {
+            /* Stall until stallTimeoutMs triggers retry backoff. */
+          },
+        }), { status: 200 });
+      }
+      return new Response(archive, { status: 200, headers: { 'content-length': String(archive.length) } });
+    },
+  });
+  const staleAttempt = backoffHosted.directory('racer', path.join(backoffDir, 'app/templates/games/racer'));
+  await new Promise(resolve => setTimeout(resolve, 90));
+  assert.equal(backoffCalls, 1);
+  assert.equal(await backoffHosted.resetDownload('racer'), true);
+  assert.equal((await backoffHosted.getStatus('racer')).phase, 'idle');
+  await assert.rejects(staleAttempt, /Download reset for racer/);
+  assert.equal(backoffCalls, 1, 'stale retry loop must exit without starting a second attempt');
+
+  allowSuccess = true;
+  const freshDir = await backoffHosted.directory('racer', path.join(backoffDir, 'app/templates/games/racer'));
+  assert.equal(backoffCalls, 2);
+  assert.equal((await readFile(path.join(freshDir, 'index.html'), 'utf8')), '<h1>Racer</h1>');
+  assert.equal((await backoffHosted.getStatus('racer')).cached, true);
 });

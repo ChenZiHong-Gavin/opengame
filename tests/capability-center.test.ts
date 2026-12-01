@@ -1679,6 +1679,53 @@ test('3d-asset runs on the native Meshy API from MESHY_API_KEY: text preview+ref
       assert.equal(untexturedRun.result.faceLimit, 50000);
       assert.match(glbDownloads.at(-1)!.url, /\/text-to-3d-\d+\/model\.glb/);
 
+      // Two pinned references with operation=multiview_to_model submit one multi-image task carrying both views.
+      const sidePng = await makePng(store.directory, 'meshy-hero-side.png', 'orange');
+      const importedSide = await api.call('openmotion_asset_manage', {
+        action: 'import',
+        requestId: 'import-meshy-ref-2',
+        sourcePath: sidePng,
+        name: 'Meshy Hero Side View',
+      });
+      const sideReference = { assetId: importedSide.asset.id, versionId: importedSide.asset.currentVersionId };
+      const beforeMultiview = submitted.length;
+      const multiviewRun = await api.call('openmotion_capability_run', {
+        action: 'run',
+        requestId: 'meshy-multiview-1',
+        capabilityId: '3d-asset',
+        model: 'meshy:meshy-7.1',
+        prompt: 'Stylized knight hero',
+        options: { operation: 'multiview_to_model' },
+        references: [reference, sideReference],
+        parameters: { slim: false },
+      });
+      const multiviewTasks = submitted.slice(beforeMultiview);
+      assert.deepEqual(multiviewTasks.map(task => task.path), ['/openapi/v1/multi-image-to-3d']);
+      assert.equal(multiviewTasks[0].body.image_url, undefined);
+      assert.equal(multiviewTasks[0].body.image_urls.length, 2);
+      for (const image of multiviewTasks[0].body.image_urls) assert.match(image, /^data:image\/png;base64,/);
+      assert.notEqual(multiviewTasks[0].body.image_urls[0], multiviewTasks[0].body.image_urls[1]);
+      assert.equal(multiviewTasks[0].body.ai_model, 'meshy-7.1');
+      assert.equal(multiviewTasks[0].body.should_texture, true);
+      assert.equal(multiviewRun.result.operation, 'multiview_to_model');
+      assert.match(multiviewRun.result.taskId, /^multi-image-to-3d-\d+$/);
+      assert.match(glbDownloads.at(-1)!.url, /\/multi-image-to-3d-\d+\/model\.glb/);
+
+      // multiview_to_model with a single reference is rejected before any paid request.
+      await assert.rejects(
+        api.call('openmotion_capability_run', {
+          action: 'run',
+          requestId: 'meshy-multiview-one-ref-1',
+          capabilityId: '3d-asset',
+          model: 'meshy:meshy-7.1',
+          options: { operation: 'multiview_to_model' },
+          references: [reference],
+          parameters: { slim: false },
+        }),
+        /multiview_to_model requires/,
+      );
+      assert.equal(submitted.length, beforeMultiview + 1);
+
       // Operations Meshy does not implement fail locally before any request.
       const beforeUnsupported = submitted.length;
       await assert.rejects(

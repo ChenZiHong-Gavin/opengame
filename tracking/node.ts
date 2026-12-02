@@ -10,6 +10,13 @@ import { currentProductId } from '../shared/product-identity.ts';
 
 export type Identity = { installation_id: string; utm_source: string | null; created_at: string };
 const sourcePattern = /^[A-Za-z0-9_.-]{1,64}$/;
+const appCommitPattern = /^[0-9a-f]{7,40}$/i;
+
+function normalizeAppCommit(value: string | undefined): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  return appCommitPattern.test(trimmed) ? trimmed.slice(0, 7).toLowerCase() : undefined;
+}
 
 export async function loadIdentity(directory: string, source?: string): Promise<Identity> {
   if (source !== undefined && (typeof source !== 'string' || !sourcePattern.test(source))) throw new Error('INVALID_SOURCE');
@@ -84,6 +91,7 @@ export function posthogCommonProperties(options: {
   identity: Identity;
   device: DeviceIdentity;
   appVersion: string;
+  appCommit?: string;
   source: string | null;
   eventId: string;
   occurredAt: string;
@@ -94,6 +102,7 @@ export function posthogCommonProperties(options: {
   channel?: string;
 }) {
   const { endpoint, identity, device, appVersion, source, eventId, occurredAt, entrypoint, hostContext, deviceTimezone, utcOffsetMinutes, channel } = options;
+  const appCommit = normalizeAppCommit(options.appCommit);
   return {
     event_schema_version: 1,
     schema_version: 1,
@@ -101,6 +110,7 @@ export function posthogCommonProperties(options: {
     source_product: currentProductId(),
     ...(hostContext ?? unknownHost),
     app_version: appVersion,
+    ...(appCommit ? { app_commit: appCommit } : {}),
     env: endpoint.env,
     channel: channel ?? 'standalone',
     ...(endpoint.testRunId ? { test_run_id: endpoint.testRunId } : {}),
@@ -160,7 +170,7 @@ export async function postPosthogBatch(options: {
 }
 
 export function createPosthogSender(options: {
-  host: string; token: string; identity: Identity; appVersion: string; device?: () => Promise<DeviceIdentity>;
+  host: string; token: string; identity: Identity; appVersion: string; appCommit?: string; device?: () => Promise<DeviceIdentity>;
   env: 'development' | 'test' | 'production'; testRunId?: string; timeoutMs?: number; fetch?: typeof fetch; geoip?: boolean; source?: () => string | null;
   isEnabled?: () => boolean;
 }) {
@@ -180,6 +190,7 @@ export function createPosthogSender(options: {
           identity: options.identity,
           device,
           appVersion: options.appVersion,
+          appCommit: options.appCommit,
           source,
           eventId: event.event_id,
           occurredAt: event.occurred_at,
@@ -204,7 +215,7 @@ export function createPosthogSender(options: {
 }
 
 export function createNodeTracking<const R extends Registry>(options: {
-  registry: R; identity: Identity; host: string; token?: string; appVersion: string; device?: () => Promise<DeviceIdentity>;
+  registry: R; identity: Identity; host: string; token?: string; appVersion: string; appCommit?: string; device?: () => Promise<DeviceIdentity>;
   env: 'development' | 'test' | 'production'; testRunId?: string; entrypoint: Entry;
   enabled: boolean; timeoutMs?: number; flushIntervalMs?: number; maxQueue?: number; geoip?: boolean; source?: () => string | null; isEnabled?: () => boolean;
 }) {

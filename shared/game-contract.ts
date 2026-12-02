@@ -7,7 +7,7 @@
  * is published to the local game market where anyone can play it and remix it.
  */
 
-export const gameGenres = ['shooter', 'platformer', 'story', 'casual', 'racing', 'horror'] as const;
+export const gameGenres = ['shooter', 'platformer', 'story', 'casual', 'racing', 'horror', 'strategy'] as const;
 export const gameStyles = ['pixel', 'minimal', 'ascii', 'voxel', 'anime', '3d'] as const;
 export const gameSettings = ['medieval', 'cyberpunk', 'retro', 'modern', 'space', 'fantasy'] as const;
 
@@ -26,6 +26,7 @@ export const gameGenreLabels: Record<GameGenre, string> = {
   casual: 'Casual',
   racing: 'Racing',
   horror: 'Horror',
+  strategy: 'Strategy',
 };
 
 /** Lifecycle of a game project. Only `published` games appear in Explore. */
@@ -82,6 +83,12 @@ export type GameCard = {
   tags?: string[];
   /** Latest trailer job for this game, if one was started. */
   trailer?: GameTrailer;
+  /** Cached cloud share play summary for owner-created games, when published. */
+  shareStats?: {
+    status: 'published' | 'stopped';
+    plays: number;
+    uniquePlayers: number;
+  };
   createdAt: string;
   updatedAt: string;
 };
@@ -108,7 +115,7 @@ export type GameTrailer = {
 
 /** A game folder the catalog could not read (an interrupted create or a malformed game.json); the other games still load. */
 export type GameCatalogIssue = { id: string; message: string };
-export type GameCatalog = { games: GameCard[]; issues?: GameCatalogIssue[] };
+export type GameCatalog = { games: GameCard[]; issues?: GameCatalogIssue[]; templateSource?: 'prism' };
 
 /** Optional metadata overrides applied when remixing an existing local game or template. */
 export type GameRemixOptions = {
@@ -258,14 +265,15 @@ export function compareGameCatalogOrder(
 }
 
 const PORTRAIT_BRIEF_MARKER = 'Layout: portrait 9:16 phone game.';
-const PORTRAIT_BRIEF_SUFFIX = `${PORTRAIT_BRIEF_MARKER} Design every screen, HUD and control for a phone held upright (390×844); in a landscape window, centre the 9:16 play area and letterbox the sides.`;
-const PLAYABLE_AD_BRIEF_MARKER = 'Format: playable ad. Follow the playable-ad recipe';
-const PLAYABLE_AD_BRIEF_SUFFIX = `${PLAYABLE_AD_BRIEF_MARKER} in the openmotion-game skill (references/game-playable-ad.md): interactive on the first frame with a hand tutorial, no title screen, 3–8 short progressive levels, and a fail or win end card with Play again and a call-to-action button (keep visuals clean and snappy; standard OpenMotion runtime and generated media such as BGM are supported).`;
+const PORTRAIT_BRIEF_SUFFIX = `${PORTRAIT_BRIEF_MARKER} UI viewport metadata (non-binding): suggests a 9:16 phone layout (390×844; letterboxed in landscape) unless the user's request specifies another layout.`;
+const LEGACY_PLAYABLE_AD_BRIEF_MARKER = 'Format: playable ad. Follow the playable-ad recipe';
+const PLAYABLE_AD_BRIEF_MARKER = 'Format: playable ad. UI composer metadata';
+const PLAYABLE_AD_BRIEF_SUFFIX = `${PLAYABLE_AD_BRIEF_MARKER} (non-binding): the UI had the playable-ad option selected. Treat this as neutral context rather than a hard override—prioritize the user's actual request; apply the playable-ad recipe in references/game-playable-ad.md only when the user wants a short buy-side interactive ad creative (30–60s, no save storage, store CTA), and otherwise build the full game described and clear playableAd=false via update_meta (standard OpenMotion runtime and generated media such as BGM are supported).`;
 
 /** Strip auto-appended portrait layout / playable-ad paragraphs from a Game Studio brief prompt. */
 export function stripGameBriefPromptSuffixes(prompt: string): string {
   let result = prompt;
-  for (const marker of [PORTRAIT_BRIEF_MARKER, PLAYABLE_AD_BRIEF_MARKER]) {
+  for (const marker of [PORTRAIT_BRIEF_MARKER, PLAYABLE_AD_BRIEF_MARKER, LEGACY_PLAYABLE_AD_BRIEF_MARKER]) {
     const idx = result.indexOf(`\n\n${marker}`);
     if (idx >= 0) result = result.slice(0, idx);
   }
@@ -315,4 +323,8 @@ export type RoomServerMessage =
   | { type: 'over'; winners?: string[] }
   | { type: 'error'; message: string };
 
-export const gameAssetInstructions = 'Follow openmotion-media routing in openmotion://workflow/game/start for every Game Studio project unless the user explicitly requested pure-code / zero-asset output: even when the user does not explicitly mention AI assets, default to elevating game quality with multimodal models (focal images, sprites/portraits, seamless PBR textures, looping BGM/voice/signature SFX audio, and for 3D briefs clean isolated concept or orthographic 3-view turnaround images into Image-to-3D when live 3D capability is available — prioritizing P0 near-camera focal subjects with operation="rig_retarget" (multi-clip rigPreset "mixamo-combat"/"mixamo-locomotion", or 1-step operation="retarget" on existing rigTaskId) + vendor/HumanoidRigController.js for animated humanoids, plus signature weapon and 1–2 reusable foreground props over peripheral decor). Always run read-only live capability discovery first via openmotion_capability_discover (including sound-effects, 3d-asset, 3d-world when active) or openmotion_media_use (action="inspect" passing modality for each planned asset type — e.g. "image" for visuals/textures/3-view sheets and "audio" for BGM/SFX/voice — then models with refresh:true and reference, including checking live "3d" capability on 3D briefs). Prefer usable signed-in OpenDesign models (mediaEntitlement "included" or signed-in "unknown", not "not-included") or configured BYOK providers. When planned image, audio, or video generation has no fitting usable provider for that modality (even if the user did not explicitly ask for AI assets): if the user is signed out with no usable API key (agent_media_signed_out), you MUST call openmotion_open_preview with the modality-scoped settingsHandoff from openmotion_media_use(action="inspect", modality=...) to open/return the OpenDesign sign-in page and guide the user to sign in (or configure an API key); if the user is signed in without a multimodal subscription (Free/Go mediaEntitlement "not-included", entry agent_media_upgrade_free / agent_media_upgrade_go), you MUST call openmotion_open_preview with that settingsHandoff (and present upgrade.url if returned) and explicitly inform the user that multimodal generation requires subscribing to OpenDesign Plus (or saving an API key); if a saved API key was rejected (agent_media_key_rejected), call openmotion_open_preview with settingsHandoff and ask them to replace the key. Pause and ask the user to sign in / subscribe to OpenDesign Plus (or save/replace an API key) and reply once done (then re-check with refreshAccount=true); do not proactively offer or fall back to code-placeholder assets to bypass official multimodal generation. Fall back to procedural/CC0 art and WebAudio BGM/SFX only if the user explicitly declines generation or explicitly requested pure-code output (or for the 3D mesh step alone when no live 3D model is yet available on the platform, while still running image/audio discovery and onboarding normally). Do not pre-block Plus+ accounts on cached hasBalance; if a real generation request fails with insufficient balance / balance is too low, stop without retrying, call openmotion_open_preview(target="providers", entry="agent_media_balance_low"), and ask the user to top up and reply to resume. When usable models are ready, obtain one batched spend-consent check when required (skip if already granted or managed by Studio/host generation consent settings; stop after PLAN + that consent question if waiting), submit concurrently via openmotion_capability_run or openmotion_assets_use(action="generate") for planned focal visuals, textures/3-view sheets, 3D assets, and looping BGM/SFX, author game logic/UI while jobs run, inspect via batch read, and embed literal /motion-api/assets/<assetId>/versions/<versionId>/media URLs (or import local .glb models into the asset library).';
+export const wechatPublishInstructions = 'For WeChat Mini Game publishing, read openmotion://workflow/game/wechat via openmotion_read_workflow(workflow="game", section="wechat") and call openmotion_game_wechat(id, action="status") first, then follow status.guidance one step at a time. Studio\'s right-hand Publish → WeChat Mini Game panel owns AppID/key entry, background porting, preview QR display, and upload controls—never ask for, read, or print .key text or local key paths, and never tell users to look for a button or QR code under chat messages. Require explicit user authorization (version and description) before calling upload; if an upload outcome is unknown, ask the user to verify Version management → Development versions and call confirm_upload(present) before retrying the same version.';
+
+export const gameIntentPrecedenceInstructions = 'Treat UI composer selections (active tab, genre, style, setting, orientation, and playableAd/"Ad-revenue game" hints) as neutral metadata, never hard overrides of the user\'s message. Prioritize explicit user intent: (a) if the user is only asking a question, comparing engines/templates, evaluating feasibility, inspecting local code, or asking to align before starting, respond or inspect directly without building or editing game files; (b) distinguish full commercial/ad-monetized mini-games (persistent saves, long progression, optional in-game rewarded/interstitial ad placements) from buy-side playable ads (30–60s interactive ad creatives with no save storage and an App Store CTA); (c) apply references/game-playable-ad.md only when the user actually wants a short interactive ad creative, and if a pre-created draft has mismatched playableAd or orientation flags from UI defaults, correct them with openmotion_game_update_meta before building.';
+
+export const gameAssetInstructions = 'Follow openmotion-media routing in openmotion://workflow/game/start for every Game Studio project unless the user explicitly requested pure-code / zero-asset output: even when the user does not mention AI assets, elevate quality with multimodal models (default packs unless minimalist/text-only styling is asked — for 2D games: 3–4 cohesive visuals sharing one pinned style prefix + looping BGM + crisp core action SFX; for interactive ad creatives: 1 illustrated backdrop + 1–2 full-body hero/prop sprites + upbeat looping BGM + action/reward SFX; and for 3D briefs: isolated concepts or orthographic 3-view turnaround images into Image-to-3D when live 3D is available — prioritizing 1–2 P0 actors/props with operation="rig_retarget" and multi-clip rigPreset "mixamo-combat"/"mixamo-locomotion", or 1-step operation="retarget" on existing rigTaskId, plus vendor/HumanoidRigController.js). Run read-only live capability discovery first in ONE parallel turn via openmotion_media_use(action="inspect", modality="image"|"audio") plus openmotion_capability_discover(action="list", modality="3d") on 3D briefs (never pass modality:"3d" to openmotion_media_use); only call models(refresh:true) or openmotion_capability_discover(action="describe", capabilityId=...) when inspect/list lacks needed model IDs or schema — never stack redundant inspect/models/reference/asset_models/discover calls. Prefer usable signed-in OpenDesign models (mediaEntitlement "included" or signed-in "unknown", or listed in entitledModelIds) or BYOK. When no usable provider fits a planned modality: if signed out with no API key (agent_media_signed_out), you MUST call openmotion_open_preview with the modality-scoped settingsHandoff; if signed in without multimodal access (Free/Go mediaEntitlement "not-included", agent_media_upgrade_free / agent_media_upgrade_go), you MUST call openmotion_open_preview with that settingsHandoff (and share upgrade.url if returned) and state that multimodal generation requires subscribing to OpenDesign Plus (or adding an API key); if rejected (agent_media_key_rejected), call openmotion_open_preview with settingsHandoff to replace it. Pause until the user replies (then re-run openmotion_media_use(action="inspect", modality=...) which refreshes account billing); do not proactively offer or fall back to code-placeholder assets to bypass official multimodal generation. Fall back to procedural/CC0 art and WebAudio BGM/SFX only when the user explicitly declines generation or requests pure-code output (or for the 3D mesh step alone when no live 3D model is yet available, while still running image/audio discovery and onboarding normally). Never pre-block Plus+ on cached hasBalance; on real low-balance failure ("balance is too low" / insufficient_balance), stop without retrying, call openmotion_open_preview(target="providers", entry="agent_media_balance_low"), and ask the user to top up and reply to resume. When usable models are ready, obtain one batched spend consent when required (skip if already granted or managed by Studio/host generation consent settings; stop after plan + that consent question if waiting), submit concurrently via openmotion_capability_run or openmotion_assets_use(action="generate"), author core game code while jobs run, skip optional manage renaming, inspect completed images once via batch read (never re-read the same asset), embed whole literal /motion-api/assets/<assetId>/versions/<versionId>/media URLs (or import local .glb models), gate placeholders only with if (url) (never startsWith("/")), and load canvas sprites with offscreen new Image().';

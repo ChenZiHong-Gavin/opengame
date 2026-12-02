@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type MouseEvent } from 'react';
 import { Dialog } from '@base-ui/react/dialog';
 import { Button } from 'open-design-ui/button';
 import type { AccountSummary } from '../../../../shared/provider-directory';
@@ -7,6 +7,7 @@ import { RemixIcon } from '../../icons/RemixIcons';
 import { useAccountSummary } from '../AccountSettings';
 import { formatBalance, planLabel, quotaShare } from '../BalanceEntry';
 import { BLACK_FRIDAY_CAMPAIGN, campaignPricingUrl, newCampaignEntryId, useBlackFridayActive } from '../campaignAttribution';
+import { routeUpgradeClick } from '../upgradeRouting';
 import { evaluateEntitlementRefresh, readAccountPlan } from '../entitlementAttribution';
 import { gatewayRequest } from '../gatewayClient';
 import { reportEntitlementModalClick, reportEntitlementModalView, reportEntitlementRefresh } from '../pageTracking';
@@ -293,12 +294,16 @@ export function MonetizationGateModal() {
     closeMonetizationGate();
   }
 
-  function handleOpenPricing() {
-    reportEntitlementModalClick(pageName, 'open_pricing', hookId, {
-      ...(gate?.studioId ? { studio_id: gate.studioId } : {}),
-      ...(gate?.modality ? { modality: gate.modality } : {}),
-      entry_id: entryId,
-      ...(campaign ? { campaign_id: BLACK_FRIDAY_CAMPAIGN } : {}),
+  function handleOpenPricing(event: MouseEvent<HTMLAnchorElement>) {
+    routeUpgradeClick(event, source, entryId, {
+      context: { studioId: gate?.studioId ?? 'unknown', modality: gate?.modality ?? 'all' },
+      report: destination => reportEntitlementModalClick(pageName, 'open_pricing', hookId, {
+        ...(gate?.studioId ? { studio_id: gate.studioId } : {}),
+        ...(gate?.modality ? { modality: gate.modality } : {}),
+        entry_id: entryId,
+        destination,
+        ...(campaign ? { campaign_id: BLACK_FRIDAY_CAMPAIGN } : {}),
+      }),
     });
     setPolling(true);
   }
@@ -415,6 +420,7 @@ export function MonetizationGateModal() {
               target="_blank"
               rel="noopener noreferrer"
               onClick={handleOpenPricing}
+              onAuxClick={event => { if (event.button === 1) handleOpenPricing(event); }}
               data-testid="monetization-gate-cta"
             >
               <RemixIcon name="sparkling-line" size={15} />

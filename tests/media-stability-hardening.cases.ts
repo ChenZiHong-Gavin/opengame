@@ -2,20 +2,22 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
-import { link, mkdir, readdir, readFile, symlink, writeFile } from 'node:fs/promises';
+import { chmod, link, mkdir, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { crc32, deflateSync } from 'node:zlib';
 import { fixture } from './fixtures.ts';
 import { createTracker } from '../tracking/core.ts';
 import { omEvents } from '../tracking/events.ts';
 import { mediaGenerationError, mediaGenerationErrorCategory } from '../tracking/tool-fields.ts';
-import { isTransientNetworkError, parseRetryAfterMs, ProviderError, retryIdempotentSubmit, retryRead } from '../gateway/network.ts';
+import { isTransientNetworkError, parseRetryAfterMs, ProviderError, retryIdempotentSubmit, retryRead, withErrorMeta } from '../gateway/network.ts';
 import { installProjectOutputFile, ModelGateway } from '../gateway/service.ts';
 import { OpenDesignAccount } from '../gateway/account.ts';
+import { clearLocalAgentResolveCache, generateCodexImage } from '../gateway/agents.ts';
+import { classifyRejectionError } from '../gateway/media-telemetry.ts';
 import { productionApi } from '../gateway/opendesign.ts';
-import { execute } from '../hyperframes.ts';
+import { execute, pluginRoot } from '../hyperframes.ts';
 import { verificationBinaries } from '../scripts/verify-export.ts';
-import { probeLibraryMedia, probeStaticImageBuffer } from '../gateway/asset-probe.ts';
+import { probeLibraryMedia, probeStaticImageBuffer, requireLibraryMediaRuntime, resetMediaRuntimeCacheForTest } from '../gateway/asset-probe.ts';
 
 function fakeTracker() {
   const events: any[] = [];
@@ -898,5 +900,207 @@ test('account HTTP 400 invalid_request distinguishes model_unavailable (evicting
     assert.equal((await gateway.models()).some(m => m.id === 'account:wan-2.7'), true);
   } finally {
     await gateway.close();
+  }
+}));
+
+test('requireLibraryMediaRuntime coalesces and caches probes, invalidates on override, and isolates caller aborts', { skip: process.platform === 'win32' }, () => fixture(async store => {
+  const ffmpegLog = path.join(store.directory, 'ffmpeg-calls.log');
+  const ffprobeLog = path.join(store.directory, 'ffprobe-calls.log');
+  const fakeFfmpeg = path.join(store.directory, 'fake-ffmpeg.sh');
+  const fakeFfprobe = path.join(store.directory, 'fake-ffprobe.sh');
+  await writeFile(fakeFfmpeg, `#!/bin/sh\nprintf 'x\\n' >> ${JSON.stringify(ffmpegLog)}\nsleep 0.15\nexit 0\n`);
+  await writeFile(fakeFfprobe, `#!/bin/sh\nprintf 'x\\n' >> ${JSON.stringify(ffprobeLog)}\nsleep 0.15\nexit 0\n`);
+  await chmod(fakeFfmpeg, 0o755);
+  await chmod(fakeFfprobe, 0o755);
+
+  const origFfmpeg = process.env.HYPERFRAMES_FFMPEG_PATH;
+  const origFfprobe = process.env.HYPERFRAMES_FFPROBE_PATH;
+  process.env.HYPERFRAMES_FFMPEG_PATH = fakeFfmpeg;
+  process.env.HYPERFRAMES_FFPROBE_PATH = fakeFfprobe;
+  resetMediaRuntimeCacheForTest();
+  try {
+    const abortOne = new AbortController();
+    setTimeout(() => abortOne.abort(new Error('Worker stopped: gateway closed')), 30).unref?.();
+    const [abortedResult, ...okResults] = await Promise.allSettled([
+      requireLibraryMediaRuntime({ signal: abortOne.signal }),
+      requireLibraryMediaRuntime(),
+      requireLibraryMediaRuntime(),
+      requireLibraryMediaRuntime(),
+    ]);
+    assert.equal(abortedResult.status, 'rejected');
+    assert.equal(mediaGenerationError(abortedResult.reason, 'precheck'), 'WORKER_INTERRUPTED');
+    for (const res of okResults) {
+      assert.equal(res.status, 'fulfilled');
+    }
+    // Cached follow-up call should spawn zero additional processes.
+    await requireLibraryMediaRuntime();
+
+    const ffmpegCount = (await readFile(ffmpegLog, 'utf8')).trim().split('\n').filter(Boolean).length;
+    const ffprobeCount = (await readFile(ffprobeLog, 'utf8')).trim().split('\n').filter(Boolean).length;
+    assert.equal(ffmpegCount, 1, 'Expected concurrent + cached callers to coalesce to one ffmpeg probe');
+    assert.equal(ffprobeCount, 1, 'Expected concurrent + cached callers to coalesce to one ffprobe probe');
+
+    // Overriding a binary path must immediately miss cache and fail without caching the failure.
+    process.env.HYPERFRAMES_FFPROBE_PATH = path.join(store.directory, 'missing-ffprobe');
+    await assert.rejects(requireLibraryMediaRuntime(), /ASSET_MEDIA_RUNTIME_NOT_READY.*ffprobe/);
+    process.env.HYPERFRAMES_FFPROBE_PATH = fakeFfprobe;
+    await requireLibraryMediaRuntime();
+
+    // Bare PATH command caching must fingerprint the resolved executable so removing it under the same PATH fails immediately.
+    const binDir = path.join(store.directory, 'path-bin');
+    await mkdir(binDir, { recursive: true });
+    const pathFfmpeg = path.join(binDir, 'ffmpeg');
+    const pathFfprobe = path.join(binDir, 'ffprobe');
+    await writeFile(pathFfmpeg, '#!/bin/sh\nexit 0\n');
+    await writeFile(pathFfprobe, '#!/bin/sh\nexit 0\n');
+    await chmod(pathFfmpeg, 0o755);
+    await chmod(pathFfprobe, 0o755);
+    const origPath = process.env.PATH;
+    process.env.PATH = binDir;
+    process.env.HYPERFRAMES_FFMPEG_PATH = 'ffmpeg';
+    process.env.HYPERFRAMES_FFPROBE_PATH = 'ffprobe';
+    try {
+      await requireLibraryMediaRuntime();
+      await rm(pathFfprobe, { force: true });
+      await assert.rejects(requireLibraryMediaRuntime(), /ASSET_MEDIA_RUNTIME_NOT_READY.*ffprobe/);
+    } finally {
+      if (origPath === undefined) delete process.env.PATH; else process.env.PATH = origPath;
+    }
+  } finally {
+    if (origFfmpeg === undefined) delete process.env.HYPERFRAMES_FFMPEG_PATH; else process.env.HYPERFRAMES_FFMPEG_PATH = origFfmpeg;
+    if (origFfprobe === undefined) delete process.env.HYPERFRAMES_FFPROBE_PATH; else process.env.HYPERFRAMES_FFPROBE_PATH = origFfprobe;
+    resetMediaRuntimeCacheForTest();
+  }
+}));
+
+test('classifyRejectionError maps ASSET_MEDIA_RUNTIME_NOT_READY to NATIVE_RUNTIME_MISSING', () => {
+  assert.deepEqual(
+    classifyRejectionError(new Error('ASSET_MEDIA_RUNTIME_NOT_READY: ffmpeg is unavailable')),
+    { reason: 'NATIVE_RUNTIME_MISSING', category: 'runtime_unavailable' },
+  );
+});
+
+test('mediaGenerationError prioritizes structured codex_empty_output over free-text heuristics while preserving boundary-encoded errors', () => {
+  const unavailableEcho = withErrorMeta(
+    new Error('Codex returned no generated image. Check image generation access in the local Codex client.\nBuilt-in image generation is unavailable in this environment.'),
+    { upstreamCode: 'codex_empty_output', errorSource: 'local' },
+  );
+  assert.equal(mediaGenerationError(unavailableEcho, 'generating'), 'EMPTY_OUTPUT');
+
+  // Even when Codex's free-text reply casually mentions credentials, credits, or safety, structured
+  // codex_empty_output must not be rewritten into AUTH_REJECTED / BALANCE_LOW / CONTENT_BLOCKED.
+  for (const snippet of [
+    'Please verify your credentials or try a different prompt.',
+    'Note: credit the original artist in the caption.',
+    'Keep safety policy in mind when designing game icons.',
+  ]) {
+    const emptyWithText = withErrorMeta(
+      new Error(`Codex returned no generated image.\n${snippet}`),
+      { upstreamCode: 'codex_empty_output', errorSource: 'local' },
+    );
+    assert.equal(mediaGenerationError(emptyWithText, 'generating'), 'EMPTY_OUTPUT', snippet);
+  }
+
+  // Genuine service rejections encoded structurally at the adapter boundary keep their exact categories.
+  assert.equal(
+    mediaGenerationError(withErrorMeta(new Error('Request declined due to safety policy.'), { upstreamCode: 'content_policy_violation', errorSource: 'local' }), 'generating'),
+    'CONTENT_BLOCKED',
+  );
+  assert.equal(
+    mediaGenerationError(withErrorMeta(new Error('401 Unauthorized'), { upstreamCode: 'codex_auth_required', errorSource: 'local' }), 'generating'),
+    'AUTH_REJECTED',
+  );
+  assert.equal(
+    mediaGenerationError(withErrorMeta(new Error('insufficient balance'), { upstreamCode: 'insufficient_balance', errorSource: 'local' }), 'generating'),
+    'BALANCE_LOW',
+  );
+  assert.equal(mediaGenerationError(new Error('Provider is no longer available'), 'precheck'), 'PROVIDER_UNAVAILABLE');
+});
+
+test('generateCodexImage encodes real 401/quota CLI failures structurally while keeping chat empty-output as EMPTY_OUTPUT', { skip: process.platform === 'win32' }, () => fixture(async store => {
+  const prevBin = process.env.CODEX_BIN;
+  const runCase = async (name: string, ndjsonLine: string, expectedCode: string, expectedError: string, stderrLine = '') => {
+    const dir = path.join(store.directory, `codex-case-${name}`);
+    await mkdir(dir, { recursive: true });
+    const fakeCodex = path.join(dir, 'codex');
+    const stderrCmd = stderrLine ? `printf '%s\\n' ${JSON.stringify(stderrLine)} >&2\n` : '';
+    const stdoutCmd = ndjsonLine ? `printf '%s\\n' ${JSON.stringify(ndjsonLine)}\n` : '';
+    await writeFile(fakeCodex, `#!/bin/sh\ncat >/dev/null\n${stderrCmd}${stdoutCmd}exit 0\n`);
+    await chmod(fakeCodex, 0o755);
+    process.env.CODEX_BIN = fakeCodex;
+    clearLocalAgentResolveCache();
+    let caught: unknown;
+    try {
+      await generateCodexImage('draw a cat', dir, new AbortController().signal, undefined, { timeoutMs: 5_000, maxAttempts: 1 });
+    } catch (err) {
+      caught = err;
+    }
+    assert.ok(caught instanceof Error, `Expected error for ${name}`);
+    assert.equal((caught as any).upstreamCode, expectedCode, `${name}: wrong upstreamCode`);
+    assert.equal(mediaGenerationError(caught, 'generating'), expectedError, `${name}: wrong mediaGenerationError`);
+  };
+  try {
+    await runCase('auth-401-colon', JSON.stringify({ type: 'turn.failed', error: { message: '401: Unauthorized' } }), 'codex_auth_required', 'AUTH_REJECTED');
+    await runCase('quota-msg', JSON.stringify({ type: 'turn.failed', error: { message: 'You exceeded your current quota, please check your plan.' } }), 'insufficient_balance', 'BALANCE_LOW');
+    await runCase('quota-code-with-429', JSON.stringify({ type: 'turn.failed', error: { status: 429, code: 'insufficient_quota', message: 'Billing limit hit' } }), 'insufficient_balance', 'BALANCE_LOW');
+    await runCase('structured-503', JSON.stringify({ type: 'turn.failed', error: { status: 503, code: 'service_unavailable', message: 'Upstream temporarily overloaded' } }), 'service_unavailable', 'UPSTREAM_5XX');
+    await runCase('turn-failed-network', JSON.stringify({ type: 'turn.failed', message: 'fetch failed: ECONNRESET' }), 'upstream_error', 'NETWORK_ERROR');
+    await runCase('stderr-image-gen-503', '', 'upstream_error', 'PROVIDER_UNAVAILABLE', 'image generation failed: 503 Service Unavailable');
+    await runCase('empty-chat-credentials', JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: 'I cannot render an image; verify your credentials or balance.' } }), 'codex_empty_output', 'EMPTY_OUTPUT');
+  } finally {
+    if (prevBin === undefined) delete process.env.CODEX_BIN;
+    else process.env.CODEX_BIN = prevBin;
+    clearLocalAgentResolveCache();
+  }
+}));
+
+test('relative HYPERFRAMES_FFMPEG_PATH and HYPERFRAMES_FFPROBE_PATH work in both precheck and probeLibraryMedia outside pluginRoot', { skip: process.platform === 'win32' }, () => fixture(async store => {
+  const origFfmpeg = process.env.HYPERFRAMES_FFMPEG_PATH;
+  const origFfprobe = process.env.HYPERFRAMES_FFPROBE_PATH;
+  resetMediaRuntimeCacheForTest();
+
+  try {
+    const binDir = path.join(store.directory, 'relative-bin');
+    const mediaDir = path.join(store.directory, 'media-outside-plugin');
+    await mkdir(binDir, { recursive: true });
+    await mkdir(mediaDir, { recursive: true });
+
+    const absFfmpeg = path.join(binDir, 'ffmpeg');
+    const absFfprobe = path.join(binDir, 'ffprobe');
+    await writeFile(absFfmpeg, '#!/bin/sh\nexit 0\n');
+    await writeFile(absFfprobe, `#!/bin/sh
+for arg in "$@"; do
+  if [ "$arg" = "-version" ]; then
+    exit 0
+  fi
+done
+printf '{"streams":[{"index":0,"codec_type":"video","codec_name":"webp","width":1,"height":1}],"format":{"format_name":"webp_pipe"}}\\n'
+exit 0
+`);
+    await chmod(absFfmpeg, 0o755);
+    await chmod(absFfprobe, 0o755);
+
+    const relFfmpeg = path.relative(pluginRoot, absFfmpeg);
+    const relFfprobe = path.relative(pluginRoot, absFfprobe);
+    assert.ok(!path.isAbsolute(relFfmpeg) && !path.isAbsolute(relFfprobe));
+    process.env.HYPERFRAMES_FFMPEG_PATH = relFfmpeg;
+    process.env.HYPERFRAMES_FFPROBE_PATH = relFfprobe;
+
+    const resolved = await requireLibraryMediaRuntime();
+    assert.equal(resolved.ffmpeg, absFfmpeg);
+    assert.equal(resolved.ffprobe, absFfprobe);
+
+    const webpFile = path.join(mediaDir, 'sample.webp');
+    await writeFile(webpFile, webp1x1);
+    const probed = await probeLibraryMedia(webpFile);
+    assert.equal(probed.modality, 'image');
+    assert.equal(probed.mimeType, 'image/webp');
+    assert.equal(probed.extension, 'webp');
+    assert.equal(probed.width, 1);
+    assert.equal(probed.height, 1);
+  } finally {
+    if (origFfmpeg === undefined) delete process.env.HYPERFRAMES_FFMPEG_PATH; else process.env.HYPERFRAMES_FFMPEG_PATH = origFfmpeg;
+    if (origFfprobe === undefined) delete process.env.HYPERFRAMES_FFPROBE_PATH; else process.env.HYPERFRAMES_FFPROBE_PATH = origFfprobe;
+    resetMediaRuntimeCacheForTest();
   }
 }));

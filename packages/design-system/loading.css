@@ -35,5 +35,6 @@ html, body, #root { margin: 0; width: 100%; height: 100%; }
   text-align: center;
 }
 /* The first paint has the same narrow inset as the ready workspace. */
+#root:has(> .motion-loading) { display: flow-root; }
 #root > .motion-loading { width: calc(100% - var(--motion-space-8)); height: calc(100% - var(--motion-space-8)); margin: var(--motion-space-4); border-radius: var(--motion-radius-step-10); }
 body:has(#root > .motion-loading) { background: var(--motion-shell); }

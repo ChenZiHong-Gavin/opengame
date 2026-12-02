@@ -21,10 +21,10 @@ const moreModes = [
   { mode: 'website', label: 'Build a website', icon: 'layout-line' },
 ] as const;
 
-export function SuperAgentNavMenu({ onSelect }: { onSelect: (mode: SuperAgentRouteMode) => void }) {
+export function SuperAgentNavMenu({ onSelect, title }: { onSelect: (mode: SuperAgentRouteMode) => void; title?: string }) {
   const { t } = useI18n();
   return <div className="om-agent-nav-menu">
-    <h2>{t('Super Agent')}</h2>
+    <h2>{title ?? t('Super Agent')}</h2>
     <div className="om-media-menu-grid om-media-mega-entries">
       {featuredModes.map(({ mode, label, poster }) => (
         <Button type="button" variant="plain" key={mode} className="om-scene-tile" onClick={() => onSelect(mode)}>

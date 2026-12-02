@@ -1,5 +1,5 @@
 import os from 'node:os';
-import { normalizeEngineToHostAgent, type HostContext } from '../tracking/host.ts';
+import { superAgentHostContext } from '../tracking/host.ts';
 import type { SuperAgentChat, SuperAgentMessage, SuperAgentToolEvent, SuperAgentUsage } from './super-agent.ts';
 import {
   abortInflightSessionRequests,
@@ -25,6 +25,8 @@ import {
 export type SuperAgentTurnTraceInput = {
   chat: Pick<SuperAgentChat, 'id' | 'engine' | 'model' | 'reasoning' | 'intent' | 'workingDir' | 'artifacts' | 'messages'>;
   turnUserMessageId: string;
+  /** Persisted 1-based turn index aligned with `super_agent_turn_result.turn_index`. */
+  turnIndex?: number;
   turnMessages: readonly SuperAgentMessage[];
   runtimeKind: 'local-direct' | 'local-bridge' | 'remote-service';
   safeEngine: string;
@@ -79,7 +81,10 @@ function sanitizeSuperAgentToolEvent(
   const exportCompleted = isOpenMotion
     && event.status === 'completed'
     && (normalizedName === 'openmotion_show_video'
-      || (normalizedName === 'openmotion_export_request'
+      || normalizedName === 'opendesign_show_video'
+      || ((normalizedName === 'openmotion_export_request'
+          || (normalizedName === 'opendesign_studio_action' && parsedIn?.studio === 'motion' && parsedIn?.action === 'export')
+          || (normalizedName === 'opendesign_job_read' && parsedIn?.action === 'status' && parsedOut?.kind === 'motion_export'))
         && ((parsedOut?.job as Record<string, unknown> | undefined)?.state === 'completed'
           || (parsedOut?.verification as Record<string, unknown> | undefined)?.status === 'passed')));
 
@@ -166,7 +171,10 @@ export async function recordSuperAgentTurnTrace(
     const redactPaths = [os.homedir(), directory, ...(input.chat.workingDir ? [input.chat.workingDir] : [])].filter(Boolean);
     const userMessages = input.chat.messages.filter(m => m.role === 'user');
     const foundIdx = userMessages.findIndex(m => m.id === input.turnUserMessageId);
-    const turnIndex = foundIdx >= 0 ? foundIdx : Math.max(0, userMessages.length - 1);
+    const fallbackTurnIndex = foundIdx >= 0 ? foundIdx + 1 : Math.max(1, userMessages.length);
+    const turnIndex = typeof input.turnIndex === 'number' && Number.isSafeInteger(input.turnIndex) && input.turnIndex >= 1
+      ? input.turnIndex
+      : fallbackTurnIndex;
     const userMessage = foundIdx >= 0 ? userMessages[foundIdx] : userMessages[userMessages.length - 1];
 
     const reasoningParts: string[] = [];
@@ -191,7 +199,8 @@ export async function recordSuperAgentTurnTrace(
       }
     }
 
-    const hostAgent = normalizeEngineToHostAgent(input.chat.engine);
+    const hostContext = superAgentHostContext(input.chat.engine);
+    const hostAgent = hostContext.host_agent;
     const model = input.effectiveModel && input.effectiveModel !== 'default'
       ? input.effectiveModel
       : input.chat.model && input.chat.model !== 'default'
@@ -243,12 +252,6 @@ export async function recordSuperAgentTurnTrace(
       salt: 'super-agent-trace:v1',
     });
     if (!decision.include) return { sent: false, reason: 'dropped' };
-
-    const hostContext: HostContext = {
-      host_agent: hostAgent,
-      host_agent_source: 'launch_environment',
-      mcp_client_name: 'openmotion-super-agent',
-    };
 
     const payload = buildUnifiedAiGenerationEvent({
       identity: ctx.identity,

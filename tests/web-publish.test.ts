@@ -9,6 +9,7 @@ import { AccountRequestError, OpenDesignAccount, type OpenDesignWorkspaceInfo } 
 import { AssetLibrary, atomicAssetJson } from '../gateway/asset-library.ts';
 import {
   cloudProjectIdFor,
+  parseShareStatsFromRecord,
   shareViewerUrlForTarget,
   WebPublishService,
   type WebPublishAccountClient,
@@ -1349,6 +1350,205 @@ test('WebPublishService freshness ignores caller display title and custom publis
     await service.publish(baseTarget);
     const afterRepublish = await service.status({ ...baseTarget, title: 'Another Locale Title' });
     assert.equal(afterRepublish.freshness, 'fresh');
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('WebPublishService parses, caches, preserves, and resets share stats across refresh and link rotation', async () => {
+  assert.equal(parseShareStatsFromRecord(null), undefined);
+  assert.equal(parseShareStatsFromRecord({ plays: -1 }), undefined);
+  assert.deepEqual(
+    parseShareStatsFromRecord({
+      plays: 25,
+      uniquePlayers: 12,
+      last7dPlays: 10,
+      last7dUniquePlayers: 7,
+      avgDurationSec: 92,
+      mobileRatio: 0.5,
+      errorCount: 1,
+      lastPlayedAt: 1764484800000,
+      updatedAt: 1764485100000,
+    }),
+    {
+      plays: 25,
+      uniquePlayers: 12,
+      last7dPlays: 10,
+      last7dUniquePlayers: 7,
+      avgDurationSec: 92,
+      mobileRatio: 0.5,
+      errorCount: 1,
+      lastPlayedAt: 1764484800000,
+      updatedAt: 1764485100000,
+    },
+  );
+
+  const root = await mkdtemp(path.join(os.tmpdir(), 'om-web-publish-stats-'));
+  try {
+    const dataDir = path.join(root, 'data');
+    const gameDir = path.join(root, 'game-stats');
+    await mkdir(gameDir, { recursive: true });
+    await writeFile(
+      path.join(gameDir, 'index.html'),
+      '<!doctype html><html><head><title>Stats Arena</title></head><body><canvas></canvas></body></html>',
+    );
+
+    const { client: baseClient } = createMockWebPublishAccount();
+    let remoteStats: Record<string, unknown> | undefined = {
+      plays: 42,
+      uniquePlayers: 19,
+      last7dPlays: 18,
+      last7dUniquePlayers: 11,
+      avgDurationSec: 135,
+      mobileRatio: 0.68,
+      errorCount: 2,
+      lastPlayedAt: 1764484800000,
+      updatedAt: 1764485100000,
+    };
+    const client: WebPublishAccountClient = {
+      ...baseClient,
+      async runWithEnv(args, extraEnv, options) {
+        if (args[0] === 'share' && args[1] === 'status') {
+          const slug = args[2];
+          const projectId = args[args.indexOf('--project-id') + 1];
+          return JSON.stringify({
+            projectId,
+            slug,
+            status: 'active',
+            url: `https://open-design.app/artifact/${projectId}/${slug}`,
+            ...(remoteStats ? { stats: remoteStats } : {}),
+          });
+        }
+        return baseClient.runWithEnv(args, extraEnv, options);
+      },
+    };
+
+    const service = new WebPublishService(dataDir, client);
+    const target = {
+      kind: 'game' as const,
+      id: 'stats-arena',
+      title: 'Stats Arena',
+      entryPath: 'index.html',
+      sourceRevision: 'rev-1',
+      sourcePath: gameDir,
+    };
+
+    await service.publish(target);
+    const refreshed = await service.status(target, { refresh: true });
+    assert.deepEqual(refreshed.active?.stats, remoteStats);
+    assert.equal(typeof refreshed.active?.statsFetchedAt, 'number');
+
+    // Local status read returns the persisted stats snapshot without hitting remote.
+    const cached = await service.status(target, { refresh: false });
+    assert.deepEqual(cached.active?.stats, remoteStats);
+
+    // Updating the same slug preserves cached stats until the next remote refresh.
+    await writeFile(
+      path.join(gameDir, 'index.html'),
+      '<!doctype html><html><head><title>Stats Arena v2</title></head><body><canvas></canvas></body></html>',
+    );
+    clearPublishBundleCache();
+    const updated = await service.publish({ ...target, sourceRevision: 'rev-2' });
+    assert.deepEqual(updated.publication.stats, remoteStats);
+
+    // Rotating to a brand-new link clears stats from the previous slug.
+    remoteStats = undefined;
+    const rotated = await service.publish({ ...target, sourceRevision: 'rev-3' }, { mode: 'new_link' });
+    assert.equal(rotated.publication.stats, undefined);
+
+    // Failed remote refresh preserves last known stats and flags refreshFailed + refreshError.
+    remoteStats = {
+      plays: 128,
+      uniquePlayers: 64,
+      last7dPlays: 49,
+      last7dUniquePlayers: 26,
+      avgDurationSec: 135,
+      mobileRatio: 0.68,
+      errorCount: 0,
+      lastPlayedAt: 1764484800000,
+      updatedAt: 1764485100000,
+    };
+    const synced = await service.status(target, { refresh: true });
+    assert.equal(synced.active?.stats?.plays, 128);
+    assert.equal(synced.refreshFailed, undefined);
+    const savedFetchedAt = synced.active?.statsFetchedAt;
+
+    let failStatus = true;
+    const failingService = new WebPublishService(dataDir, {
+      ...client,
+      async runWithEnv(args, extraEnv, options) {
+        if (args[0] === 'share' && args[1] === 'status' && failStatus) {
+          throw new Error('upstream timeout');
+        }
+        return client.runWithEnv(args, extraEnv, options);
+      },
+    });
+    const failedRefresh = await failingService.status(target, { refresh: true });
+    assert.equal(failedRefresh.active?.stats?.plays, 128);
+    assert.equal(failedRefresh.active?.statsFetchedAt, savedFetchedAt);
+    assert.equal(failedRefresh.refreshFailed, true);
+    assert.match(failedRefresh.refreshError ?? '', /upstream timeout/);
+
+    // Default index.html refresh resolves a published fallback entry (side.html) BEFORE refreshing remote.
+    const fallbackGameDir = path.join(root, 'game-fallback');
+    await mkdir(fallbackGameDir, { recursive: true });
+    await writeFile(
+      path.join(fallbackGameDir, 'side.html'),
+      '<!doctype html><html><head><title>Side Entry</title></head><body><canvas></canvas></body></html>',
+    );
+    let sideStatusCalls = 0;
+    let sidePlays = 128;
+    const fallbackService = new WebPublishService(dataDir, {
+      ...baseClient,
+      async runWithEnv(args, extraEnv, options) {
+        if (args[0] === 'share' && args[1] === 'status') {
+          sideStatusCalls += 1;
+          const slug = args[2];
+          const projectId = args[args.indexOf('--project-id') + 1];
+          return JSON.stringify({
+            projectId,
+            slug,
+            status: 'active',
+            url: `https://open-design.app/artifact/${projectId}/${slug}`,
+            stats: {
+              plays: sidePlays,
+              uniquePlayers: 40,
+              last7dPlays: 20,
+              last7dUniquePlayers: 12,
+              avgDurationSec: 80,
+              mobileRatio: 0.5,
+              errorCount: 0,
+              lastPlayedAt: 1764484800000,
+              updatedAt: 1764485100000,
+            },
+          });
+        }
+        return baseClient.runWithEnv(args, extraEnv, options);
+      },
+    });
+    await fallbackService.publish({
+      kind: 'game',
+      id: 'fallback-entry-game',
+      title: 'Fallback Entry',
+      entryPath: 'side.html',
+      sourceRevision: 'rev-1',
+      sourcePath: fallbackGameDir,
+    });
+    const initialSide = await fallbackService.status(
+      { kind: 'game', id: 'fallback-entry-game', entryPath: 'side.html' },
+      { filePath: 'side.html', refresh: true },
+    );
+    assert.equal(initialSide.active?.stats?.plays, 128);
+    assert.equal(sideStatusCalls, 1);
+
+    sidePlays = 140;
+    const defaultRefresh = await fallbackService.status(
+      { kind: 'game', id: 'fallback-entry-game', entryPath: 'index.html' },
+      { refresh: true },
+    );
+    assert.equal(sideStatusCalls, 2);
+    assert.equal(defaultRefresh.active?.filePath, 'side.html');
+    assert.equal(defaultRefresh.active?.stats?.plays, 140);
   } finally {
     await rm(root, { recursive: true, force: true });
   }

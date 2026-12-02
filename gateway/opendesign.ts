@@ -220,7 +220,6 @@ export async function uploadInputs(
     const bytes = await readFile(input.file);
     // Re-check exact byte length right after reading before any upload adaptation.
     if (bytes.length !== input.bytes) throw new Error('Reference image changed after it was queued');
-    await ctx.progress('uploading');
     const { assetId } = await uploadOpenDesignReference({
       origin,
       bytes,
@@ -230,6 +229,7 @@ export async function uploadInputs(
       preserveAlpha: constraints.preserveAlpha,
       transport: {
         uploadAttempt: async (prepared, keySuffix) => {
+          await ctx.progress('uploading');
           const created = await apiJson(fetcher, api + '/uploads', {
             method: 'POST',
             headers: { ...headers, 'Idempotency-Key': `${jobId}-upload-${index}${keySuffix}` },

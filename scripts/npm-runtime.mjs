@@ -92,10 +92,13 @@ async function ready(native, component, useOverrides = true) {
   } catch { return false; }
 }
 
-export async function nativeRuntimeStatus(root) {
+export async function nativeRuntimeStatus(root, onlyComponents = null) {
   const native = await configureNativeEnvironment(root);
   if (!native) return { managed: false, components: [], capabilities: { capture: true, media: true, export: true } };
-  const components = await Promise.all(native.components.map(async id => {
+  const selected = Array.isArray(onlyComponents)
+    ? native.components.filter(id => onlyComponents.includes(id))
+    : native.components;
+  const components = await Promise.all(selected.map(async id => {
     try {
       if (await ready(native, id)) return { id, stage: 'ready' };
       const destination = location(native, id), state = await readJSON(destination + '.status.json');
@@ -108,7 +111,7 @@ export async function nativeRuntimeStatus(root) {
       return { id, stage: 'failed', errorCode: ['EACCES', 'EPERM'].includes(error.code) ? 'permission' : 'checking', error: String(error.message).slice(0, 1000) };
     }
   }));
-  const available = ids => components.filter(component => ids.includes(component.id)).every(component => component.stage === 'ready');
+  const available = ids => ids.filter(id => native.components.includes(id)).every(id => components.find(component => component.id === id)?.stage === 'ready');
   return { managed: true, components, capabilities: { capture: available(native.components), media: available(['media', 'ffmpeg', 'ffprobe']), export: available(native.components) } };
 }
 
@@ -176,10 +179,11 @@ export async function ensureNativeRuntime(root, components) {
   if (failed) throw failed.reason;
 }
 
-export async function startNativePreparation(root, retry = false) {
-  if (launching.has(root)) return launching.get(root);
+export async function startNativePreparation(root, retry = false, onlyComponents = null) {
+  const launchKey = Array.isArray(onlyComponents) ? `${root}\0${onlyComponents.join(',')}` : root;
+  if (launching.has(launchKey)) return launching.get(launchKey);
   const task = (async () => {
-    const status = await nativeRuntimeStatus(root);
+    const status = await nativeRuntimeStatus(root, onlyComponents);
     const components = status.components.filter(component => component.stage === 'idle' || retry && component.stage === 'failed').map(component => component.id);
     if (!components.length) return status;
     const native = await nativeConfiguration(root);
@@ -194,17 +198,131 @@ export async function startNativePreparation(root, retry = false) {
     } finally { await log.close(); }
     return status;
   })();
-  launching.set(root, task);
-  try { return await task; } finally { launching.delete(root); }
+  launching.set(launchKey, task);
+  try { return await task; } finally { launching.delete(launchKey); }
 }
 
-export async function requireNativeRuntime(root, capability) {
+const DEADLINE_EXCEEDED = Symbol('DEADLINE_EXCEEDED');
+
+function abortError(signal) {
+  if (signal?.reason instanceof Error) return signal.reason;
+  const err = new Error(typeof signal?.reason === 'string' && signal.reason ? signal.reason : 'Operation aborted');
+  err.name = 'AbortError';
+  return err;
+}
+
+function sleepWithSignal(ms, signal) {
+  if (signal?.aborted) return Promise.reject(abortError(signal));
+  if (ms <= 0) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    const onAbort = () => { clearTimeout(timer); reject(abortError(signal)); };
+    const timer = setTimeout(() => { signal?.removeEventListener('abort', onAbort); resolve(); }, ms);
+    timer.unref?.();
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+function raceWithBudget(promise, signal, deadline = null) {
+  if (signal?.aborted) {
+    promise.catch(() => {});
+    return Promise.reject(abortError(signal));
+  }
+  const hasDeadline = typeof deadline === 'number';
+  const remaining = hasDeadline ? deadline - Date.now() : Infinity;
+  if (hasDeadline && remaining <= 0) {
+    promise.catch(() => {});
+    return Promise.resolve(DEADLINE_EXCEEDED);
+  }
+  if (!signal && !hasDeadline) return promise;
+  return new Promise((resolve, reject) => {
+    let timer;
+    const cleanup = () => {
+      if (timer !== undefined) clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
+    };
+    const onAbort = () => { cleanup(); promise.catch(() => {}); reject(abortError(signal)); };
+    if (hasDeadline) {
+      timer = setTimeout(() => { cleanup(); promise.catch(() => {}); resolve(DEADLINE_EXCEEDED); }, remaining);
+      timer.unref?.();
+    }
+    signal?.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      value => { cleanup(); resolve(value); },
+      error => { cleanup(); reject(error); },
+    );
+  });
+}
+
+function nativeRuntimeNotReadyError(details, capability) {
+  const retryHint = capability === 'media' ? 'then retry with a new requestId.' : 'then retry this operation.';
+  return Object.assign(
+    new Error(`NATIVE_RUNTIME_NOT_READY: Video components are preparing or need retry. Continue editing; check Studio preparation status or run openmotion prepare for this installation, ${retryHint}`),
+    { code: 'NATIVE_RUNTIME_NOT_READY', details },
+  );
+}
+
+export async function requireNativeRuntime(root, capability, options = {}) {
   assert(['capture', 'media', 'export'].includes(capability), 'Unknown native capability');
-  const status = await nativeRuntimeStatus(root);
+  const signal = options?.signal;
+  const waitMs = Math.max(0, Number(options?.waitMs) || 0);
+  const pollMs = Math.max(50, Math.min(2000, Number(options?.pollMs) || 500));
+  const deadline = waitMs > 0 ? Date.now() + waitMs : null;
+  if (signal?.aborted) throw abortError(signal);
+
+  const requiredIds = capability === 'media' ? ['media', 'ffmpeg', 'ffprobe'] : null;
+  let status = await raceWithBudget(nativeRuntimeStatus(root, requiredIds), signal, deadline);
+  if (signal?.aborted) throw abortError(signal);
+  if (status === DEADLINE_EXCEEDED) {
+    throw nativeRuntimeNotReadyError({ managed: true, components: [], capabilities: { capture: false, media: false, export: false } }, capability);
+  }
   if (!status.managed || status.capabilities[capability]) return;
-  await startNativePreparation(root);
-  throw Object.assign(new Error('NATIVE_RUNTIME_NOT_READY: Video components are preparing or need retry. Continue editing; check Studio preparation status or run openmotion prepare for this installation, then retry this operation.'),
-    { code: 'NATIVE_RUNTIME_NOT_READY', details: status });
+
+  const launched = await raceWithBudget(startNativePreparation(root, false, requiredIds), signal, deadline);
+  if (signal?.aborted) throw abortError(signal);
+
+  const pendingOf = current => (requiredIds
+    ? current.components.filter(component => requiredIds.includes(component.id))
+    : current.components).filter(component => component.stage !== 'ready');
+  const initialPending = pendingOf(status);
+
+  if (launched !== DEADLINE_EXCEEDED && deadline !== null && !initialPending.some(component => component.stage === 'failed')) {
+    const idleGraceMs = Math.min(10_000, Math.max(2_000, Math.floor(waitMs / 2)));
+    let idleSince = initialPending.length > 0 && initialPending.every(component => component.stage === 'idle') ? Date.now() : null;
+    let sawActive = idleSince === null && initialPending.length > 0;
+    let relaunchedOnce = false;
+
+    while (Date.now() < deadline) {
+      await sleepWithSignal(Math.min(pollMs, deadline - Date.now()), signal);
+      if (signal?.aborted) throw abortError(signal);
+      const next = await raceWithBudget(nativeRuntimeStatus(root, requiredIds), signal, deadline);
+      if (signal?.aborted) throw abortError(signal);
+      if (next === DEADLINE_EXCEEDED) break;
+      status = next;
+      if (!status.managed || status.capabilities[capability]) return;
+
+      const pending = pendingOf(status);
+      if (pending.some(component => component.stage === 'failed')) break;
+      const allIdle = pending.length > 0 && pending.every(component => component.stage === 'idle');
+      if (!allIdle) {
+        sawActive = true;
+        idleSince = null;
+        continue;
+      }
+      const now = Date.now();
+      if (sawActive && !relaunchedOnce && now < deadline) {
+        relaunchedOnce = true;
+        sawActive = false;
+        idleSince = now;
+        const relaunched = await raceWithBudget(startNativePreparation(root, false, requiredIds), signal, deadline);
+        if (relaunched === DEADLINE_EXCEEDED) break;
+        continue;
+      }
+      idleSince ??= now;
+      if (now - idleSince >= idleGraceMs) break;
+    }
+  }
+  if (signal?.aborted) throw abortError(signal);
+  throw nativeRuntimeNotReadyError(status, capability);
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

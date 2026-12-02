@@ -19,6 +19,16 @@ export class WebPublishApiError extends Error {
   }
 }
 
+export type WebPublishErrorKind = 'auth_required' | 'conflict' | 'other';
+
+export function webPublishErrorKind(error: unknown): WebPublishErrorKind {
+  if (error instanceof WebPublishApiError) {
+    if (error.status === 401 || error.code === 'AUTH_REQUIRED') return 'auth_required';
+    if (error.status === 409) return 'conflict';
+  }
+  return 'other';
+}
+
 async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
   let res: Response;
   try {

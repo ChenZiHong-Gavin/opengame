@@ -10,15 +10,15 @@ import { Tooltip } from '../components/ui/Tooltip';
 import { useI18n } from '../i18n/I18n';
 import { RemixIcon } from '../icons/RemixIcons';
 
-const TASK_STATUS_LABELS = {
+export const TASK_STATUS_LABELS = {
   running: 'Working…',
   waiting: 'Approval needed',
   completed: 'Done',
   failed: 'Stopped',
   cancelled: 'Cancelled',
-};
+} as const;
 
-function ConversationRowContent({ item, resultRead }: { item: SuperAgentChatSummary; resultRead: boolean }) {
+export function ConversationRowContent({ item, resultRead }: { item: SuperAgentChatSummary; resultRead: boolean }) {
   const { t } = useI18n();
   const intent = superAgentIntentMeta(item.intent, item);
   const state = item.state === 'idle' && item.messageCount > 0 && !resultRead ? 'completed' : item.state;

@@ -173,15 +173,18 @@ export function isMediaProviderUsable(provider: MediaProviderLike): boolean {
 export function resolveMediaSetupEntry(
   providers: readonly SetupProviderLike[],
   options?: {
-    modality?: Modality;
+    modality?: Modality | '3d';
     capabilities?: GatewayStatus['capabilities'];
+    spatialAvailable?: boolean;
   },
 ): ProviderSetupEntry | undefined {
-  const hasUsableForScope = options?.capabilities
-    ? (options.modality
-      ? options.capabilities.some(cap => cap.modality === options.modality && cap.available)
-      : options.capabilities.some(cap => cap.available))
-    : providers.some(isMediaProviderUsable);
+  const hasUsableForScope = options?.modality === '3d'
+    ? Boolean(options.spatialAvailable)
+    : options?.capabilities
+      ? (options.modality
+        ? options.capabilities.some(cap => cap.modality === options.modality && cap.available)
+        : options.capabilities.some(cap => cap.available))
+      : providers.some(isMediaProviderUsable);
   if (hasUsableForScope) return undefined;
   const account = providers.find(p => p.id === 'account');
   if (account?.mediaEntitlement === 'not-included' && account.plan === 'go') return 'agent_media_upgrade_go';
@@ -220,7 +223,12 @@ export async function mediaUse(
     const modality = typeof args.modality === 'string' && ['image', 'video', 'audio'].includes(args.modality)
       ? args.modality as Modality
       : undefined;
-    const entry = resolveMediaSetupEntry(providers, { ...(modality ? { modality } : {}), capabilities: status.capabilities });
+    const scopeModality: Modality | '3d' | undefined = args.modality === '3d' ? '3d' : modality;
+    const entry = resolveMediaSetupEntry(providers, {
+      ...(scopeModality ? { modality: scopeModality } : {}),
+      ...(scopeModality === '3d' ? { spatialAvailable: Boolean(args.spatialAvailable) } : {}),
+      capabilities: status.capabilities,
+    });
     const telemetryEnabled = telemetryEnabledFor(rootDirectory, tracking);
     const studioId = args.projectId ? 'motion' : 'unknown';
     const effectiveModality: MonetizationModality = modality ?? 'all';

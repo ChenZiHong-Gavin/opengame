@@ -18,7 +18,11 @@ test('MCP connection configs launch the native tools in the exact workspace and 
     assert.equal(info.dataDirectory, directory);
     assert.equal(info.transport.env.PORT, '4173');
     const config = JSON.parse(integrationConfig(info, 'mcp').text).mcpServers.openmotion;
+    assert.equal(info.name, 'OpenDesign');
+    assert.equal(info.kernelMode, 'v2');
+    assert.equal(info.mcpProfile, 'opendesign');
     assert.equal(config.env.MOTION_DATA_DIR, directory);
+    assert.equal(config.env.OPENDESIGN_MCP_KERNEL, 'v2');
     assert.ok(path.isAbsolute(config.command)); assert.ok(path.isAbsolute(config.args[1]));
     const messages = [
       { id: 1, method: 'initialize', params: { protocolVersion: '2025-11-25' } },
@@ -27,15 +31,26 @@ test('MCP connection configs launch the native tools in the exact workspace and 
       { id: 4, method: 'tools/call', params: { name: 'openmotion_list_templates', arguments: { category: 'builtin' } } },
       { id: 5, method: 'resources/read', params: { uri: 'openmotion://workflow/production/production' } },
     ];
-    const child = spawnSync(config.command, config.args, { cwd: tmpdir(), env: { ...process.env, ...config.env }, encoding: 'utf8', timeout: 10_000,
+    const cleanEnv = { ...process.env };
+    delete cleanEnv.OPENDESIGN_MCP_KERNEL;
+    const child = spawnSync(config.command, config.args, { cwd: tmpdir(), env: { ...cleanEnv, ...config.env }, encoding: 'utf8', timeout: 10_000,
       input: messages.map(message => JSON.stringify({ jsonrpc: '2.0', ...message })).join('\n') + '\n' });
     assert.equal(child.status, 0, child.stderr);
     const replies = child.stdout.trim().split('\n').map(line => JSON.parse(line));
 
-    assert.ok(replies[1].result.tools.some((tool: any) => tool.name === 'openmotion_edit_project'));
-    assert.ok(replies[2].result.resources.some((item: any) => item.uri === 'openmotion://workflow/production/start'));
+    assert.equal(replies[0].result.serverInfo.name, 'opendesign');
+    assert.ok(replies[1].result.tools.some((tool: any) => tool.name === 'opendesign_file_write'));
+    assert.ok(replies[2].result.resources.some((item: any) => item.uri === 'opendesign://workflow/motion/start'));
     assert.equal(replies[3].result.isError, true);
     assert.equal(JSON.parse(replies[4].result.contents[0].text).section, 'production');
+
+    const legacyChild = spawnSync(config.command, config.args, { cwd: tmpdir(), env: { ...cleanEnv, ...config.env, OPENDESIGN_MCP_KERNEL: 'legacy' }, encoding: 'utf8', timeout: 10_000,
+      input: messages.slice(0, 3).map(message => JSON.stringify({ jsonrpc: '2.0', ...message })).join('\n') + '\n' });
+    assert.equal(legacyChild.status, 0, legacyChild.stderr);
+    const legacyReplies = legacyChild.stdout.trim().split('\n').map(line => JSON.parse(line));
+    assert.equal(legacyReplies[0].result.serverInfo.name, 'openmotion');
+    assert.ok(legacyReplies[1].result.tools.some((tool: any) => tool.name === 'openmotion_edit_project'));
+    assert.ok(legacyReplies[2].result.resources.some((item: any) => item.uri === 'openmotion://workflow/production/start'));
     for (const host of ['codex', 'claude'] as const) {
       const command = manualConnection(info, host).split('\n')[0];
       const capture = spawnSync('/bin/sh', ['-c', `${host}() { printf '%s\\000' "$@"; }; ${command}`], { encoding: 'utf8', timeout: 5000 });

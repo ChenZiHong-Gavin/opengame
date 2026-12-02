@@ -72,6 +72,7 @@ export const I18N_EXTENSION_SOURCES: readonly I18nExtensionSource[] = [
   { kind: 'multi-locale-json', path: 'studio/src/i18n/game-feed-ui.json' },
   { kind: 'multi-locale-json', path: 'studio/src/i18n/game-publish-ui.json' },
   { kind: 'multi-locale-json', path: 'studio/src/i18n/game-leaderboard-ui.json' },
+  { kind: 'multi-locale-json', path: 'studio/src/i18n/game-share-guide-ui.json' },
   { kind: 'multi-locale-json', path: 'studio/src/i18n/super-agent-ui.json' },
   { kind: 'multi-locale-json', path: 'studio/src/i18n/campaign-ui.json' },
   { kind: 'multi-locale-json', path: 'studio/src/i18n/monetization-hooks-ui.json' },

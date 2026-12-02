@@ -40,6 +40,18 @@ export type WebPublishOptimizationSummary = {
   optimizedMediaCount: number;
 };
 
+export type WebPublishStats = {
+  plays: number;
+  uniquePlayers: number;
+  last7dPlays: number;
+  last7dUniquePlayers: number;
+  avgDurationSec: number | null;
+  mobileRatio: number | null;
+  errorCount: number;
+  lastPlayedAt: number | null;
+  updatedAt: number | null;
+};
+
 export type WebPublicationRecord = {
   schemaVersion: 1;
   targetKind: WebPublishTargetKind;
@@ -71,6 +83,10 @@ export type WebPublicationRecord = {
   contentFingerprint?: string;
   multiplayer?: boolean;
   sourceRevision: string;
+  /** Cached cloud play/view stats attached by share status lookups when available. */
+  stats?: WebPublishStats;
+  /** Local timestamp (ms) when `stats` was last refreshed from OpenDesign Cloud. */
+  statsFetchedAt?: number;
 };
 
 export type WebPublishStatusResponse = {
@@ -93,6 +109,10 @@ export type WebPublishStatusResponse = {
   /** Compatibility alias preserved for Design Studio consumers (= publications). */
   deployments: WebPublicationRecord[];
   active: WebPublicationRecord | null;
+  /** Present when an explicit remote refresh failed and locally cached status was returned instead. */
+  refreshFailed?: boolean;
+  /** Diagnostic message describing why a remote refresh failed, if any. */
+  refreshError?: string;
 };
 
 export type WebPublishListResponse = {

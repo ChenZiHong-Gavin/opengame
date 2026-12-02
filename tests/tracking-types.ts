@@ -1,5 +1,7 @@
 import { trackMotion } from '../studio/src/motion/tracking.ts';
 import { beginStudioIo } from '../studio/src/telemetry/ioRecovery.ts';
+import type { EventFields } from '../tracking/core.ts';
+import type { omEvents } from '../tracking/events.ts';
 
 // Compile-only calls: this function must never execute or emit events.
 function studioContract() {
@@ -58,3 +60,25 @@ function studioContract() {
   void trackMotion('ui_click', { page_name: 'settings', area: 'account', element: 'manage_subscription', entry_from: 'PRIVATE_ENTRY' });
 }
 void studioContract;
+
+type SuperAgentTurnResult = EventFields<typeof omEvents['super_agent_turn_result']>;
+// Compile-only: worker Super Agent turn results admit closed failure attribution and a code-only signature.
+function superAgentTurnResultContract() {
+  const base = {
+    runtime_kind: 'local-direct', engine: 'codex', permission_mode: 'auto', outcome: 'failed',
+    duration_ms: 1, tool_call_count: 0, approval_count: 0, artifact_count: 0,
+  } as const;
+  const attributed: SuperAgentTurnResult = {
+    ...base, error_code: 'TURN_FAILED', error_domain: 'user_env', error_detail: 'quota_exhausted', error_signature: 'exit_1',
+  };
+  const upstream: SuperAgentTurnResult = { ...base, error_code: 'NETWORK_ERROR', error_domain: 'external_upstream', error_detail: 'upstream_server_error' };
+  const context: SuperAgentTurnResult = { ...base, error_code: 'MODEL_ERROR', error_domain: 'client', error_detail: 'model_context_limit' };
+  // @ts-expect-error error_detail is a closed set; raw stderr text is not one.
+  const rawDetail: SuperAgentTurnResult = { ...base, error_detail: 'Invalid API key sk-123' };
+  // @ts-expect-error error_code is a closed set.
+  const rawCode: SuperAgentTurnResult = { ...base, error_code: 'RAW_STDERR' };
+  // @ts-expect-error The signature is a string code, not a number.
+  const numericSignature: SuperAgentTurnResult = { ...base, error_signature: 1 };
+  return [attributed, upstream, context, rawDetail, rawCode, numericSignature];
+}
+void superAgentTurnResultContract;

@@ -26,8 +26,18 @@ export function gameFields(game: GameCard) {
 }
 
 export function reportGameClick(area: GameArea, element: Click['element'], game?: GameCard | null,
-  extra: Pick<Click, 'game_option_kind' | 'game_view' | 'selected' | 'position' | 'filter_value'> = {}) {
+  extra: Pick<Click, 'game_option_kind' | 'game_view' | 'selected' | 'position' | 'filter_value' | 'collection_id' | 'hub_id'> = {}) {
   send('ui_click', { ...studio, area, element, ...(game ? gameFields(game) : {}), ...extra });
+}
+
+export function reportGameCollectionBannerView(collectionId: string) {
+  send('surface_view', {
+    ...studio,
+    area: 'game_market',
+    element: 'banner',
+    ...slugField('collection_id', collectionId),
+    ...slugField('hub_id', collectionId),
+  });
 }
 
 export type GameBrief = { genre: string | null; style: string | null; setting: string | null; orientation: 'landscape' | 'portrait'; multiplayer: boolean; playableAd: boolean; hasPrompt: boolean };
@@ -94,6 +104,25 @@ export function reportLeaderboardTabShown() {
 /** A board chip above the leaderboards was pressed to jump to that board. */
 export function reportLeaderboardChipClick(board: Leaderboard) {
   send('ui_click', { ...studio, area: 'game_leaderboard', element: 'collection_tab', leaderboard_id: board.id, leaderboard_data: board.data });
+}
+
+/** Inline Remix pressed directly on a leaderboard row. */
+export function reportLeaderboardRemix(board: Leaderboard, rank: number, game: GameCard) {
+  send('ui_click', { ...studio, area: 'game_leaderboard', element: 'remix_game', leaderboard_id: board.id, leaderboard_data: board.data, position: rank, ...gameFields(game) });
+}
+
+/** Region selector changed on the Leaderboards tab (slug id only, never free text). */
+export function reportLeaderboardRegionChange(region: string) {
+  send('ui_click', { ...studio, area: 'game_leaderboard', element: 'filter_option', ...slugField('filter_value', region) });
+}
+
+/** A blue-ocean gameplay opportunity row was used to seed an original game prompt (mechanic slug only, never prompts). */
+export function reportLeaderboardOpportunityClick(mechanicId: string, rank: number) {
+  send('ui_click', {
+    ...studio, area: 'game_leaderboard', element: 'try_prompt',
+    leaderboard_id: 'opportunities', leaderboard_data: 'live', position: rank,
+    ...slugField('filter_value', mechanicId),
+  });
 }
 
 /** The earnings news block in game info became visible; counts only, never names, amounts or links. */

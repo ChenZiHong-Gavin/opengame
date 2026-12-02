@@ -277,8 +277,9 @@ export async function resolveWebPublishTarget(
       throw new Error(`NOT_FOUND: Motion project "${targetId}" was not found`);
     }
     const scoped = rootStore.forProject(targetId);
+    const projectDir = scoped.projectDirectory;
     const entryPath = input.filePath?.trim() || 'index.html';
-    const entryStat = await stat(path.join(scoped.directory, entryPath)).catch(() => null);
+    const entryStat = await stat(path.join(projectDir, entryPath)).catch(() => null);
     const sourceRevision = `${project.openedAt ?? project.createdAt ?? 1}:${entryStat?.size ?? 0}:${entryStat?.mtimeMs ?? 0}`;
     return {
       kind: 'motion',
@@ -286,7 +287,7 @@ export async function resolveWebPublishTarget(
       title: input.title?.trim() || project.title || project.id,
       entryPath,
       sourceRevision,
-      sourcePath: scoped.directory,
+      sourcePath: projectDir,
     };
   }
 

@@ -517,6 +517,7 @@
   background: var(--motion-accent-hover);
 }
 
+:root[data-motion-studio]:not([data-theme="paper"]) .om-gf-recovery-btn.om-gf-recovery-btn[data-primary="true"],
 [data-theme="dark"] .om-gf-recovery-btn.om-gf-recovery-btn[data-primary="true"],
 .dark .om-gf-recovery-btn.om-gf-recovery-btn[data-primary="true"] {
   color: var(--motion-on-brand);
@@ -731,6 +732,7 @@
   background: var(--motion-accent-hover);
 }
 
+:root[data-motion-studio]:not([data-theme="paper"]) .om-gf-action-btn[data-variant="next"],
 [data-theme="dark"] .om-gf-action-btn[data-variant="next"],
 .dark .om-gf-action-btn[data-variant="next"] {
   color: var(--motion-on-brand);

@@ -35,17 +35,20 @@ import { ExploreShelf } from './ExploreShelf';
 import { TemplateGalleryCard, TemplatePoster, TopBrandsLabel } from './TemplateGalleryCard';
 import { MediaModelChoices } from './MediaModelChoices';
 import { useMediaCatalog } from './useMediaCatalog';
-import { destinationTarget, reportCreativeClick, type CreativeTarget } from './exploreTracking';
+import { destinationTarget, reportCreativeClick, reportExploreCollectionBannerView, type CreativeTarget } from './exploreTracking';
 import { skillCategoryId } from './pageTracking';
 import { optionId, send, slugField } from './reporting';
 import { ExploreDesignSection } from '../design/scenes/ExploreDesignSection';
 import type { DesignTabId } from '../design/scenes/DesignSceneTabs';
 import { scenarioDefinitions, type ScenarioId } from '../../../shared/scenarios';
+import { FableCollectionSpotlight } from './FableShowcasePrimitives';
+import { FABLE_5_2_HUB_ID } from './model-hubs/fableCollection';
 import { ScenarioHighlights } from './ScenarioHighlights';
 import './sceneDiscovery.css';
 
 type ExploreArea = Parameters<typeof reportCreativeClick>[1];
 const track = (area: ExploreArea, element: Parameters<typeof reportCreativeClick>[2], target: CreativeTarget = {}) => reportCreativeClick('explore', area, element, target);
+const reportExploreFableBannerView = () => reportExploreCollectionBannerView(FABLE_5_2_HUB_ID);
 /** Feed cards in the main feed report as explore_feed; cards inside a Studio section report that section as the collection. */
 const cardArea = (section: string): { area: ExploreArea; collection?: string } => section === 'feed' ? { area: 'explore_feed' } : { area: 'explore_collection', collection: section };
 
@@ -520,6 +523,15 @@ function ExploreCollection({ community, root, firstPages, blackFridayHero, ...pr
       {props.onStartScenario && props.onOpenScenarioHub && (
         <ScenarioHighlights onStartScenario={props.onStartScenario} onOpenHub={props.onOpenScenarioHub} />
       )}
+      <FableCollectionSpotlight
+        variant="explore"
+        active={active}
+        onImpression={reportExploreFableBannerView}
+        onOpen={() => {
+          reportCreativeClick('explore', 'explore_collection', 'open_collection', { collection: FABLE_5_2_HUB_ID });
+          props.onModelHub(FABLE_5_2_HUB_ID);
+        }}
+      />
       <ExploreHighlights onChooseStudio={onChooseStudio} onOpenBlackFriday={props.onOpenBlackFriday} />
       <GameStories onOpenGameStudio={openGameStudio} onBuildGameInSuperAgent={openGameInSuperAgent} />
       <ClaudeStories onClaude={example => props.onMcp('claude', example)} />

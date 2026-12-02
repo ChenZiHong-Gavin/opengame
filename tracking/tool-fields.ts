@@ -20,8 +20,40 @@ const actionSets = {
   openmotion_design_project: ['create', 'list', 'get', 'rename', 'duplicate', 'trash', 'restore', 'delete', 'open', 'open_in', 'export', 'import', 'deploy', 'deploy_status', 'unpublish'],
   openmotion_design_edit: ['read_file', 'write', 'list_versions', 'restore_version', 'import_asset'],
   openmotion_design_comments: ['list', 'create', 'update', 'delete'],
+  // OpenDesign Kernel v2 tools
+  opendesign_discover: ['list', 'describe', 'quote'],
+  opendesign_catalog: ['list', 'search', 'get'],
+  opendesign_project_read: ['list', 'get', 'versions'],
+  opendesign_asset_read: ['list', 'get', 'read', 'brand_kit_list', 'brand_kit_get'],
+  opendesign_verify: ['validate', 'playtest', 'simulate', 'lint', 'info', 'check'],
+  opendesign_project_write: ['create', 'update_meta', 'set_status', 'duplicate', 'archive', 'restore', 'restore_version'],
+  opendesign_file_write: ['write', 'import_asset'],
+  opendesign_asset_write: ['import', 'update', 'acquire_catalog', 'brand_kit_write'],
+  opendesign_studio_action: ['capture_cover', 'trailer', 'comments', 'export', 'import', 'open_in', 'canvas', 'captions', 'work_round', 'archive'],
+  opendesign_capability_run: ['run'],
+  opendesign_job_read: ['list', 'status'],
+  opendesign_job_write: ['cancel', 'retry_save', 'resume'],
+  opendesign_publish: ['publish', 'deploy', 'deploy_status', 'unpublish', 'list', 'status', 'set_appid', 'confirm', 'confirm_upload', 'ip_check', 'preview', 'upload'],
 } as const;
-const targets = ['project', 'templates', 'providers'] as const;
+const targets = [
+  'project', 'templates', 'providers',
+  'studios', 'capabilities', 'models', 'automation', 'workspace',
+  'cloud_web', 'local_market', 'wechat_minigame',
+  'artifact', 'workspace_surface',
+] as const;
+export const mcpKernelVersions = ['v1', 'v2'] as const;
+export type McpKernelVersion = typeof mcpKernelVersions[number];
+export const kernelStudioIds = ['game', 'design', 'motion', 'media'] as const;
+export type KernelStudioId = typeof kernelStudioIds[number];
+export const mcpCallerSurfaces = ['external_mcp', 'studio_super_agent', 'studio_asset_chat'] as const;
+export type McpCallerSurface = typeof mcpCallerSurfaces[number];
+export function normalizeMcpCallerSurface(raw: unknown): McpCallerSurface | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const normalized = raw.trim().toLowerCase();
+  return (mcpCallerSurfaces as readonly string[]).includes(normalized)
+    ? normalized as McpCallerSurface
+    : undefined;
+}
 export const capabilityExecutorKinds = ['model', 'prompt-preset', 'dedicated-model', 'service', 'script'] as const;
 export const mediaModalities = ['image', 'video', 'audio', '3d'] as const;
 export type MediaTelemetryModality = typeof mediaModalities[number];
@@ -55,7 +87,7 @@ export const mediaGenerationRejectionCategories = [
 export type MediaGenerationRejectionCategory = typeof mediaGenerationRejectionCategories[number];
 export const mediaGenerationRejectionReasons = [
   'INVALID_PROMPT', 'INVALID_PARAMETERS', 'INVALID_MODE', 'INVALID_DESTINATION', 'INVALID_USAGE',
-  'INVALID_IDEMPOTENCY_KEY', 'IDEMPOTENCY_CONFLICT', 'PROJECT_NOT_FOUND', 'PROJECT_NOT_OPEN',
+  'INVALID_IDEMPOTENCY_KEY', 'IDEMPOTENCY_CONFLICT', 'REQUEST_IN_PROGRESS', 'PROJECT_NOT_FOUND', 'PROJECT_NOT_OPEN',
   'STUDIO_NOT_OPEN', 'NATIVE_RUNTIME_MISSING',
   'CAPABILITY_NOT_FOUND', 'CAPABILITY_COMING_SOON', 'CAPABILITY_DEPRECATED', 'CAPABILITY_CHANNEL_DISABLED',
   'CAPABILITY_UNAVAILABLE', 'CAPABILITY_MODEL_INCOMPATIBLE',
@@ -115,8 +147,45 @@ export const mediaGenerationResolutions = [
 ] as const;
 export type MediaGenerationResolution = typeof mediaGenerationResolutions[number];
 export const superAgentErrorCodes = [
-  'ABORTED', 'INTERRUPTED', 'TIMEOUT', 'AUTH_ERROR', 'RATE_LIMITED', 'RUNTIME_UNAVAILABLE', 'TURN_FAILED',
+  'ABORTED', 'INTERRUPTED', 'TIMEOUT', 'AUTH_ERROR', 'RATE_LIMITED', 'RUNTIME_UNAVAILABLE',
+  'SPAWN_FAILED', 'PROCESS_EXITED', 'NETWORK_ERROR', 'MODEL_ERROR', 'PROTOCOL_ERROR',
+  'TURN_FAILED',
 ] as const;
+export type SuperAgentErrorCode = typeof superAgentErrorCodes[number];
+export const superAgentFailedStages = [
+  'resolve', 'spawn', 'initialize', 'session', 'turn', 'finalize',
+] as const;
+export type SuperAgentFailedStage = typeof superAgentFailedStages[number];
+
+export const superAgentErrorDomains = [
+  'client', 'user_env', 'external_upstream', 'user_cancelled', 'unknown',
+] as const;
+export type SuperAgentErrorDomain = typeof superAgentErrorDomains[number];
+
+export const superAgentErrorDetails = [
+  'user_aborted',
+  'process_interrupted',
+  'turn_timeout',
+  'workspace_routing',
+  'auth_rejected',
+  'malformed_model_response',
+  'model_stream_closed',
+  'low_memory',
+  'cli_incompatible',
+  'rate_limited',
+  'upstream_overloaded',
+  'upstream_proxy_error',
+  'network_transport',
+  'local_env_broken',
+  'cli_launch_failed',
+  'thread_lock_conflict',
+  'runtime_unavailable',
+  'quota_exhausted',
+  'upstream_server_error',
+  'model_context_limit',
+  'unknown',
+] as const;
+export type SuperAgentErrorDetail = typeof superAgentErrorDetails[number];
 
 // Mirror of `defaultCapabilities.map(c => c.id)` in `shared/capability-registry.ts` (kept local for Studio/WebMCP bundle isolation; pinned by tests).
 export const approvedCapabilityIds = [
@@ -245,38 +314,311 @@ export const toolDimensions = {
   fallback_raw_model: 'boolean',
 } as const;
 
+function normalizeKernelStudio(raw: unknown): KernelStudioId | undefined {
+  return typeof raw === 'string' && (kernelStudioIds as readonly string[]).includes(raw)
+    ? raw as KernelStudioId
+    : undefined;
+}
+
+/**
+ * Resolve the bounded Studio dimension (`game | design | motion | media`) for both
+ * OpenDesign Kernel v2 tools and legacy v1 tools.
+ */
+function isMotionExportJobResult(tool: string, args: Record<string, unknown>, value: Record<string, unknown>): boolean {
+  if (value.kind === 'motion_export') return true;
+  if (tool === 'opendesign_job_write' && args.action === 'cancel') {
+    const job = value.job && typeof value.job === 'object' && !Array.isArray(value.job)
+      ? value.job as Record<string, unknown>
+      : undefined;
+    if (typeof value.projectId === 'string' && !(job && 'modality' in job)) return true;
+  }
+  return false;
+}
+
+export function resolveKernelToolStudioId(tool: string, input: unknown, result?: unknown): KernelStudioId | undefined {
+  const args = input && typeof input === 'object' && !Array.isArray(input)
+    ? input as Record<string, unknown>
+    : {};
+  const value = result && typeof result === 'object' && !Array.isArray(result)
+    ? result as Record<string, unknown>
+    : {};
+  if (!tool.startsWith('opendesign_')) {
+    if (/^(?:openmotion|motion)_game_/.test(tool)) return 'game';
+    if (/^(?:openmotion|motion)_design_/.test(tool)) return 'design';
+    if (/^(?:openmotion|motion)_(?:capability_|job_manage|asset_manage|assets|assets_use|media_use)/.test(tool)) return 'media';
+    if (/^(?:openmotion|motion)_(?:create_project|get_project|edit_project|import_assets|export_request|export_cancel|list_versions|restore_version|project_archive|manage_project|show_video)$/.test(tool)) {
+      return 'motion';
+    }
+    return undefined;
+  }
+  const explicit = normalizeKernelStudio(args.studio) ?? normalizeKernelStudio(value.studio);
+  if (explicit) return explicit;
+  if (tool === 'opendesign_discover') {
+    if (args.target === 'studios') return normalizeKernelStudio(args.id);
+    if (args.target === 'capabilities' || args.target === 'providers' || args.target === 'models') return 'media';
+    return undefined;
+  }
+  if (tool === 'opendesign_catalog') {
+    if (args.kind === 'models_2d' || args.kind === 'models_3d') return 'media';
+    if (args.kind === 'design_systems') return 'design';
+    if (args.kind === 'workflows' && typeof args.id === 'string') {
+      const domain = args.id.split('/')[0];
+      if (domain === 'video' || domain === 'production') return 'motion';
+      return normalizeKernelStudio(domain);
+    }
+    return undefined;
+  }
+  if (tool === 'opendesign_capability_run' || tool === 'opendesign_asset_read' || tool === 'opendesign_asset_write') {
+    return 'media';
+  }
+  if (tool === 'opendesign_job_read' || tool === 'opendesign_job_write') {
+    if (isMotionExportJobResult(tool, args, value)) return 'motion';
+    const ambiguousJobLookup = typeof args.jobId === 'string' && args.jobId.length > 0
+      && ((tool === 'opendesign_job_read' && args.action === 'status')
+        || (tool === 'opendesign_job_write' && args.action === 'cancel'));
+    if (ambiguousJobLookup && (result === undefined || 'error' in value)) return undefined;
+    return 'media';
+  }
+  if (tool === 'opendesign_publish') {
+    if (args.target === 'local_market' || args.target === 'wechat_minigame') return 'game';
+    const params = args.params && typeof args.params === 'object' && !Array.isArray(args.params)
+      ? args.params as Record<string, unknown>
+      : undefined;
+    return normalizeKernelStudio(params?.targetKind);
+  }
+  if (tool === 'opendesign_present') {
+    if (args.target === 'artifact' && args.assetId) return 'media';
+    if (args.target === 'artifact' && args.sessionId && !args.projectId) return 'motion';
+    return undefined;
+  }
+  if (tool === 'opendesign_show_video') return 'motion';
+  return undefined;
+}
+
+/**
+ * Plan A canonical semantic mapping for OpenDesign Kernel v2 tools.
+ * Maps `(opendesign_*, studio, action/verifier/target)` onto the canonical atomic `motion_*`
+ * telemetry `tool_name` so cross-version funnels, stability matrices, heavy/fast P95 buckets,
+ * host attribution, and MCP path charts stay continuous across v1 and v2 while `raw_tool_name`,
+ * `kernel_version`, and `studio_id` preserve exact v2 wire visibility.
+ * Falls back to the raw `opendesign_*` tool name whenever no unambiguous atomic mapping exists
+ * (e.g., validation failures before `studio` is supplied, `opendesign_automation`, or `cloud_web`).
+ */
+export function resolveCanonicalMcpToolName(rawTool: string, input: unknown, result?: unknown): string {
+  if (!rawTool.startsWith('opendesign_')) return rawTool;
+  const args = input && typeof input === 'object' && !Array.isArray(input)
+    ? input as Record<string, unknown>
+    : {};
+  const value = result && typeof result === 'object' && !Array.isArray(result)
+    ? result as Record<string, unknown>
+    : {};
+  const studio = normalizeKernelStudio(args.studio);
+  const action = typeof args.action === 'string' ? args.action : undefined;
+  const target = typeof args.target === 'string' ? args.target : undefined;
+  const kind = typeof args.kind === 'string' ? args.kind : undefined;
+  const verifier = typeof args.verifier === 'string' ? args.verifier : undefined;
+
+  switch (rawTool) {
+    case 'opendesign_discover':
+      return 'motion_capability_discover';
+    case 'opendesign_capability_run':
+      return 'motion_capability_run';
+    case 'opendesign_asset_read':
+    case 'opendesign_asset_write':
+      return 'motion_asset_manage';
+    case 'opendesign_job_read':
+      return 'motion_job_manage';
+    case 'opendesign_job_write':
+      return action === 'cancel' && (studio === 'motion' || isMotionExportJobResult(rawTool, args, value))
+        ? 'motion_export_cancel'
+        : 'motion_job_manage';
+    case 'opendesign_show_video':
+      return 'motion_show_video';
+    case 'opendesign_show_templates':
+      return 'motion_show_template_recommendations';
+    case 'opendesign_catalog': {
+      if (kind === 'design_systems') return 'motion_design_catalog';
+      if (kind === 'models_2d' || kind === 'models_3d') return 'motion_asset_manage';
+      if (kind === 'templates') {
+        if (studio === 'design') return 'motion_design_catalog';
+        if (action === 'get') return 'motion_get_template';
+        if (action === 'list' || action === 'search') return 'motion_list_templates';
+      }
+      if (kind === 'skills') {
+        if (studio === 'design') return 'motion_design_catalog';
+        if (action === 'get') return 'motion_get_skill';
+        if (action === 'list' || action === 'search') return 'motion_list_skills';
+      }
+      return rawTool;
+    }
+    case 'opendesign_project_read': {
+      if (studio === 'game') return 'motion_game_get';
+      if (studio === 'design') return action === 'versions' ? 'motion_design_edit' : 'motion_design_project';
+      if (studio === 'motion') return action === 'versions' ? 'motion_list_versions' : 'motion_get_project';
+      return rawTool;
+    }
+    case 'opendesign_file_read': {
+      const hasPath = typeof args.path === 'string' && args.path.length > 0;
+      if (studio === 'game') return hasPath ? 'motion_game_read_file' : 'motion_game_get';
+      if (studio === 'design') return hasPath ? 'motion_design_edit' : 'motion_design_project';
+      if (studio === 'motion') return 'motion_get_project';
+      return rawTool;
+    }
+    case 'opendesign_verify': {
+      if (studio === 'game') {
+        if (verifier === 'validate') return 'motion_game_validate';
+        if (verifier === 'playtest') return 'motion_game_playtest';
+        if (verifier === 'simulate') return 'motion_game_simulate';
+      }
+      if (studio === 'motion' && (verifier === 'lint' || verifier === 'info')) return 'motion_get_project';
+      if (studio === 'design' && verifier === 'check') return 'motion_design_project';
+      return rawTool;
+    }
+    case 'opendesign_project_write': {
+      if (studio === 'game') {
+        if (action === 'create' || action === 'duplicate') return 'motion_game_create';
+        if (action === 'update_meta') return 'motion_game_update_meta';
+        if (action === 'set_status') return 'motion_game_set_status';
+        return rawTool;
+      }
+      if (studio === 'design') {
+        return action === 'restore_version' ? 'motion_design_edit' : 'motion_design_project';
+      }
+      if (studio === 'motion') {
+        if (action === 'create') return 'motion_create_project';
+        if (action === 'restore_version') return 'motion_restore_version';
+        if (action === 'update_meta' || action === 'duplicate' || action === 'archive' || action === 'restore') {
+          return 'motion_manage_project';
+        }
+      }
+      return rawTool;
+    }
+    case 'opendesign_file_write': {
+      if (studio === 'game' && action === 'write') return 'motion_game_write_files';
+      if (studio === 'design' && (action === 'write' || action === 'import_asset')) return 'motion_design_edit';
+      if (studio === 'motion') {
+        if (action === 'write') return 'motion_edit_project';
+        if (action === 'import_asset') {
+          return Array.isArray(args.items) && args.items.length > 0 ? 'motion_import_assets' : 'motion_asset_manage';
+        }
+      }
+      return rawTool;
+    }
+    case 'opendesign_studio_action': {
+      if (studio === 'game') {
+        if (action === 'capture_cover') return 'motion_game_capture_cover';
+        if (action === 'trailer') return 'motion_game_trailer';
+      }
+      if (studio === 'design') {
+        if (action === 'comments') return 'motion_design_comments';
+        if (action === 'export' || action === 'import' || action === 'open_in') return 'motion_design_project';
+      }
+      if (studio === 'motion') {
+        if (action === 'export') return 'motion_export_request';
+        if (action === 'canvas') return 'motion_edit_project';
+        if (action === 'work_round') return 'motion_open_preview';
+        if (action === 'archive') return 'motion_project_archive';
+      }
+      return rawTool;
+    }
+    case 'opendesign_publish': {
+      if (target === 'local_market') return 'motion_game_publish';
+      if (target === 'wechat_minigame') return 'motion_game_wechat';
+      if (target === 'cloud_web' && studio === 'design' && typeof args.projectId === 'string' && args.projectId.length > 0) {
+        return 'motion_design_project';
+      }
+      return rawTool;
+    }
+    case 'opendesign_present': {
+      if (target === 'workspace_surface') return 'motion_open_preview';
+      if (target === 'artifact') {
+        if (typeof args.assetId === 'string' && args.assetId.length > 0) return 'motion_asset_manage';
+        if (studio === 'design') return 'motion_design_project';
+        if (studio === 'game' || studio === 'motion' || (typeof args.sessionId === 'string' && args.sessionId.length > 0)) {
+          return 'motion_open_preview';
+        }
+      }
+      return rawTool;
+    }
+    default:
+      return rawTool;
+  }
+}
+
 export function toolInputFields(tool: string, input: unknown) {
   const args = input && typeof input === 'object' && !Array.isArray(input)
-    ? input as { action?: unknown; target?: unknown; modality?: unknown; capabilityId?: unknown; dryRun?: unknown; model?: unknown; templateId?: unknown; copyAttemptId?: unknown; templateEntry?: unknown }
+    ? input as {
+      action?: unknown;
+      verifier?: unknown;
+      target?: unknown;
+      kind?: unknown;
+      id?: unknown;
+      params?: unknown;
+      modality?: unknown;
+      capabilityId?: unknown;
+      dryRun?: unknown;
+      model?: unknown;
+      templateId?: unknown;
+      copyAttemptId?: unknown;
+      templateEntry?: unknown;
+    }
     : {};
+  const params = args.params && typeof args.params === 'object' && !Array.isArray(args.params)
+    ? args.params as { subAction?: unknown; action?: unknown; command?: unknown }
+    : undefined;
   const actions: readonly typeof toolDimensions.action[number][] = Object.hasOwn(actionSets, tool) ? actionSets[tool as keyof typeof actionSets] : [];
   const defaultAction =
     tool === 'openmotion_export_request'
       ? 'request'
       : tool === 'openmotion_open_preview'
         ? 'open'
-        : tool === 'openmotion_capability_run'
+        : tool === 'openmotion_capability_run' || tool === 'opendesign_capability_run'
           ? 'run'
-          : undefined;
-  const action = actions.find(value => value === (args.action === undefined ? defaultAction : args.action));
+          : tool === 'opendesign_discover'
+            ? 'list'
+            : tool === 'opendesign_publish' && args.target === 'local_market'
+              ? 'publish'
+              : tool === 'opendesign_publish' && args.target === 'cloud_web'
+                ? 'publish'
+                : undefined;
+  const rawAction =
+    tool === 'opendesign_verify'
+      ? args.verifier
+      : tool === 'opendesign_publish'
+        ? (args.action ?? params?.subAction ?? params?.action ?? params?.command ?? defaultAction)
+        : (args.action === undefined ? defaultAction : args.action);
+  const action = actions.find(value => value === rawAction);
   const target = tool === 'openmotion_open_preview'
-    ? targets.find(value => value === (args.target === undefined ? 'project' : args.target)) : undefined;
+    ? targets.find(value => value === (args.target === undefined ? 'project' : args.target))
+    : (tool === 'opendesign_discover' || tool === 'opendesign_publish' || tool === 'opendesign_present')
+      ? targets.find(value => value === args.target)
+      : undefined;
   const supportsModality = tool === 'openmotion_media_use'
     || tool === 'openmotion_assets_use'
     || tool === 'openmotion_assets'
     || tool === 'openmotion_capability_run'
     || tool === 'openmotion_capability_discover'
-    || tool === 'openmotion_open_preview';
+    || tool === 'openmotion_open_preview'
+    || tool === 'opendesign_capability_run'
+    || tool === 'opendesign_discover'
+    || tool === 'opendesign_asset_read';
   const modality = supportsModality ? mediaModalities.find(value => value === args.modality) : undefined;
   const supportsCapability = tool === 'openmotion_capability_run'
     || tool === 'openmotion_capability_discover'
-    || tool === 'openmotion_assets_use';
-  const capability_id = supportsCapability ? safeCapabilityId(args.capabilityId) : undefined;
-  const dry_run = tool === 'openmotion_capability_run' && typeof args.dryRun === 'boolean' ? args.dryRun : undefined;
-  const fallback_raw_model = tool === 'openmotion_capability_run' && !capability_id && typeof args.model === 'string' && args.model.trim().length > 0
+    || tool === 'openmotion_assets_use'
+    || tool === 'opendesign_capability_run'
+    || (tool === 'opendesign_discover' && args.target === 'capabilities');
+  const capabilitySource = tool === 'opendesign_discover' ? args.id : args.capabilityId;
+  const capability_id = supportsCapability ? safeCapabilityId(capabilitySource) : undefined;
+  const isCapRun = tool === 'openmotion_capability_run' || tool === 'opendesign_capability_run';
+  const dry_run = isCapRun && typeof args.dryRun === 'boolean' ? args.dryRun : undefined;
+  const fallback_raw_model = isCapRun && !capability_id && typeof args.model === 'string' && args.model.trim().length > 0
     ? true : undefined;
-  const templateRead = tool === 'openmotion_get_template' || tool === 'motion_get_template';
-  const templateId = templateRead && typeof args.templateId === 'string' && /^[A-Za-z0-9_.-]{1,100}$/.test(args.templateId) ? args.templateId : undefined;
+  const templateRead = tool === 'openmotion_get_template'
+    || tool === 'motion_get_template'
+    || (tool === 'opendesign_catalog' && args.kind === 'templates' && args.action === 'get');
+  const rawTemplateId = tool === 'opendesign_catalog' ? args.id : args.templateId;
+  const templateId = templateRead && typeof rawTemplateId === 'string' && /^[A-Za-z0-9_.-]{1,100}$/.test(rawTemplateId) ? rawTemplateId : undefined;
   const copyAttemptId = templateRead && typeof args.copyAttemptId === 'string' && uuid.test(args.copyAttemptId) ? args.copyAttemptId : undefined;
   const templateEntry = templateRead ? templateEntries.find(value => value === args.templateEntry) : undefined;
   return {
@@ -293,7 +635,7 @@ export function toolInputFields(tool: string, input: unknown) {
 
 export function toolResultFields(tool: string, input: unknown, result: unknown) {
   const args = input && typeof input === 'object' && !Array.isArray(input)
-    ? input as { capabilityId?: unknown; model?: unknown; modality?: unknown }
+    ? input as { capabilityId?: unknown; id?: unknown; target?: unknown; model?: unknown; modality?: unknown }
     : {};
   const value = result && typeof result === 'object' && !Array.isArray(result)
     ? result as { capabilityId?: unknown; executorKind?: unknown; dryRun?: unknown; modality?: unknown; job?: { modality?: unknown } }
@@ -303,17 +645,25 @@ export function toolResultFields(tool: string, input: unknown, result: unknown) 
     || tool === 'openmotion_assets'
     || tool === 'openmotion_capability_run'
     || tool === 'openmotion_capability_discover'
-    || tool === 'openmotion_job_manage';
+    || tool === 'openmotion_job_manage'
+    || tool === 'opendesign_capability_run'
+    || tool === 'opendesign_discover'
+    || tool === 'opendesign_job_read'
+    || tool === 'opendesign_job_write'
+    || tool === 'opendesign_asset_read';
   const modality = supportsModality
     ? mediaModalities.find(m => m === (value.modality ?? value.job?.modality ?? args.modality))
     : undefined;
-  if (tool !== 'openmotion_capability_run' && tool !== 'openmotion_capability_discover') {
+  const isCapRun = tool === 'openmotion_capability_run' || tool === 'opendesign_capability_run';
+  const isCapDiscover = tool === 'openmotion_capability_discover' || (tool === 'opendesign_discover' && args.target === 'capabilities');
+  if (!isCapRun && !isCapDiscover) {
     return modality ? { modality } : {};
   }
-  const capability_id = safeCapabilityId(value.capabilityId ?? args.capabilityId);
+  const capabilitySource = tool === 'opendesign_discover' ? (value.capabilityId ?? args.id) : (value.capabilityId ?? args.capabilityId);
+  const capability_id = safeCapabilityId(capabilitySource);
   const executor_kind = capabilityExecutorKinds.find(kind => kind === value.executorKind);
   const dry_run = typeof value.dryRun === 'boolean' ? value.dryRun : undefined;
-  const fallback_raw_model = tool === 'openmotion_capability_run'
+  const fallback_raw_model = isCapRun
     ? (!capability_id && typeof args.model === 'string' && args.model.trim().length > 0)
     : undefined;
   return {
@@ -505,6 +855,9 @@ export function mediaGenerationError(error: unknown, phase?: string): MediaGener
   ) return 'PROVIDER_UNAVAILABLE';
   if (upstreamCode === 'unauthorized' || upstreamCode === 'codex_proxy_auth_required' || upstreamCode === 'codex_auth_required' || status === 401) return 'AUTH_REJECTED';
   if (upstreamCode === 'codex_invalid_output') return 'INVALID_MEDIA';
+  // Structured Codex empty-output exit takes precedence over free-text heuristics (auth/quota/safety
+  // failures from Codex are structurally encoded at the adapter boundary via codexDetailUpstreamCode).
+  if (upstreamCode === 'codex_empty_output') return 'EMPTY_OUTPUT';
   if (upstreamCode === 'invalid_request' || upstreamCode === 'asset_too_large' || upstreamCode === 'unsupported_media_type') return 'INVALID_REQUEST';
   const explicitSafetyRejection = isExplicitSafetyRejectionText(text);
   const allowLooseSafetyText = status === undefined && !isSafetyOutageText(lower)
@@ -541,7 +894,7 @@ export function mediaGenerationError(error: unknown, phase?: string): MediaGener
   if (lower.includes('configuration changed') || lower.includes('origin changed') || lower.includes('account changed')) return 'CONFIG_CHANGED';
   if (lower.includes('no longer available') || lower.includes('unavailable')) return 'PROVIDER_UNAVAILABLE';
   if (lower.includes('worker stopped') || lower.includes('interrupted')) return 'WORKER_INTERRUPTED';
-  if (upstreamCode === 'codex_empty_output' || lower.includes('returned no media') || lower.includes('returned no images') || lower.includes('returned no generated image') || lower.includes('without media output')) return 'EMPTY_OUTPUT';
+  if (lower.includes('returned no media') || lower.includes('returned no images') || lower.includes('returned no generated image') || lower.includes('without media output')) return 'EMPTY_OUTPUT';
   if (lower.includes('unsupported media') || lower.includes('could not be decoded') || lower.includes('did not return valid')) return 'INVALID_MEDIA';
   if (lower.includes('download')) return 'DOWNLOAD_FAILED';
   if (causeKind === 'network' || lower.includes('fetch failed') || isTerminatedTransportText(lower) || lower.includes('premature close') || lower.includes('other side closed') || lower.includes('econnreset') || lower.includes('enotfound') || lower.includes('econnrefused') || lower.includes('socket hang up') || lower.includes('public dns') || lower.includes('check your connection')) return 'NETWORK_ERROR';
@@ -574,16 +927,235 @@ export function mediaGenerationErrorCategory(
   return 'upstream_error';
 }
 
-export function superAgentError(error: unknown, cancelled = false): typeof superAgentErrorCodes[number] {
+export type SuperAgentErrorAttribution = {
+  error_code: SuperAgentErrorCode;
+  error_domain: SuperAgentErrorDomain;
+  error_detail: SuperAgentErrorDetail;
+};
+
+const superAgentMalformedResponse = /malformed_response|invalid_tool_arguments|tool input is invalid json|tool call.{0,150}expected.{0,150}json|function\.arguments.{0,100}(?:must be|invalid|is not|should be)/;
+const superAgentClosedModelStream = /stream_closed|stream ended before message_stop|stream disconnected before completion/;
+const superAgentIncompatibleCli = /flags? provided but not defined|(?:unknown|unrecognized|unsupported) (?:flag|option)|requires git-bash|needs a cli version that supports/;
+const superAgentSpawnError = /spawn (?:einval|eacces|enoent|eperm|enoexec|enametoolong|unknown)\b|could not start agent process|unsupported cli shim|not a standard npm\/pnpm wrapper/;
+
+const superAgentQuotaExhausted = /usage limit|credit balance|insufficient_quota|insufficient (?:balance|credits?|funds)|out of credits|quota exceeded|exceeded your (?:current )?quota|\b402\b|payment required/;
+const superAgentContextLimit = /context length|context_length|context window|prompt is too long|max_tokens|turn limit|maximum context/;
+// 5xx other than 502/503/504, which stay network/proxy failures.
+const superAgentUpstreamServerError = /(?:api error|status(?: code)?|http(?: status)?)[ :]+5(?:0[015-9]|[1-9][0-9])\b|internal server error/;
+
+/** Structured process / protocol facts attached by Agent adapters (never derived from free text). */
+function superAgentErrorProp(reported: Error | undefined, key: 'exitCode' | 'exitSignal' | 'rpcCode'): unknown {
+  for (const item of [reported, reported?.cause]) {
+    if (item && typeof item === 'object' && key in item) return (item as Record<string, unknown>)[key];
+  }
+  return undefined;
+}
+
+function superAgentErrorFields(error: unknown) {
+  const reported = error instanceof Error ? error : undefined;
+  const source = reported?.cause instanceof Error ? reported.cause : reported;
+  const rawCode = source && 'code' in source && typeof source.code === 'string' ? source.code : '';
+  const status = source && 'status' in source && typeof source.status === 'number' ? source.status : undefined;
+  const message = reported?.message ?? (typeof error === 'string' ? error : '');
+  const exitCodeRaw = superAgentErrorProp(reported, 'exitCode');
+  const exitSignalRaw = superAgentErrorProp(reported, 'exitSignal');
+  const rpcCodeRaw = superAgentErrorProp(reported, 'rpcCode');
+  const exitCode = Number.isSafeInteger(exitCodeRaw) && exitCodeRaw !== 0 ? exitCodeRaw as number : undefined;
+  const exitSignal = typeof exitSignalRaw === 'string' && /^SIG[A-Z0-9]{1,12}$/.test(exitSignalRaw) ? exitSignalRaw : undefined;
+  const rpcCode = Number.isSafeInteger(rpcCodeRaw) ? rpcCodeRaw as number : undefined;
+  return { rawCode: rawCode.toUpperCase(), text: message.toLowerCase(), status, exitCode, exitSignal, rpcCode };
+}
+
+/**
+ * A bounded, privacy-safe fingerprint of a Super Agent failure built only from structured codes:
+ * JSON-RPC error code, HTTP status, errno code or process exit code/signal. Never contains message text,
+ * prompts, paths or secrets. Returns undefined when the failure carries none of these facts.
+ */
+export function superAgentErrorSignature(error: unknown): string | undefined {
+  const { rawCode, status, text, exitCode, exitSignal, rpcCode } = superAgentErrorFields(error);
+  if (rpcCode !== undefined && rpcCode >= -99_999 && rpcCode <= 99_999) return `rpc_${rpcCode}`;
+  const httpStatus = status !== undefined && status >= 400 && status <= 599
+    ? status
+    : Number(/(?:api error|status(?: code)?|http(?: status)?|error)[ :]+([45][0-9]{2})\b/.exec(text)?.[1] ?? NaN);
+  if (Number.isInteger(httpStatus) && httpStatus >= 400 && httpStatus <= 599) return `http_${httpStatus}`;
+  if (/^E[A-Z0-9_]{2,30}$/.test(rawCode)) return `errno_${rawCode}`;
+  if (exitCode !== undefined && exitCode >= -2_147_483_648 && exitCode <= 4_294_967_295) return `exit_${exitCode}`;
+  if (exitSignal) return `signal_${exitSignal}`;
+  return undefined;
+}
+
+const superAgentModelUnavailable = /\bmodel\b[^\n]{0,60}\b(?:not found|does not exist|unavailable)\b/i;
+
+function isEarlySuperAgentNetworkError(rawCode: string, status: number | undefined, text: string): boolean {
+  return rawCode === 'ECONNRESET'
+    || rawCode === 'ECONNREFUSED'
+    || rawCode === 'ECONNABORTED'
+    || rawCode === 'ENOTFOUND'
+    || rawCode === 'EAI_AGAIN'
+    || rawCode === 'NETWORK_ERROR'
+    || rawCode === 'STREAM_CLOSED'
+    || status === 502 || status === 503 || status === 504
+    || /http(?: status)?[ :]+50[234]\b|\b50[234]\s+(?:bad gateway|service unavailable|gateway time-?out)\b/i.test(text)
+    || text.includes('econnreset')
+    || text.includes('econnrefused')
+    || text.includes('econnaborted')
+    || text.includes('enotfound')
+    || text.includes('socket hang up')
+    || text.includes('fetch failed')
+    || superAgentClosedModelStream.test(text);
+}
+
+export function superAgentError(error: unknown, cancelled = false): SuperAgentErrorCode {
   if (cancelled) return 'ABORTED';
-  const text = (error instanceof Error ? error.message : typeof error === 'string' ? error : '').toLowerCase();
-  if (text.includes('abort') || text.includes('cancel')) return 'ABORTED';
+  const { rawCode, status, text, exitCode, exitSignal, rpcCode } = superAgentErrorFields(error);
+  // JSON-RPC -32000 is a generic implementation-defined server error (agents use it for auth, missing sessions and
+  // more), so it is reported only through error_signature and never decides the category on its own.
+  // Classify explicit transport/gateway network failures before generic "abort" wording so
+  // errors like "ECONNRESET: request aborted" or "HTTP 502: aborted" are not miscounted as user aborts.
+  if (isEarlySuperAgentNetworkError(rawCode, status, text)) return 'NETWORK_ERROR';
+  if (text.includes('abort') || text.includes('cancel') || text.includes('conversation stopped')) return 'ABORTED';
   if (text.includes('restart') || text.includes('interrupted')) return 'INTERRUPTED';
-  if (text.includes('timeout') || text.includes('timed out')) return 'TIMEOUT';
-  if (text.includes('401') || text.includes('403') || text.includes('auth') || text.includes('login') || text.includes('credential') || text.includes('api key')) return 'AUTH_ERROR';
-  if (text.includes('429') || text.includes('rate limit') || text.includes('quota')) return 'RATE_LIMITED';
-  if (text.includes('bridge') || text.includes('offline') || text.includes('unavailable') || text.includes('not installed') || text.includes('not found')) return 'RUNTIME_UNAVAILABLE';
+  if (text.includes('timeout') || text.includes('timed out') || rawCode === 'ETIMEDOUT') return 'TIMEOUT';
+  if (/\b401\b/.test(text) || /\b403\b/.test(text) || text.includes('auth') || text.includes('login') || text.includes('sign in to') || text.includes('please sign in') || text.includes('credential') || text.includes('api key') || text.includes('unauthorized') || text.includes('expired token')) return 'AUTH_ERROR';
+  if (/\b429\b/.test(text) || text.includes('rate limit') || text.includes('too many requests') || text.includes('quota') || text.includes('high demand')) return 'RATE_LIMITED';
+  if (/^(?:EINVAL|EACCES|EPERM|ENOEXEC|ENAMETOOLONG)$/.test(rawCode) || superAgentSpawnError.test(text) || superAgentIncompatibleCli.test(text)) return 'SPAWN_FAILED';
+  if (
+    superAgentMalformedResponse.test(text)
+    || rawCode === 'MALFORMED_RESPONSE'
+    || rawCode === 'INVALID_TOOL_ARGUMENTS'
+    || text.includes('model not found')
+    || superAgentModelUnavailable.test(text)
+  ) return 'MODEL_ERROR';
+  if (superAgentClosedModelStream.test(text) || rawCode === 'STREAM_CLOSED' || text.includes('workspace routing discovery') || rawCode === 'NETWORK_ERROR') return 'NETWORK_ERROR';
+  // Standard JSON-RPC faults (parse error, invalid request, method not found, invalid params); -32603 stays unclassified.
+  if (rpcCode !== undefined && rpcCode >= -32_700 && rpcCode <= -32_600 && rpcCode !== -32_603) return 'PROTOCOL_ERROR';
+  if (
+    rawCode === 'ENOENT'
+    || text.includes('bwrap:') || text.includes('bad interpreter')
+    || text.includes('bridge') || text.includes('offline') || text.includes('unavailable')
+    || text.includes('not installed') || text.includes('not found') || text.includes('no longer installed')
+    || text.startsWith('install ')
+  ) return 'RUNTIME_UNAVAILABLE';
+  if (
+    text.includes('network')
+    || text.includes('proxy') || text.includes('tls') || text.includes('ssl')
+    || /\b50[234]\b/.test(text)
+  ) return 'NETWORK_ERROR';
+  if (
+    text.includes('invalid model') || text.includes('unsupported model') || text.includes('rejected the selected model')
+    || superAgentContextLimit.test(text)
+    || text.includes('overloaded') || text.includes('invalid_request_error')
+  ) return 'MODEL_ERROR';
+  if (superAgentUpstreamServerError.test(text)) return 'NETWORK_ERROR';
+  if (
+    text.includes('invalid agent protocol') || text.includes('did not return a sessionid')
+    || text.includes('json-rpc') || text.includes('parse error') || text.includes('stream output exceeded limit')
+  ) return 'PROTOCOL_ERROR';
+  if (
+    text.includes('exited with') || text.includes('exited (') || text.includes('exited unexpectedly')
+    || text.includes('terminated unexpectedly') || text.includes('agent connection closed')
+    // Adapters replace the "exited" wording with the CLI's own stderr; the structured exit facts still identify it.
+    || exitCode !== undefined || exitSignal !== undefined
+  ) return 'PROCESS_EXITED';
   return 'TURN_FAILED';
+}
+
+export function superAgentErrorAttribution(error: unknown, cancelled = false): SuperAgentErrorAttribution {
+  const error_code = superAgentError(error, cancelled);
+  if (cancelled) {
+    return { error_code, error_domain: 'user_cancelled', error_detail: 'user_aborted' };
+  }
+  const { rawCode, status, text } = superAgentErrorFields(error);
+  if (text.includes('agent conversation stopped')) {
+    return { error_code, error_domain: 'user_cancelled', error_detail: 'user_aborted' };
+  }
+  if (error_code === 'ABORTED') {
+    // Non-user cancellation (e.g. agent returned stopReason=cancelled) stays Fail-Closed in unknown domain.
+    return { error_code, error_domain: 'unknown', error_detail: 'unknown' };
+  }
+  if (error_code === 'INTERRUPTED') {
+    return { error_code, error_domain: 'client', error_detail: 'process_interrupted' };
+  }
+  if (error_code === 'TIMEOUT') {
+    return { error_code, error_domain: 'client', error_detail: 'turn_timeout' };
+  }
+  if (error_code === 'AUTH_ERROR') {
+    return { error_code, error_domain: 'user_env', error_detail: 'auth_rejected' };
+  }
+  if (error_code === 'NETWORK_ERROR' && text.includes('workspace routing discovery')) {
+    return { error_code, error_domain: 'external_upstream', error_detail: 'workspace_routing' };
+  }
+  if (error_code === 'MODEL_ERROR' && ((rawCode === 'MALFORMED_RESPONSE' || rawCode === 'INVALID_TOOL_ARGUMENTS') || superAgentMalformedResponse.test(text))) {
+    return { error_code, error_domain: 'external_upstream', error_detail: 'malformed_model_response' };
+  }
+  if (error_code === 'NETWORK_ERROR' && (rawCode === 'STREAM_CLOSED' || superAgentClosedModelStream.test(text))) {
+    return { error_code, error_domain: 'external_upstream', error_detail: 'model_stream_closed' };
+  }
+  if (text.includes('ram low') && error_code === 'TURN_FAILED') {
+    return { error_code, error_domain: 'user_env', error_detail: 'low_memory' };
+  }
+  if (error_code === 'SPAWN_FAILED' && superAgentIncompatibleCli.test(text)) {
+    return { error_code, error_domain: 'user_env', error_detail: 'cli_incompatible' };
+  }
+  if (text.includes('high demand') || text.includes('overloaded')) {
+    return { error_code, error_domain: 'external_upstream', error_detail: 'upstream_overloaded' };
+  }
+  if ((error_code === 'RATE_LIMITED' || error_code === 'TURN_FAILED' || error_code === 'PROCESS_EXITED') && superAgentQuotaExhausted.test(text)) {
+    // The user's own Agent account ran out of plan usage or credits. error_code stays as classified (billing keeps TURN_FAILED).
+    return { error_code, error_domain: 'user_env', error_detail: 'quota_exhausted' };
+  }
+  if (error_code === 'RATE_LIMITED') {
+    return { error_code, error_domain: 'external_upstream', error_detail: 'rate_limited' };
+  }
+  if (error_code === 'MODEL_ERROR' && superAgentContextLimit.test(text)) {
+    return { error_code, error_domain: 'client', error_detail: 'model_context_limit' };
+  }
+  if (error_code === 'NETWORK_ERROR' && superAgentUpstreamServerError.test(text)) {
+    return { error_code, error_domain: 'external_upstream', error_detail: 'upstream_server_error' };
+  }
+  if (text.includes('already has an active writer')) {
+    return { error_code, error_domain: 'client', error_detail: 'thread_lock_conflict' };
+  }
+  if (
+    rawCode === 'EINVAL'
+    || (error_code === 'SPAWN_FAILED' && superAgentSpawnError.test(text) && !text.includes('spawn enoent') && !text.includes('spawn eacces'))
+  ) {
+    return { error_code, error_domain: 'client', error_detail: 'cli_launch_failed' };
+  }
+  if (
+    rawCode === 'ENOENT' || rawCode === 'EACCES'
+    || text.includes('bwrap:')
+    || text.includes('bad interpreter')
+    || text.includes('spawn enoent')
+    || text.includes('spawn eacces')
+    || text.includes('command not found')
+  ) {
+    return { error_code, error_domain: 'user_env', error_detail: 'local_env_broken' };
+  }
+  if (
+    (error_code === 'NETWORK_ERROR' && (status === 502 || status === 503 || status === 504 || /\b50[234]\b/.test(text)))
+    || text.includes('local proxy failed')
+    || (text.includes('proxy') && (/\b502\b/.test(text) || /\b503\b/.test(text) || /\b504\b/.test(text) || text.includes('failed') || text.includes('refused')))
+  ) {
+    return { error_code, error_domain: 'external_upstream', error_detail: 'upstream_proxy_error' };
+  }
+  if (
+    rawCode === 'ECONNRESET' || rawCode === 'ECONNREFUSED' || rawCode === 'ENOTFOUND' || rawCode === 'EAI_AGAIN'
+    || text.includes('econnreset')
+    || text.includes('econnrefused')
+    || text.includes('socket hang up')
+    || text.includes('enotfound')
+  ) {
+    return { error_code, error_domain: 'external_upstream', error_detail: 'network_transport' };
+  }
+  if (text.includes('not installed') || text.includes('no longer installed')) {
+    return { error_code, error_domain: 'user_env', error_detail: 'runtime_unavailable' };
+  }
+  if (error_code === 'RUNTIME_UNAVAILABLE') {
+    // Generic bridge/unavailable/not-found messages (e.g. session/thread not found) remain Fail-Closed in unknown domain.
+    return { error_code, error_domain: 'unknown', error_detail: 'runtime_unavailable' };
+  }
+  return { error_code, error_domain: 'unknown', error_detail: 'unknown' };
 }
 
 export const validationRules = ['missing', 'invalid_type', 'invalid_enum', 'invalid_format', 'out_of_range', 'unknown_field', 'invalid_combination'] as const;
@@ -679,16 +1251,26 @@ const invalidFields = [
   'scripts[][].fromTick', 'scripts[][].toTick',
   'players', 'maxTicks', 'appid', 'step', 'version', 'desc', 'confirmMissing', 'present',
   'skillId',
+  // OpenDesign Kernel v2 input fields (kept in sync with shared/opendesign-kernel-tools.ts via unit test)
+  'studio', 'kind', 'verifier', 'surface', 'kitId', 'catalogId', 'dimension', 'command', 'length',
+  'params', 'params.subAction', 'params.delayMs', 'params.waitForReadyMs', 'params.expectedRevision',
+  'params.expectedVersionId', 'params.versionId', 'params.commentId', 'params.expectedCommentRevision',
+  'params.text', 'params.status', 'params.anchor', 'params.format', 'params.outputPath', 'params.actions',
+  'params.actions[]', 'params.actions[].type', 'params.actions[].key', 'params.actions[].event',
+  'params.actions[].x', 'params.actions[].y', 'params.actions[].selector', 'params.actions[].button',
+  'params.actions[].ms', 'params.actions[].label', 'params.actions[].count', 'params.actions[].intervalMs',
+  'params.actions[].action',
 ] as const;
 export const toolErrorCodes = [
   'CAPABILITY_NOT_FOUND', 'CAPABILITY_COMING_SOON', 'CAPABILITY_DEPRECATED', 'CAPABILITY_CHANNEL_DISABLED',
   'CAPABILITY_UNAVAILABLE', 'CAPABILITY_MODEL_INCOMPATIBLE',
   'GAME_NOT_FOUND', 'GAME_BROWSER_UNAVAILABLE', 'GAME_BROWSER_LAUNCH_FAILED', 'GAME_BROWSER_BUSY',
-  'GAME_ROOT_NOT_FOUND', 'GAME_START_TIMEOUT', 'GAME_NO_LOGIC_MODULE', 'GAME_LOGIC_RUNTIME_ERROR',
+  'GAME_ROOT_NOT_FOUND', 'GAME_START_TIMEOUT', 'GAME_BLANK_SCREEN', 'GAME_ASSET_LOAD_FAILED',
+  'GAME_NO_VISUAL_RESPONSE', 'GAME_NO_LOGIC_MODULE', 'GAME_LOGIC_RUNTIME_ERROR',
   'GAME_SCRIPT_INVALID', 'GAME_VALIDATION_FAILED',
   'COMMENT_TARGET_NOT_FOUND', 'COMMENT_NOT_FOUND', 'COMMENT_CONFLICT', 'COMMENT_LIMIT', 'NOT_FOUND', 'UNSUPPORTED',
   'INVALID_ARGUMENT', 'VERSION_CONFLICT', 'PROJECT_NOT_BOUND', 'PROJECT_NOT_FOUND', 'PROJECT_SESSION_MISMATCH',
-  'REQUEST_ID_CONFLICT', 'REQUEST_STATE_UNKNOWN', 'MCP_TOOL_NOT_EXPOSED', 'EXPORT_BUSY', 'EXPORT_NOT_FOUND',
+  'REQUEST_ID_CONFLICT', 'REQUEST_IN_PROGRESS', 'OPTIONS_INVALID', 'REQUEST_STATE_UNKNOWN', 'MCP_TOOL_NOT_EXPOSED', 'EXPORT_BUSY', 'EXPORT_NOT_FOUND',
   'EXPORT_NOT_COMPLETED', 'TEMPLATE_NOT_FOUND', 'TEMPLATE_NOT_EDITABLE', 'SKILL_NOT_FOUND', 'SOURCE_BATCH_TOO_LARGE',
   'INVALID_FILE_TYPE_OR_RESERVED_PATH', 'PROJECT_VALIDATION_FAILED', 'VERSION_NOT_FOUND',
   'WORK_CLOSED', 'WORK_NOT_FOUND', 'WORK_VERSION_MISMATCH', 'WORK_GENERATION_UNTRACKED', 'GENERATION_CONTENT_UNCHANGED',
@@ -700,7 +1282,12 @@ export const toolErrorCodes = [
   'PROJECT_ARCHIVE_VALIDATION_UNAVAILABLE', 'PROJECT_NOT_READY', 'REVEAL_UNAVAILABLE', 'GENERATION_NOT_FOUND',
   'ASSET_JOB_NOT_FOUND', 'ASSET_NOT_FOUND', 'ASSET_VERSION_NOT_FOUND', 'ASSET_IMPORT_FAILED', 'DUPLICATE_ITEM_ID',
   'FINAL_VIDEO_NOT_READY', 'TEMPLATE_PRESENTATION_INVALID', 'WEBMCP_TRANSPORT_ERROR', 'WEBMCP_CALL_FAILED',
-  'STUDIO_TOOL_BLOCKED', 'STUDIO_TOOL_INTERNAL', 'OPENDESIGN_SIGN_IN_REQUIRED', 'ABORTED', 'TOOL_FAILED',
+  'STUDIO_TOOL_BLOCKED', 'STUDIO_TOOL_INTERNAL', 'OPENDESIGN_SIGN_IN_REQUIRED',
+  // OpenDesign Kernel v2 structured recovery & dispatch error codes
+  'INVALID_VERIFIER', 'INVALID_CREATE_PARAMS', 'INVALID_COMMENT_PARAMS', 'DESTRUCTIVE_DELETE_NOT_ALLOWED',
+  'UNKNOWN_STUDIO_ACTION', 'VERSIONING_NOT_SUPPORTED', 'UNSUPPORTED_OPERATION', 'UNSUPPORTED_FIELD',
+  'INVALID_STEP', 'INVALID_APPID', 'INVALID_VERSION', 'INVALID_DESC', 'INVALID_REQUEST',
+  'ABORTED', 'TOOL_FAILED',
 ] as const;
 export const toolFailureDimensions = { error_code: toolErrorCodes, invalid_field: invalidFields, validation_rule: validationRules } as const;
 
@@ -753,19 +1340,88 @@ type GameToolFields = { game_id?: string; game_status?: typeof gameStatuses[numb
  * (set_status, publish, get, create), not the tool outcome. Titles, briefs, files and URLs are never read.
  */
 export function gameToolFields(tool: string, input: unknown, result?: unknown): GameToolFields {
-  if (!/^(?:openmotion|motion)_game_/.test(tool)) return {};
-  const args = input && typeof input === 'object' && !Array.isArray(input) ? input as { id?: unknown } : {};
-  const value = result && typeof result === 'object' && !Array.isArray(result) ? result as { id?: unknown; status?: unknown; game?: unknown } : {};
+  const args = input && typeof input === 'object' && !Array.isArray(input)
+    ? input as { id?: unknown; projectId?: unknown; studio?: unknown; target?: unknown }
+    : {};
+  const value = result && typeof result === 'object' && !Array.isArray(result)
+    ? result as { id?: unknown; projectId?: unknown; studio?: unknown; status?: unknown; game?: unknown }
+    : {};
+  const isLegacyGame = /^(?:openmotion|motion)_game_/.test(tool);
+  const isKernelGame = tool.startsWith('opendesign_') && (
+    args.studio === 'game'
+    || value.studio === 'game'
+    || (tool === 'opendesign_publish' && (args.target === 'local_market' || args.target === 'wechat_minigame'))
+  );
+  if (!isLegacyGame && !isKernelGame) return {};
   const card = value.game && typeof value.game === 'object' ? value.game as { id?: unknown; status?: unknown } : undefined;
-  const id = [args.id, card?.id, /_game_(?:get|set_status|update_meta)$/.test(tool) ? value.id : undefined]
-    .find(candidate => typeof candidate === 'string' && gameIdPattern.test(candidate)) as string | undefined;
+  const isDirectCard = isLegacyGame
+    ? /_game_(?:get|set_status|update_meta)$/.test(tool)
+    : gameResultStatusIsLifecycle(tool, input);
+  const id = (isLegacyGame
+    ? [args.id, card?.id, isDirectCard ? value.id : undefined]
+    : [args.projectId, card?.id, isDirectCard ? value.id : undefined, value.projectId]
+  ).find(candidate => typeof candidate === 'string' && gameIdPattern.test(candidate)) as string | undefined;
   // Only GameCard shapes carry a lifecycle status; trailer results carry a job status that must not be reported here.
-  const statusSource = card ? card.status : /_game_(?:get|set_status|update_meta)$/.test(tool) ? value.status : undefined;
+  const statusSource = card ? card.status : isDirectCard ? value.status : undefined;
   const status = gameStatuses.find(candidate => candidate === statusSource);
   return { ...(id ? { game_id: id } : {}), ...(status ? { game_status: status } : {}) };
 }
 
 /** Game tools return a GameCard whose `status: 'failed'` is the game's lifecycle, not a failed tool call. */
-export function gameResultStatusIsLifecycle(tool: string) {
-  return /^(?:openmotion|motion)_game_(?:create|get|set_status|update_meta|publish)$/.test(tool);
+export function gameResultStatusIsLifecycle(tool: string, input?: unknown) {
+  if (/^(?:openmotion|motion)_game_(?:create|get|set_status|update_meta|publish)$/.test(tool)) return true;
+  if (!tool.startsWith('opendesign_')) return false;
+  const args = input && typeof input === 'object' && !Array.isArray(input)
+    ? input as { studio?: unknown; action?: unknown; target?: unknown }
+    : {};
+  if (tool === 'opendesign_publish' && args.target === 'local_market') return true;
+  if (args.studio !== 'game') return false;
+  if (tool === 'opendesign_present' && args.target === 'artifact') return true;
+  if (tool === 'opendesign_project_read' && args.action === 'get') return true;
+  if (tool === 'opendesign_project_write' && ['create', 'update_meta', 'set_status', 'duplicate'].includes(String(args.action ?? ''))) {
+    return true;
+  }
+  return false;
+}
+
+/** Shared `mcp_tool_finished` result & outcome field derivation used by both `mcp.ts` and `gateway/super-agent.ts`. */
+export function toolFinishedFields(
+  publicTool: string,
+  legacyTool: string,
+  input: unknown,
+  content: Record<string, unknown> | undefined,
+  options?: {
+    action?: string;
+    isError?: boolean;
+    hasValue?: boolean;
+    error?: unknown;
+  },
+) {
+  const isError = Boolean(options?.isError);
+  const hasValue = options?.hasValue ?? true;
+  const gameToolRef = publicTool.startsWith('opendesign_') ? publicTool : legacyTool;
+  const lifecycleStatus = gameResultStatusIsLifecycle(gameToolRef, input);
+  const outcome: 'success' | 'partial' | 'failure' | 'unknown' =
+    isError || (!lifecycleStatus && content?.status === 'failed')
+      ? 'failure'
+      : !lifecycleStatus && content?.status === 'partial'
+        ? 'partial'
+        : hasValue
+          ? 'success'
+          : 'unknown';
+  const importRejected = (outcome === 'partial' || outcome === 'failure')
+    && (legacyTool === 'motion_import_assets'
+      || (legacyTool === 'motion_assets' && options?.action === 'import_to_project')
+      || (publicTool === 'opendesign_file_write' && options?.action === 'import_asset'));
+  return {
+    ...toolResultFields(publicTool, input, content),
+    ...(isError ? {} : gameToolFields(gameToolRef, input, content)),
+    outcome,
+    ...(isError
+      ? toolFailureFields(options?.error !== undefined ? options.error : content?.error)
+      : importRejected
+        ? { error_code: 'ASSET_IMPORT_FAILED' as const }
+        : {}),
+    ...(typeof content?.replayed === 'boolean' ? { replayed: content.replayed } : {}),
+  };
 }

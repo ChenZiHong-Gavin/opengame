@@ -196,7 +196,7 @@ export function negotiateTemplatePresentation(state: McpClientState | undefined,
   if (!state) return;
   state.presentation = undefined;
   const mimeTypes = capabilities?.extensions?.[templatePresentationCapability]?.mimeTypes;
-  if (profile !== 'phase1' || process.env.OPENMOTION_TEMPLATE_CARDS === '0'
+  if (!['phase1', 'opendesign'].includes(profile) || process.env.OPENMOTION_TEMPLATE_CARDS === '0'
     || !Array.isArray(mimeTypes) || !mimeTypes.includes(templatePresentationMime)) return;
   try { state.presentation = loadTemplatePresentation(); }
   catch { /* Optional presentation failure must leave the domain tools available. */ }

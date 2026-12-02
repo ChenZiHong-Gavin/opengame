@@ -33,16 +33,17 @@ function clearNativeEnvironment(t: any) {
 }
 async function setupFixture(t: any) {
   const directory = await fixture(t), application = path.join(directory, 'source'), home = path.join(directory, 'install'), skillsDirectory = path.join(directory, 'skills');
-  for (const name of ['scripts', 'shared', 'studio/build', 'skills/openmotion-video', 'docs', 'mcp-ui/template-recommendations']) await mkdir(path.join(application, name), { recursive: true });
+  for (const name of ['scripts', 'shared', 'studio/build', 'skills/opendesign', 'skills/openmotion-video', 'docs', 'mcp-ui/template-recommendations']) await mkdir(path.join(application, name), { recursive: true });
   for (const name of ['mcp.ts', 'scripts/npm-runtime.mjs', 'studio/build/index.html', 'README.md', 'AGENTS.md', 'CLAUDE.md']) await writeFile(path.join(application, name), 'fixture');
-  for (const file of ['docs/install.md', 'scripts/install-onboarding.mjs', 'scripts/inline-onboarding.mjs', 'scripts/codex-host-handoff.mjs', 'scripts/check-installed-mcp.mjs', 'shared/onboarding-templates.ts', 'scripts/runtime-assets.mjs', 'scripts/open-template-library.ts', 'shared/workspace-url.ts', 'shared/studio-catalog.ts', 'shared/audio-kind.ts', 'shared/capability-registry.ts', 'shared/model-capabilities.ts', 'shared/gateway.ts', 'shared/generation-options.ts', 'shared/opendesign-models.ts', 'shared/provider-registry.ts', 'shared/provider-presets.json', 'mcp-ui/template-recommendations/i18n.ts']) await cp(new URL('../' + file, import.meta.url), path.join(application, file));
-  for (const file of ['shared/install-attribution.ts', 'shared/product-identity.ts', 'packages/multimodal-models/src/schema.ts', 'packages/multimodal-models/src/normalize.ts', 'tracking/node.ts', 'tracking/core.ts', 'tracking/host.ts', 'tracking/device.ts', 'tracking/events.ts', 'tracking/tool-fields.ts', 'tracking/studio-events.ts']) {
+  for (const file of ['docs/install.md', 'scripts/install-onboarding.mjs', 'scripts/inline-onboarding.mjs', 'scripts/codex-host-handoff.mjs', 'scripts/check-installed-mcp.mjs', 'shared/onboarding-templates.ts', 'shared/kernel-mode.ts', 'scripts/runtime-assets.mjs', 'scripts/open-template-library.ts', 'shared/workspace-url.ts', 'shared/studio-catalog.ts', 'shared/audio-kind.ts', 'shared/capability-registry.ts', 'shared/model-capabilities.ts', 'shared/gateway.ts', 'shared/generation-options.ts', 'shared/opendesign-models.ts', 'shared/provider-registry.ts', 'shared/provider-presets.json', 'mcp-ui/template-recommendations/i18n.ts']) await cp(new URL('../' + file, import.meta.url), path.join(application, file));
+  for (const file of ['shared/install-attribution.ts', 'shared/product-identity.ts', 'shared/spa-routes.ts', 'packages/multimodal-models/src/schema.ts', 'packages/multimodal-models/src/normalize.ts', 'tracking/node.ts', 'tracking/core.ts', 'tracking/host.ts', 'tracking/device.ts', 'tracking/events.ts', 'tracking/tool-fields.ts', 'tracking/studio-events.ts']) {
     await mkdir(path.join(application, path.dirname(file)), { recursive: true });
     await cp(new URL('../' + file, import.meta.url), path.join(application, file));
   }
   await writeFile(path.join(application, 'shared/tracking.ts'), 'export function trackingLocked(){return false} export function trackingPreference(){return true} export async function createAppTracking(){return {track(){}}} export async function closeTracking(){}');
   await writeFile(path.join(application, 'workspace.ts'), 'export class WorkspaceStore { constructor(directory = process.env.MOTION_DATA_DIR) { this.directory = directory; } }');
   await writeFile(path.join(application, 'preview.ts'), `export async function ensureService(store) { if (store.directory !== process.env.MOTION_DATA_DIR) throw new Error('Wrong workspace'); return { previewUrl: 'http://127.0.0.1:4173' }; }`);
+  await writeFile(path.join(application, 'skills/opendesign/SKILL.md'), '---\nname: opendesign\ndescription: fixture\n---\nFixture opendesign');
   await writeFile(path.join(application, 'skills/openmotion-video/SKILL.md'), '---\nname: openmotion-video\ndescription: fixture\n---\nFixture');
   await writeJSON(path.join(application, 'shared/template-config.json'), { environment: 'prod' });
   await cp(new URL('../shared/mcp-profiles.json', import.meta.url), path.join(application, 'shared/mcp-profiles.json'));
@@ -52,7 +53,7 @@ async function setupFixture(t: any) {
   await writeJSON(manifest, { schemaVersion: 1, version: '1.2.3', application: await archive(directory, application, 'application'), runtime: dummyRuntime() });
   const codex = path.join(directory, 'codex'), config = path.join(directory, 'codex.json');
   await writeJSON(config, { unrelated: { transport: { command: 'keep-this' } } });
-  await writeFile(codex, `#!${process.execPath}\nimport fs from 'node:fs';\nconst file=${JSON.stringify(config)};\nconst state=JSON.parse(fs.readFileSync(file,'utf8'));\nconst args=process.argv.slice(2);\nif(args[1]==='get'){if(!state.openmotion){console.error(\"No MCP server named 'openmotion' found.\");process.exit(1);}console.log(JSON.stringify(state.openmotion));}\nelse if(args[1]==='add'){if(state.fail){console.error('registration failed');process.exit(1);}state.openmotion={transport:{type:'stdio',command:args[4],args:args.slice(5)}};fs.writeFileSync(file,JSON.stringify(state));}\n`, { mode: 0o755 });
+  await writeFile(codex, `#!${process.execPath}\nimport fs from 'node:fs';\nconst file=${JSON.stringify(config)};\nconst state=JSON.parse(fs.readFileSync(file,'utf8'));\nconst args=process.argv.slice(2);\nif(args[1]==='get'){const name=args[2];if(!state[name]){console.error("No MCP server named '"+name+"' found.");process.exit(1);}console.log(JSON.stringify(state[name]));}\nelse if(args[1]==='add'){if(state.fail){console.error('registration failed');process.exit(1);}const name=args[2];state[name]={transport:{type:'stdio',command:args[4],args:args.slice(5)}};fs.writeFileSync(file,JSON.stringify(state));}\nelse if(args[1]==='remove'){delete state[args[2]];fs.writeFileSync(file,JSON.stringify(state));}\n`, { mode: 0o755 });
   await chmod(codex, 0o755);
   return { directory, application, home, skillsDirectory, manifest, codex, config };
 }
@@ -131,18 +132,21 @@ for (const host of ['workbuddy', 'claude', 'codex', 'deepseek']) {
     if (host === 'claude' || host === 'deepseek') {
       const cli = path.join(options.directory, host + '-cli');
       const action = host === 'claude'
-        ? `const f=path.join(process.env.CLAUDE_CONFIG_DIR,'.claude.json');fs.mkdirSync(path.dirname(f),{recursive:true});fs.writeFileSync(f,JSON.stringify({mcpServers:{openmotion:JSON.parse(a[5])}}));`
+        ? `const f=path.join(process.env.CLAUDE_CONFIG_DIR,'.claude.json');fs.mkdirSync(path.dirname(f),{recursive:true});const cur=fs.existsSync(f)?JSON.parse(fs.readFileSync(f,'utf8')):{};cur.mcpServers=cur.mcpServers||{};if(a[1]==='add-json')cur.mcpServers[a[4]]=JSON.parse(a[5]);else if(a[1]==='remove')delete cur.mcpServers[a[4]];fs.writeFileSync(f,JSON.stringify(cur));`
         : `const p=path.join(process.env.DSH_HOME,'profiles/web');fs.mkdirSync(p,{recursive:true});fs.writeFileSync(path.join(p,'package.json'),JSON.stringify({dependencies:{'dsh-plugin-openmotion-local':'file:'+a[4]}}));`;
       await writeFile(cli, `#!${process.execPath}\nimport fs from 'node:fs';import path from 'node:path';const a=process.argv.slice(2);${action}\n`, { mode: 0o755 });
       extra[host === 'claude' ? 'claude' : 'dsh'] = cli;
     }
     const installed = await setup({ ...options, ...extra, host });
-    const flat = host === 'claude' || host === 'workbuddy';
-    const root = flat ? options.skillsDirectory : path.join(host === 'codex' ? path.join(options.skillsDirectory, 'openmotion-workflows') : installed.hostInstallation.bundleDirectory, 'skills');
-    const retired = ['motion-director', 'motion-production', 'motion-recreate', 'motion-template-to-video', 'motion-video-to-template', 'reference-video', 'openmotion-director', 'openmotion-production', 'openmotion-recreate', 'openmotion-template-to-video', 'openmotion-video-to-template'];
+    const flat = host !== 'deepseek';
+    const root = flat ? options.skillsDirectory : path.join(installed.hostInstallation.bundleDirectory, 'skills');
+    const retired = ['motion-director', 'motion-production', 'motion-recreate', 'motion-template-to-video', 'motion-video-to-template', 'reference-video', 'openmotion-director', 'openmotion-production', 'openmotion-recreate', 'openmotion-template-to-video', 'openmotion-video-to-template', 'openmotion-video', 'openmotion-workflows'];
     for (const name of retired) {
       const old = path.join(root, name); await mkdir(old);
-      if (flat) await cp(path.join(root, 'openmotion-video/openmotion-install.json'), path.join(old, 'openmotion-install.json'));
+      if (flat) {
+        const marker = name === 'openmotion-workflows' ? 'scope.json' : 'openmotion-install.json';
+        await cp(path.join(root, 'opendesign/openmotion-install.json'), path.join(old, marker));
+      }
       await writeFile(path.join(old, 'SKILL.md'), 'Retired workflow');
     }
     const foreign = path.join(options.skillsDirectory, 'user-owned');
@@ -159,7 +163,8 @@ for (const host of ['workbuddy', 'claude', 'codex', 'deepseek']) {
     assert.equal(await readFile(path.join(installed.dataDirectory, 'keep.txt'), 'utf8'), 'Existing project data');
     const upgradedRoot = host === 'deepseek' ? path.join(upgraded.hostInstallation.bundleDirectory, 'skills') : root;
     for (const name of retired) await assert.rejects(readdir(path.join(upgradedRoot, name)), { code: 'ENOENT' });
-    await readFile(path.join(upgradedRoot, 'openmotion-video/SKILL.md'));
+    await readFile(path.join(upgradedRoot, 'opendesign/SKILL.md'));
+    await assert.rejects(readdir(path.join(upgradedRoot, 'openmotion-video')), { code: 'ENOENT' });
     if (host === 'deepseek') {
       assert.notEqual(upgradedRoot, root);
       await readFile(path.join(root, retired[0], 'SKILL.md')); // The running host's old bundle is untouched.
@@ -214,7 +219,7 @@ test('a library startup failure reports the limitation without undoing successfu
   assert.equal(installed.onboarding.preview.projectCreated, false);
   assert.match(installed.onboarding.preview.warning, /Preview unavailable/);
   assert.equal(JSON.parse(await readFile(path.join(options.home, 'install.json'), 'utf8')).appRoot, installed.appRoot);
-  assert.ok(JSON.parse(await readFile(options.config, 'utf8')).openmotion);
+  assert.ok(JSON.parse(await readFile(options.config, 'utf8')).opendesign);
 });
 
 test('local assets require pinned checksums and preserve earlier cache after corruption', async t => {
@@ -333,11 +338,11 @@ test('npm bin symlink executes the CLI instead of silently exiting', { skip: pro
 
 test('diagnose verifies each installed host without changing its configuration or projects', { skip: process.platform === 'win32' }, async t => {
   const options = await setupFixture(t), installed = await setup(options);
-  const expected = JSON.parse(await readFile(new URL('../shared/mcp-profiles.json', import.meta.url), 'utf8')).phase1.tools;
+  const expected = JSON.parse(await readFile(new URL('../shared/mcp-profiles.json', import.meta.url), 'utf8')).opendesign.tools;
   await writeFile(installed.launcher, `import {createInterface} from 'node:readline';
 for await(const line of createInterface({input:process.stdin})){
  const q=JSON.parse(line);if(q.id===undefined)continue;
- const result=q.id===1?{serverInfo:{version:'1.2.3'}}:q.id===2?{tools:${JSON.stringify(expected)}.map(name=>({name}))}:{structuredContent:{dataDirectory:process.env.PROBE_DIRECTORY||${JSON.stringify(installed.dataDirectory)}}};
+ const result=q.id===1?{serverInfo:{name:'opendesign',version:'1.2.3'}}:q.id===2?{tools:${JSON.stringify(expected)}.map(name=>({name}))}:{structuredContent:{dataDirectory:process.env.PROBE_DIRECTORY||${JSON.stringify(installed.dataDirectory)}}};
  console.log(JSON.stringify({jsonrpc:'2.0',id:q.id,result}));
 }`);
   await mkdir(installed.dataDirectory, { recursive: true });
@@ -355,11 +360,11 @@ for await(const line of createInterface({input:process.stdin})){
   const profile = path.join(process.env.DSH_HOME, 'profiles/custom/package.json');
   const bundle = path.join(options.home, 'hosts/deepseek');
   for (const directory of [path.dirname(claude), path.dirname(buddy), path.dirname(profile), bundle]) await mkdir(directory, { recursive: true });
-  await writeJSON(claude, { mcpServers: { openmotion: transport } });
-  await writeJSON(buddy, { mcpServers: { openmotion: transport } });
+  await writeJSON(claude, { mcpServers: { opendesign: transport } });
+  await writeJSON(buddy, { mcpServers: { opendesign: transport } });
   await writeJSON(profile, { dependencies: { 'dsh-plugin-openmotion-local': 'file:' + bundle } });
   const patch = path.join(bundle, 'cordis.patch.yml');
-  await writeJSON(patch, [{ insert: [{ id: 'mcp-openmotion', config: { ...transport, transport: 'stdio' } }] }]);
+  await writeJSON(patch, [{ insert: [{ id: 'mcp-opendesign', config: { ...transport, transport: 'stdio' } }] }]);
   state.hosts.claude = { configFile: await canonical(claude), skillsDirectory: options.skillsDirectory };
   state.hosts.workbuddy = { configFile: await canonical(buddy), skillsDirectory: options.skillsDirectory };
   state.hosts.deepseek = { configFile: await canonical(profile), profile: 'custom', skillsDirectory: path.join(bundle, 'skills') };
@@ -372,13 +377,13 @@ for await(const line of createInterface({input:process.stdin})){
     assert.equal(result.hostSessionVerified, false, 'an independent process cannot confirm the active chat');
     assert.equal(result.dataDirectory, installed.dataDirectory);
     assert.deepEqual(result.tools, expected);
-    assert.match(result.nextAction, /openmotion_get_project/);
+    assert.match(result.nextAction, /opendesign_discover/);
   }
   assert.deepEqual(await Promise.all(files.map(file => readFile(file, 'utf8'))), before);
   const configured = JSON.parse(await readFile(options.config, 'utf8'));
-  configured.openmotion.enabled = false; await writeJSON(options.config, configured);
+  configured.opendesign.enabled = false; await writeJSON(options.config, configured);
   assert.equal((await diagnose({ home: options.home, host: 'codex', codex: options.codex })).code, 'MCP_DISABLED');
-  delete configured.openmotion; await writeJSON(options.config, configured);
+  delete configured.opendesign; await writeJSON(options.config, configured);
   const missing = await diagnose({ home: options.home, host: 'codex', codex: options.codex });
   assert.equal(missing.code, 'MCP_NOT_REGISTERED');
   assert.match(missing.nextAction, /do not create replacement/);
@@ -394,9 +399,11 @@ test('setup installs complete Skills and MCP without waiting for native download
   await writeFile(path.join(options.skillsDirectory, 'unrelated/keep.txt'), 'keep');
   const first = await setup(options);
   assert.equal(first.nativeDependencies, 'background-preparation; status and retry available in Studio');
-  const scope = JSON.parse(await readFile(path.join(options.skillsDirectory, 'openmotion-workflows/scope.json'), 'utf8'));
+  const scope = JSON.parse(await readFile(path.join(options.skillsDirectory, 'opendesign/openmotion-install.json'), 'utf8'));
   assert.equal(scope.runtimeRoot, first.appRoot);
-  assert.match(await readFile(path.join(options.skillsDirectory, 'openmotion-workflows/skills/openmotion-video/SKILL.md'), 'utf8'), /openmotion-video/);
+  assert.match(await readFile(path.join(options.skillsDirectory, 'opendesign/SKILL.md'), 'utf8'), /opendesign/);
+  await assert.rejects(readdir(path.join(options.skillsDirectory, 'openmotion-video')), { code: 'ENOENT' });
+  assert.match(await readFile(first.launcher, 'utf8'), /OPENDESIGN_MCP_KERNEL: process\.env\.OPENDESIGN_MCP_KERNEL \|\| 'v2'/);
   assert((await readdir(path.join(options.home, 'cache/native/fixture'))).includes('preparation.log'));
   await mkdir(first.dataDirectory, { recursive: true });
   await writeFile(path.join(first.dataDirectory, 'keep.txt'), 'user work');
@@ -412,11 +419,14 @@ test('setup refuses another owner MCP or Skills before downloading application',
   await writeJSON(options.config, { openmotion: { transport: { command: 'someone-else' } } });
   await assert.rejects(setup(options), /not owned/);
   await assert.rejects(readdir(path.join(options.home, 'apps')), { code: 'ENOENT' });
+  await writeJSON(options.config, { opendesign: { transport: { command: 'someone-else' } } });
+  await assert.rejects(setup(options), /not owned/);
+  await assert.rejects(readdir(path.join(options.home, 'apps')), { code: 'ENOENT' });
   await writeJSON(options.config, {});
-  await mkdir(path.join(options.skillsDirectory, 'openmotion-workflows'), { recursive: true });
-  await writeFile(path.join(options.skillsDirectory, 'openmotion-workflows/keep.txt'), 'other owner');
+  await mkdir(path.join(options.skillsDirectory, 'opendesign'), { recursive: true });
+  await writeFile(path.join(options.skillsDirectory, 'opendesign/keep.txt'), 'other owner');
   await assert.rejects(setup(options), /Skills are not owned/);
-  assert.equal(await readFile(path.join(options.skillsDirectory, 'openmotion-workflows/keep.txt'), 'utf8'), 'other owner');
+  assert.equal(await readFile(path.join(options.skillsDirectory, 'opendesign/keep.txt'), 'utf8'), 'other owner');
 });
 
 test('failed host registration rolls back Skills and install state while retaining checked application for retry', { skip: process.platform === 'win32' }, async t => {
@@ -424,7 +434,7 @@ test('failed host registration rolls back Skills and install state while retaini
   await writeJSON(options.config, { fail: true });
   await assert.rejects(setup(options), /registration failed/);
   await assert.rejects(readFile(path.join(options.home, 'install.json')), { code: 'ENOENT' });
-  await assert.rejects(readdir(path.join(options.skillsDirectory, 'openmotion-workflows')), { code: 'ENOENT' });
+  await assert.rejects(readdir(path.join(options.skillsDirectory, 'opendesign')), { code: 'ENOENT' });
   await writeJSON(options.config, {});
   await setup(options);
 });
@@ -455,15 +465,16 @@ test('WorkBuddy installs flat Skills and preserves other hosts and native MCP se
   await mkdir(clientHome);
   await writeJSON(path.join(clientHome, 'mcp.json'), { settings: { keep: true }, mcpServers: { unrelated: { command: 'keep-me' } } });
   const codex = await setup(options);
-  const buddy = await setup({ ...options, host: 'workbuddy', codex: '/missing-codex' });
+  const workbuddySkills = path.join(clientHome, 'skills');
+  const buddy = await setup({ ...options, host: 'workbuddy', skillsDirectory: workbuddySkills, codex: '/missing-codex' });
   assert.equal(buddy.appRoot, codex.appRoot);
   assert.deepEqual(Object.keys(buddy.hosts).sort(), ['codex', 'workbuddy']);
   const config = JSON.parse(await readFile(path.join(clientHome, 'mcp.json'), 'utf8'));
   assert.equal(config.settings.keep, true); assert.equal(config.mcpServers.unrelated.command, 'keep-me');
-  assert.equal(config.mcpServers.openmotion.args[0], buddy.launcher);
-  const marker = JSON.parse(await readFile(path.join(options.skillsDirectory, 'openmotion-video/openmotion-install.json'), 'utf8'));
+  assert.equal(config.mcpServers.opendesign.args[0], buddy.launcher);
+  const marker = JSON.parse(await readFile(path.join(workbuddySkills, 'opendesign/openmotion-install.json'), 'utf8'));
   assert.equal(marker.host, 'workbuddy'); assert.equal(marker.runtimeRoot, buddy.appRoot);
-  assert.equal((await setup({ ...options, host: 'workbuddy' })).appRoot, buddy.appRoot);
+  assert.equal((await setup({ ...options, host: 'workbuddy', skillsDirectory: workbuddySkills })).appRoot, buddy.appRoot);
   assert.equal((await readdir(path.join(options.home, 'apps'))).length, 1);
 });
 
@@ -485,10 +496,10 @@ test('WorkBuddy setup finds the initialized desktop profile and preserves the le
   await writeJSON(path.join(desktop, 'mcp.json'), { mcpServers: { unrelated: { command: 'keep-desktop' } } });
   const installed = await setup({ ...options, host: 'workbuddy', skillsDirectory: undefined });
   const config = JSON.parse(await readFile(path.join(desktop, 'mcp.json'), 'utf8'));
-  assert.equal(config.mcpServers.openmotion.args[0], installed.launcher);
+  assert.equal(config.mcpServers.opendesign.args[0], installed.launcher);
   assert.equal(config.mcpServers.unrelated.command, 'keep-desktop');
   assert.deepEqual(JSON.parse(await readFile(path.join(legacy, 'mcp.json'), 'utf8')), original);
-  assert.match(await readFile(path.join(desktop, 'skills/openmotion-video/SKILL.md'), 'utf8'), /Fixture/);
+  assert.match(await readFile(path.join(desktop, 'skills/opendesign/SKILL.md'), 'utf8'), /Fixture opendesign/);
 });
 
 test('WorkBuddy refuses conflicting or malformed native configuration without altering it', { skip: process.platform === 'win32' }, async t => {
@@ -497,6 +508,9 @@ test('WorkBuddy refuses conflicting or malformed native configuration without al
   t.after(() => { if (previous === undefined) delete process.env.WORKBUDDY_CONFIG_DIR; else process.env.WORKBUDDY_CONFIG_DIR = previous; });
   await mkdir(clientHome); const file = path.join(clientHome, 'mcp.json');
   await writeJSON(file, { mcpServers: { openmotion: { command: 'other-owner' } } });
+  await assert.rejects(setup({ ...options, host: 'workbuddy' }), /not owned/);
+  await assert.rejects(readdir(path.join(options.home, 'apps')), { code: 'ENOENT' });
+  await writeJSON(file, { mcpServers: { opendesign: { command: 'other-owner' } } });
   await assert.rejects(setup({ ...options, host: 'workbuddy' }), /not owned/);
   await assert.rejects(readdir(path.join(options.home, 'apps')), { code: 'ENOENT' });
   await writeFile(file, '{broken');
@@ -519,17 +533,17 @@ test('Claude flat Skills keep external document links and refuse an unowned skil
   await mkdir(clientHome);
   const claude = path.join(options.directory, 'claude-cli'), config = path.join(clientHome, '.claude.json');
   await writeJSON(config, { keep: true });
-  await writeFile(claude, `#!${process.execPath}\nimport fs from 'node:fs';\nconst f=${JSON.stringify(config)},v=JSON.parse(fs.readFileSync(f,'utf8'));const a=process.argv.slice(2);v.mcpServers={...v.mcpServers,openmotion:JSON.parse(a[5])};fs.writeFileSync(f,JSON.stringify(v));\n`, { mode: 0o755 });
-  await mkdir(path.join(options.application, 'skills/openmotion-video/references/shared'), { recursive: true });
+  await writeFile(claude, `#!${process.execPath}\nimport fs from 'node:fs';\nconst f=${JSON.stringify(config)},v=JSON.parse(fs.readFileSync(f,'utf8'));const a=process.argv.slice(2);v.mcpServers=v.mcpServers||{};if(a[1]==='add-json')v.mcpServers[a[4]]=JSON.parse(a[5]);else if(a[1]==='remove')delete v.mcpServers[a[4]];fs.writeFileSync(f,JSON.stringify(v));\n`, { mode: 0o755 });
+  await mkdir(path.join(options.application, 'skills/opendesign/references/shared'), { recursive: true });
   await writeFile(path.join(options.application, 'docs/model-gateway.md'), 'Shared gateway');
-  await writeFile(path.join(options.application, 'skills/openmotion-video/references/shared/production.md'), '[gateway](../../../../docs/model-gateway.md)');
+  await writeFile(path.join(options.application, 'skills/opendesign/references/shared/production.md'), '[gateway](../../../../docs/model-gateway.md)');
   const manifest = JSON.parse(await readFile(options.manifest, 'utf8'));
   manifest.application = await archive(options.directory, options.application, 'with-links'); await writeJSON(options.manifest, manifest);
   const installed = await setup({ ...options, host: 'claude', claude });
   assert.equal(JSON.parse(await readFile(config, 'utf8')).keep, true);
-  assert.match(await readFile(path.join(options.skillsDirectory, 'openmotion-video/references/shared/production.md'), 'utf8'), /\]\(<.*apps\/.*docs\/model-gateway\.md>\)/);
+  assert.match(await readFile(path.join(options.skillsDirectory, 'opendesign/references/shared/production.md'), 'utf8'), /\]\(<.*apps\/.*docs\/model-gateway\.md>\)/);
   assert.equal((await setup({ ...options, host: 'claude', claude })).appRoot, installed.appRoot);
-  const other = path.join(options.directory, 'unowned-skills/openmotion-video'); await mkdir(other, { recursive: true }); await writeFile(path.join(other, 'SKILL.md'), 'keep');
+  const other = path.join(options.directory, 'unowned-skills/opendesign'); await mkdir(other, { recursive: true }); await writeFile(path.join(other, 'SKILL.md'), 'keep');
   await assert.rejects(setup({ ...options, host: 'claude', claude, skillsDirectory: path.dirname(other) }), /not owned/);
   assert.equal(await readFile(path.join(other, 'SKILL.md'), 'utf8'), 'keep');
   for (const invalid of [false, 0, '', { mcpServers: [] }]) {
@@ -548,9 +562,13 @@ test('Harness installs a bundle with its own direct Skill root and recognizes re
   const first = await setup({ ...options, host: 'deepseek', dsh });
   const bundle = first.hostInstallation.bundleDirectory;
   const patch = JSON.parse(await readFile(path.join(bundle, 'cordis.patch.yml'), 'utf8'))[0].insert;
+  assert.equal(patch[0].id, 'mcp-opendesign');
+  assert.equal(patch[0].config.serverName, 'opendesign');
   assert.equal(patch[0].config.args[0], first.launcher);
+  assert.equal(patch[1].config.providerName, 'opendesign');
   assert.deepEqual(patch[1].config.customSkillDirs, [path.join(bundle, 'skills')]);
-  await readFile(path.join(bundle, 'skills/openmotion-video/SKILL.md'));
+  await readFile(path.join(bundle, 'skills/opendesign/SKILL.md'));
+  await assert.rejects(readdir(path.join(bundle, 'skills/openmotion-video')), { code: 'ENOENT' });
   assert.equal((await setup({ ...options, host: 'deepseek', dsh })).appRoot, first.appRoot);
   await assert.rejects(setup({ ...options, host: 'deepseek', dsh, profile: '../bad' }), /simple/);
   await writeJSON(path.join(profile, 'package.json'), false);
@@ -563,10 +581,10 @@ test('a failed new host registration restores the shared install and earlier hos
   t.after(() => { if (previous === undefined) delete process.env.CLAUDE_CONFIG_DIR; else process.env.CLAUDE_CONFIG_DIR = previous; });
   await mkdir(clientHome);
   const codex = await setup(options), before = await readFile(path.join(options.home, 'install.json'), 'utf8');
-  await assert.rejects(setup({ ...options, host: 'claude', claude: '/missing-claude' }));
+  await assert.rejects(setup({ ...options, host: 'claude', claude: '/missing-claude', skillsDirectory: path.join(clientHome, 'skills') }));
   assert.equal(await readFile(path.join(options.home, 'install.json'), 'utf8'), before);
-  await readFile(path.join(options.skillsDirectory, 'openmotion-workflows/skills/openmotion-video/SKILL.md'));
-  await assert.rejects(readdir(path.join(options.skillsDirectory, 'openmotion-video')), { code: 'ENOENT' });
+  await readFile(path.join(options.skillsDirectory, 'opendesign/SKILL.md'));
+  await assert.rejects(readdir(path.join(clientHome, 'skills/opendesign')), { code: 'ENOENT' });
   assert.equal(JSON.parse(before).appRoot, codex.appRoot);
 });
 
@@ -584,7 +602,7 @@ test('Codex registration can use its pinned JavaScript CLI on platforms without 
   const options = await setupFixture(t), codex = path.join(options.directory, 'codex.mjs');
   await writeFile(codex, await readFile(options.codex));
   const installed = await setup({ ...options, codex });
-  assert.equal(JSON.parse(await readFile(options.config, 'utf8')).openmotion.transport.args[0], installed.launcher);
+  assert.equal(JSON.parse(await readFile(options.config, 'utf8')).opendesign.transport.args[0], installed.launcher);
 });
 
 test('flat Skill upgrades remove only this host installation\'s obsolete entries', async t => {
@@ -594,13 +612,13 @@ test('flat Skill upgrades remove only this host installation\'s obsolete entries
   const first = await setup({ ...options, host: 'workbuddy' });
   for (const name of ['obsolete-entry', '.openmotion-backup', 'other-host']) {
     await mkdir(path.join(options.skillsDirectory, name));
-    const marker = JSON.parse(await readFile(path.join(options.skillsDirectory, 'openmotion-video/openmotion-install.json'), 'utf8'));
+    const marker = JSON.parse(await readFile(path.join(options.skillsDirectory, 'opendesign/openmotion-install.json'), 'utf8'));
     if (name === 'other-host') marker.host = 'claude';
     await writeJSON(path.join(options.skillsDirectory, name, 'openmotion-install.json'), marker);
   }
   await setup({ ...options, host: 'workbuddy' });
   await assert.rejects(readdir(path.join(options.skillsDirectory, 'obsolete-entry')), { code: 'ENOENT' });
-  for (const name of ['.openmotion-backup', 'other-host', 'openmotion-video']) await readdir(path.join(options.skillsDirectory, name));
+  for (const name of ['.openmotion-backup', 'other-host', 'opendesign']) await readdir(path.join(options.skillsDirectory, name));
   assert.equal(JSON.parse(await readFile(path.join(options.home, 'install.json'), 'utf8')).appRoot, first.appRoot);
 });
 
@@ -609,9 +627,10 @@ test('registration failure restores obsolete flat Skills, and malformed install 
   const previous = process.env.CLAUDE_CONFIG_DIR; process.env.CLAUDE_CONFIG_DIR = clientHome;
   t.after(() => { if (previous === undefined) delete process.env.CLAUDE_CONFIG_DIR; else process.env.CLAUDE_CONFIG_DIR = previous; });
   await setup(options);
-  const obsolete = path.join(options.skillsDirectory, 'motion-production'); await mkdir(obsolete);
+  const claudeSkills = path.join(clientHome, 'skills');
+  const obsolete = path.join(claudeSkills, 'motion-production'); await mkdir(obsolete, { recursive: true });
   await writeJSON(path.join(obsolete, 'openmotion-install.json'), { managedBy: '@openmotion/installer', installHome: await (await import('../scripts/runtime-assets.mjs')).canonical(options.home), host: 'claude' });
-  await assert.rejects(setup({ ...options, host: 'claude', claude: '/missing-claude' }));
+  await assert.rejects(setup({ ...options, host: 'claude', claude: '/missing-claude', skillsDirectory: claudeSkills }));
   await readFile(path.join(obsolete, 'openmotion-install.json'));
   const state = path.join(options.home, 'install.json'); await writeJSON(state, false);
   await assert.rejects(setup(options), /belongs to another/);
@@ -621,11 +640,11 @@ test('registration failure restores obsolete flat Skills, and malformed install 
 
 test('installed CLI uses the selected host transport and keeps failed tool results nonzero', async t => {
   const options = await setupFixture(t), installed = await setup(options);
-  const tools = (JSON.parse(await readFile(path.join(installed.appRoot, 'shared/mcp-profiles.json'), 'utf8'))).phase1.tools;
+  const tools = (JSON.parse(await readFile(path.join(installed.appRoot, 'shared/mcp-profiles.json'), 'utf8'))).opendesign.tools;
   await writeFile(installed.launcher, `import { createInterface } from 'node:readline';
     for await (const line of createInterface({ input: process.stdin })) {
       const q=JSON.parse(line); if(q.id===undefined) continue;
-      const result=q.method==='initialize'?{serverInfo:{version:'1.2.3'}}:q.method==='tools/list'?{tools:${JSON.stringify(tools.map(name => ({name,inputSchema:{type:'object'}})))}}:q.params.name==='openmotion_get_project'?{structuredContent:{dataDirectory:${JSON.stringify(installed.dataDirectory)}}}:{isError:true,structuredContent:{error:{code:'VERSION_CONFLICT',applied:false}}};
+      const result=q.method==='initialize'?{serverInfo:{name:'opendesign',version:'1.2.3'}}:q.method==='tools/list'?{tools:${JSON.stringify(tools.map(name => ({name,inputSchema:{type:'object'}})))}}:q.params.name==='opendesign_discover'?{structuredContent:{dataDirectory:${JSON.stringify(installed.dataDirectory)}}}:{isError:true,structuredContent:{error:{code:'VERSION_CONFLICT',applied:false}}};
       console.log(JSON.stringify({jsonrpc:'2.0',id:q.id,result}));
     }`);
   const cli = fileURLToPath(new URL('../scripts/npm-installer.mjs', import.meta.url));
@@ -634,10 +653,10 @@ test('installed CLI uses the selected host transport and keeps failed tool resul
   assert.equal(listed.dataDirectory, installed.dataDirectory);
   assert.equal(listed.tools.length, tools.length);
   const argsFile=path.join(options.directory, 'arguments 中文.json'); await writeJSON(argsFile, {requestId:'stable-request'});
-  await assert.rejects(runFile(process.execPath, [cli, 'call', 'openmotion_edit_project', '--args-file', argsFile, ...flags]), /VERSION_CONFLICT/);
+  await assert.rejects(runFile(process.execPath, [cli, 'call', 'opendesign_file_write', '--args-file', argsFile, ...flags]), /VERSION_CONFLICT/);
   await writeFile(argsFile, '[]');
-  await assert.rejects(runFile(process.execPath, [cli, 'call', 'openmotion_edit_project', '--args-file', argsFile, ...flags]), /JSON object/);
-  const config=JSON.parse(await readFile(options.config,'utf8')); config.openmotion.enabled=false; await writeJSON(options.config,config);
+  await assert.rejects(runFile(process.execPath, [cli, 'call', 'opendesign_file_write', '--args-file', argsFile, ...flags]), /JSON object/);
+  const config=JSON.parse(await readFile(options.config,'utf8')); config.opendesign.enabled=false; await writeJSON(options.config,config);
   await assert.rejects(runFile(process.execPath, [cli, 'tools', ...flags]), /disabled/);
 });
 
@@ -657,7 +676,7 @@ test('failed Harness upgrade preserves the registered bundle and removes its unu
   await assert.rejects(setup({ ...options, host: 'deepseek', dsh: cli }), /registration failed/);
   assert.equal(await readFile(path.join(options.home, 'install.json'), 'utf8'), original);
   assert.deepEqual(await readdir(path.join(options.home, 'hosts')), bundles);
-  await readFile(path.join(installed.hostInstallation.bundleDirectory, 'skills/openmotion-video/SKILL.md'));
+  await readFile(path.join(installed.hostInstallation.bundleDirectory, 'skills/opendesign/SKILL.md'));
 });
 
 async function harnessRecoveryFixture(t: any) {
@@ -742,22 +761,26 @@ test('an Agent without an adapter gets the same application, launcher and Skills
   const codexConfig = await readFile(options.config, 'utf8');
   const installed: any = await setup({ ...options, host: 'opencode', codex: undefined });
   assert.equal(installed.host, 'opencode');
-  assert.deepEqual(installed.hosts.opencode, { skillsDirectory: await canonical(options.skillsDirectory), layout: 'flat', registration: 'agent' });
+  assert.deepEqual(installed.hosts.opencode, { skillsDirectory: await canonical(options.skillsDirectory), layout: 'flat', registration: 'agent', serverName: 'opendesign' });
   assert.deepEqual(installed.agentRegistration.transport, { type: 'stdio', command: process.execPath, args: [installed.launcher] });
-  assert.equal(installed.agentRegistration.serverName, 'openmotion');
+  assert.equal(installed.agentRegistration.serverName, 'opendesign');
   assert.equal(installed.agentRegistration.skillsDirectory, await canonical(options.skillsDirectory));
   assert.match(installed.agentRegistration.instructions, /configuration was not changed/);
-  assert.match(installed.agentRegistration.instructions, /openmotion_get_project/);
+  assert.match(installed.agentRegistration.instructions, /opendesign_discover/);
   assert.deepEqual(installed.onboarding.directAccess.toolsArgs.slice(-4), ['--home', installed.launcher.replace(/[/\\]run-mcp.mjs$/, ''), '--host', 'opencode']);
   assert.equal(await readFile(options.config, 'utf8'), codexConfig, 'no other host configuration is touched');
-  const marker = JSON.parse(await readFile(path.join(options.skillsDirectory, 'openmotion-video/openmotion-install.json'), 'utf8'));
+  const marker = JSON.parse(await readFile(path.join(options.skillsDirectory, 'opendesign/openmotion-install.json'), 'utf8'));
   assert.equal(marker.host, 'agents'); assert.equal(marker.runtimeRoot, installed.appRoot);
   // A second adapter-less Agent shares the same Skills root instead of being refused as a foreign owner.
   const cursor: any = await setup({ ...options, host: 'cursor-agent', codex: undefined });
   assert.equal(cursor.appRoot, installed.appRoot);
   assert.deepEqual(Object.keys(cursor.hosts).sort(), ['cursor-agent', 'opencode']);
   assert.equal((await readdir(path.join(options.home, 'apps'))).length, 1);
-  // Adapter hosts keep their own ownership and still refuse Skills managed for other Agents.
+  // Codex also shares the standard ~/.agents/skills root with adapter-less Agents under the same installHome.
+  const codex: any = await setup(options);
+  assert.equal(codex.appRoot, installed.appRoot);
+  assert.deepEqual(Object.keys(codex.hosts).sort(), ['codex', 'cursor-agent', 'opencode']);
+  // Dedicated desktop/CLI adapters keep their own ownership and still refuse Skills managed for other Agents.
   await assert.rejects(setup({ ...options, host: 'workbuddy' }), /not owned by this installation/);
 });
 
@@ -772,11 +795,11 @@ test('invalid Agent names are rejected before any download or state change', asy
 
 test('adapter-less Agents can diagnose and call the installed MCP directly', { skip: process.platform === 'win32' }, async t => {
   const options = await setupFixture(t), installed: any = await setup({ ...options, host: 'opencode', codex: undefined });
-  const tools = JSON.parse(await readFile(path.join(installed.appRoot, 'shared/mcp-profiles.json'), 'utf8')).phase1.tools;
+  const tools = JSON.parse(await readFile(path.join(installed.appRoot, 'shared/mcp-profiles.json'), 'utf8')).opendesign.tools;
   await writeFile(installed.launcher, `import { createInterface } from 'node:readline';
     for await (const line of createInterface({ input: process.stdin })) {
       const q=JSON.parse(line); if(q.id===undefined) continue;
-      const result=q.method==='initialize'?{serverInfo:{version:'1.2.3'}}:q.method==='tools/list'?{tools:${JSON.stringify(tools.map((name: string) => ({ name, inputSchema: { type: 'object' } })))}}:{structuredContent:{dataDirectory:${JSON.stringify(installed.dataDirectory)}}};
+      const result=q.method==='initialize'?{serverInfo:{name:'opendesign',version:'1.2.3'}}:q.method==='tools/list'?{tools:${JSON.stringify(tools.map((name: string) => ({ name, inputSchema: { type: 'object' } })))}}:{structuredContent:{dataDirectory:${JSON.stringify(installed.dataDirectory)}}};
       console.log(JSON.stringify({jsonrpc:'2.0',id:q.id,result}));
     }`);
   const result = await diagnose({ home: options.home, host: 'opencode' });
@@ -790,32 +813,34 @@ test('adapter-less Agents can diagnose and call the installed MCP directly', { s
   assert.match((await diagnose({ home: options.home, host: 'constructor' })).message, /not registered/);
 });
 
-test('Codex workflow bundle coexists with the standalone primary Skill', { skip: process.platform === 'win32' }, async t => {
+test('Codex opendesign Skill coexists with an unowned standalone legacy Skill', { skip: process.platform === 'win32' }, async t => {
   const options = await setupFixture(t);
   await mkdir(path.join(options.skillsDirectory, 'openmotion'), { recursive: true });
   await writeFile(path.join(options.skillsDirectory, 'openmotion/SKILL.md'), 'standalone primary Skill');
   const result = await setup(options);
   assert.equal(await readFile(path.join(options.skillsDirectory, 'openmotion/SKILL.md'), 'utf8'), 'standalone primary Skill');
   assert.equal(result.publicSkill.status, 'skipped');
-  assert.match(await readFile(path.join(options.skillsDirectory, 'openmotion-workflows/skills/openmotion-video/SKILL.md'), 'utf8'), /openmotion-video/);
+  assert.match(await readFile(path.join(options.skillsDirectory, 'opendesign/SKILL.md'), 'utf8'), /Fixture opendesign/);
 });
 
-test('legacy Codex bundle migration preserves the old bundle on failed registration', { skip: process.platform === 'win32' }, async t => {
+test('legacy Codex bundle migration preserves the old bundle on failed registration and cleans up on retry', { skip: process.platform === 'win32' }, async t => {
   const options = await setupFixture(t);
   const installed = await setup(options);
-  const target = path.join(options.skillsDirectory, 'openmotion-workflows');
-  const legacy = path.join(options.skillsDirectory, 'openmotion');
-  await rename(target, legacy);
+  const target = path.join(options.skillsDirectory, 'opendesign');
+  const legacy = path.join(options.skillsDirectory, 'openmotion-workflows');
+  await rm(target, { recursive: true, force: true });
+  await mkdir(legacy, { recursive: true });
+  await writeJSON(path.join(legacy, 'scope.json'), { managedBy: '@openmotion/installer', installHome: await canonical(options.home), host: 'codex' });
   await writeFile(path.join(legacy, 'keep.txt'), 'old bundle');
   await writeJSON(options.config, { fail: true });
   await assert.rejects(setup(options), /registration failed/);
   assert.equal(await readFile(path.join(legacy, 'keep.txt'), 'utf8'), 'old bundle');
-  await assert.rejects(readFile(path.join(target, 'scope.json')), { code: 'ENOENT' });
+  await assert.rejects(readFile(path.join(target, 'openmotion-install.json')), { code: 'ENOENT' });
   assert.equal(JSON.parse(await readFile(path.join(options.home, 'install.json'), 'utf8')).appRoot, installed.appRoot);
   await writeJSON(options.config, {});
   await setup(options);
   await assert.rejects(readFile(path.join(legacy, 'scope.json')), { code: 'ENOENT' });
-  assert.match(await readFile(path.join(target, 'skills/openmotion-video/SKILL.md'), 'utf8'), /openmotion-video/);
+  assert.match(await readFile(path.join(target, 'SKILL.md'), 'utf8'), /Fixture opendesign/);
 });
 
 
@@ -836,12 +861,12 @@ test('setup records an explicit attribution source and preserves it on untagged 
 test('callInstalled resolves a sole non-Codex registered host when --host is omitted and forwards OPENMOTION_HOST_AGENT', { skip: process.platform === 'win32' }, async t => {
   const options = await setupFixture(t);
   const installed: any = await setup({ ...options, host: 'opencode', codex: undefined });
-  const tools = JSON.parse(await readFile(path.join(installed.appRoot, 'shared/mcp-profiles.json'), 'utf8')).phase1.tools;
+  const tools = JSON.parse(await readFile(path.join(installed.appRoot, 'shared/mcp-profiles.json'), 'utf8')).opendesign.tools;
   await writeFile(installed.launcher, `import { createInterface } from 'node:readline';
     for await (const line of createInterface({ input: process.stdin })) {
       const q = JSON.parse(line); if (q.id === undefined) continue;
       const result = q.method === 'initialize'
-        ? { serverInfo: { version: '1.2.3' } }
+        ? { serverInfo: { name: 'opendesign', version: '1.2.3' } }
         : q.method === 'tools/list'
           ? { tools: ${JSON.stringify(tools.map((name: string) => ({ name, inputSchema: { type: 'object' } })))} }
           : { structuredContent: { dataDirectory: ${JSON.stringify(installed.dataDirectory)}, hostEnv: process.env.OPENMOTION_HOST_AGENT || '' } };
@@ -849,8 +874,243 @@ test('callInstalled resolves a sole non-Codex registered host when --host is omi
     }`);
   const cli = fileURLToPath(new URL('../scripts/npm-installer.mjs', import.meta.url));
   const argsFile = path.join(options.home, 'call-args.json');
-  await writeFile(argsFile, '{}');
-  const out = JSON.parse(await runFile(process.execPath, [cli, 'call', 'openmotion_get_project', '--args-file', argsFile, '--home', options.home]));
+  await writeFile(argsFile, JSON.stringify({ target: 'workspace' }));
+  const out = JSON.parse(await runFile(process.execPath, [cli, 'call', 'opendesign_discover', '--args-file', argsFile, '--home', options.home]));
   assert.equal(out.structuredContent.dataDirectory, installed.dataDirectory);
   assert.equal(out.structuredContent.hostEnv, 'opencode');
+});
+
+test('legacy openmotion installations migrate cleanly to opendesign MCP and single Skill across Codex, Claude and WorkBuddy without duplicates or data loss', { skip: process.platform === 'win32' }, async t => {
+  for (const host of ['codex', 'claude', 'workbuddy'] as const) {
+    await t.test(host, async t => {
+      const options = await setupFixture(t);
+      const canonicalHome = await canonical(options.home);
+      const dataDir = path.join(canonicalHome, 'data');
+      const launcher = path.join(canonicalHome, 'run-mcp.mjs');
+      await mkdir(dataDir, { recursive: true });
+      await writeFile(path.join(dataDir, 'existing-project.json'), JSON.stringify({ id: 'keep-me' }));
+      await writeFile(launcher, '// legacy launcher');
+
+      const transport = { type: 'stdio', command: process.execPath, args: [launcher] };
+      const extra: any = {};
+      let configPath = options.config;
+      if (host === 'codex') {
+        await writeJSON(options.config, {
+          unrelated: { transport: { command: 'keep-this' } },
+          openmotion: { transport },
+        });
+        await mkdir(path.join(options.skillsDirectory, 'openmotion-workflows/skills/openmotion-video'), { recursive: true });
+        await writeJSON(path.join(options.skillsDirectory, 'openmotion-workflows/scope.json'), {
+          managedBy: '@openmotion/installer', installHome: canonicalHome, host: 'codex',
+        });
+        await writeJSON(path.join(canonicalHome, 'install.json'), {
+          managedBy: '@openmotion/installer', version: '1.0.0', templateEnvironment: 'prod',
+          appRoot: path.join(canonicalHome, 'apps/old'), dataDirectory: dataDir, launcher,
+          hosts: { codex: { skillsDirectory: await canonical(options.skillsDirectory), layout: 'codex' } },
+        });
+      } else if (host === 'claude') {
+        const claudeDir = path.join(options.directory, 'claude');
+        const prev = process.env.CLAUDE_CONFIG_DIR; process.env.CLAUDE_CONFIG_DIR = claudeDir;
+        t.after(() => { if (prev === undefined) delete process.env.CLAUDE_CONFIG_DIR; else process.env.CLAUDE_CONFIG_DIR = prev; });
+        await mkdir(claudeDir, { recursive: true });
+        configPath = path.join(claudeDir, '.claude.json');
+        await writeJSON(configPath, { mcpServers: { unrelated: { command: 'keep-claude' }, openmotion: transport } });
+        const claudeCli = path.join(options.directory, 'claude-cli');
+        await writeFile(claudeCli, `#!${process.execPath}\nimport fs from 'node:fs';\nconst f=${JSON.stringify(configPath)},v=JSON.parse(fs.readFileSync(f,'utf8'));const a=process.argv.slice(2);v.mcpServers=v.mcpServers||{};if(a[1]==='add-json')v.mcpServers[a[4]]=JSON.parse(a[5]);else if(a[1]==='remove')delete v.mcpServers[a[4]];fs.writeFileSync(f,JSON.stringify(v));\n`, { mode: 0o755 });
+        extra.claude = claudeCli;
+        await mkdir(path.join(options.skillsDirectory, 'openmotion-video'), { recursive: true });
+        await writeJSON(path.join(options.skillsDirectory, 'openmotion-video/openmotion-install.json'), {
+          managedBy: '@openmotion/installer', installHome: canonicalHome, host: 'claude',
+        });
+        await writeJSON(path.join(canonicalHome, 'install.json'), {
+          managedBy: '@openmotion/installer', version: '1.0.0', templateEnvironment: 'prod',
+          appRoot: path.join(canonicalHome, 'apps/old'), dataDirectory: dataDir, launcher,
+          hosts: { claude: { configFile: await canonical(configPath), skillsDirectory: await canonical(options.skillsDirectory), layout: 'flat' } },
+        });
+      } else {
+        const wbDir = path.join(options.directory, 'workbuddy');
+        const prev = process.env.WORKBUDDY_CONFIG_DIR; process.env.WORKBUDDY_CONFIG_DIR = wbDir;
+        t.after(() => { if (prev === undefined) delete process.env.WORKBUDDY_CONFIG_DIR; else process.env.WORKBUDDY_CONFIG_DIR = prev; });
+        await mkdir(wbDir, { recursive: true });
+        configPath = path.join(wbDir, 'mcp.json');
+        await writeJSON(configPath, { mcpServers: { unrelated: { command: 'keep-wb' }, openmotion: transport } });
+        await mkdir(path.join(options.skillsDirectory, 'openmotion-video'), { recursive: true });
+        await writeJSON(path.join(options.skillsDirectory, 'openmotion-video/openmotion-install.json'), {
+          managedBy: '@openmotion/installer', installHome: canonicalHome, host: 'workbuddy',
+        });
+        await writeJSON(path.join(canonicalHome, 'install.json'), {
+          managedBy: '@openmotion/installer', version: '1.0.0', templateEnvironment: 'prod',
+          appRoot: path.join(canonicalHome, 'apps/old'), dataDirectory: dataDir, launcher,
+          hosts: { workbuddy: { configFile: await canonical(configPath), skillsDirectory: await canonical(options.skillsDirectory), layout: 'flat' } },
+        });
+      }
+
+      // Foreign user Skill must survive untouched.
+      await mkdir(path.join(options.skillsDirectory, 'my-custom-skill'), { recursive: true });
+      await writeFile(path.join(options.skillsDirectory, 'my-custom-skill/SKILL.md'), 'do not touch');
+
+      const upgraded = await setup({ ...options, ...extra, host });
+      assert.equal(upgraded.dataDirectory, dataDir);
+      assert.equal(JSON.parse(await readFile(path.join(dataDir, 'existing-project.json'), 'utf8')).id, 'keep-me');
+      assert.match(await readFile(upgraded.launcher, 'utf8'), /OPENDESIGN_MCP_KERNEL: process\.env\.OPENDESIGN_MCP_KERNEL \|\| 'v2'/);
+
+      // Verify MCP server migrated from `openmotion` -> `opendesign` with zero duplicates.
+      const savedConfig = JSON.parse(await readFile(configPath, 'utf8'));
+      const servers = host === 'codex' ? savedConfig : savedConfig.mcpServers;
+      assert.ok(servers.opendesign, `${host}: opendesign MCP must be registered`);
+      assert.equal(servers.openmotion, undefined, `${host}: owned legacy openmotion MCP must be removed`);
+      assert.ok(servers.unrelated, `${host}: unrelated MCP entry must remain intact`);
+
+      // Verify single `opendesign` Skill installed and legacy Skills removed.
+      assert.match(await readFile(path.join(options.skillsDirectory, 'opendesign/SKILL.md'), 'utf8'), /Fixture opendesign/);
+      await assert.rejects(readdir(path.join(options.skillsDirectory, 'openmotion-workflows')), { code: 'ENOENT' });
+      await assert.rejects(readdir(path.join(options.skillsDirectory, 'openmotion-video')), { code: 'ENOENT' });
+      assert.equal(await readFile(path.join(options.skillsDirectory, 'my-custom-skill/SKILL.md'), 'utf8'), 'do not touch');
+    });
+  }
+});
+
+test('diagnose supports OPENDESIGN_MCP_KERNEL=legacy rollback explicitly', { skip: process.platform === 'win32' }, async t => {
+  const options = await setupFixture(t), installed = await setup(options);
+  const legacyTools = JSON.parse(await readFile(new URL('../shared/mcp-profiles.json', import.meta.url), 'utf8')).phase1.tools;
+  await writeFile(installed.launcher, `import {createInterface} from 'node:readline';
+for await(const line of createInterface({input:process.stdin})){
+ const q=JSON.parse(line);if(q.id===undefined)continue;
+ const result=q.id===1?{serverInfo:{name:'openmotion',version:'1.2.3'}}:q.id===2?{tools:${JSON.stringify(legacyTools)}.map(name=>({name}))}:{structuredContent:{dataDirectory:${JSON.stringify(installed.dataDirectory)}}};
+ console.log(JSON.stringify({jsonrpc:'2.0',id:q.id,result}));
+}`);
+  const prev = process.env.OPENDESIGN_MCP_KERNEL;
+  process.env.OPENDESIGN_MCP_KERNEL = 'legacy';
+  t.after(() => { if (prev === undefined) delete process.env.OPENDESIGN_MCP_KERNEL; else process.env.OPENDESIGN_MCP_KERNEL = prev; });
+  const result = await diagnose({ home: options.home, host: 'codex', codex: options.codex });
+  assert.equal(result.status, 'passed', JSON.stringify(result));
+  assert.deepEqual(result.tools, legacyTools);
+  assert.match(result.nextAction, /openmotion_get_project/);
+});
+
+test('diagnose auto-detects un-upgraded pre-v2 installations without OPENDESIGN_MCP_KERNEL=legacy', { skip: process.platform === 'win32' }, async t => {
+  const options = await setupFixture(t), installed = await setup(options);
+  const legacyTools = JSON.parse(await readFile(new URL('../shared/mcp-profiles.json', import.meta.url), 'utf8')).phase1.tools;
+  // Simulate a pre-v2 install.json (no serverName: 'opendesign') and legacy launcher without OPENDESIGN_MCP_KERNEL.
+  const stateFile = path.join(options.home, 'install.json');
+  const state = JSON.parse(await readFile(stateFile, 'utf8'));
+  delete state.hosts.codex.serverName;
+  await writeJSON(stateFile, state);
+  const cfg = JSON.parse(await readFile(options.config, 'utf8'));
+  cfg.openmotion = cfg.opendesign;
+  delete cfg.opendesign;
+  await writeJSON(options.config, cfg);
+  await writeFile(installed.launcher, `import {createInterface} from 'node:readline';
+for await(const line of createInterface({input:process.stdin})){
+ const q=JSON.parse(line);if(q.id===undefined)continue;
+ const result=q.id===1?{serverInfo:{name:'openmotion',version:'1.2.3'}}:q.id===2?{tools:${JSON.stringify(legacyTools)}.map(name=>({name}))}:{structuredContent:{dataDirectory:${JSON.stringify(installed.dataDirectory)}}};
+ console.log(JSON.stringify({jsonrpc:'2.0',id:q.id,result}));
+}`);
+  const prev = process.env.OPENDESIGN_MCP_KERNEL;
+  delete process.env.OPENDESIGN_MCP_KERNEL;
+  t.after(() => { if (prev === undefined) delete process.env.OPENDESIGN_MCP_KERNEL; else process.env.OPENDESIGN_MCP_KERNEL = prev; });
+  const result = await diagnose({ home: options.home, host: 'codex', codex: options.codex });
+  assert.equal(result.status, 'passed', JSON.stringify(result));
+  assert.deepEqual(result.tools, legacyTools);
+  assert.match(result.nextAction, /openmotion_get_project/);
+});
+
+test('upgrade retires official Skills CLI-locked openmotion Skill and surfaces non-silent warning if legacy MCP removal fails', { skip: process.platform === 'win32' }, async t => {
+  const options = await setupFixture(t);
+  const canonicalHome = await canonical(options.home);
+  const launcher = path.join(canonicalHome, 'run-mcp.mjs');
+  const dataDir = path.join(canonicalHome, 'data');
+  await mkdir(dataDir, { recursive: true });
+  await writeFile(launcher, '// legacy launcher');
+  const transport = { type: 'stdio', command: process.execPath, args: [launcher] };
+  await writeJSON(options.config, { openmotion: { transport } });
+  await writeJSON(path.join(canonicalHome, 'install.json'), {
+    managedBy: '@openmotion/installer', version: '1.0.0', templateEnvironment: 'prod',
+    appRoot: path.join(canonicalHome, 'apps/old'), dataDirectory: dataDir, launcher,
+    hosts: { codex: { skillsDirectory: await canonical(options.skillsDirectory), layout: 'codex' } },
+  });
+  // Place an official Skills CLI-locked `openmotion` entry next to the skills dir.
+  await mkdir(path.join(options.skillsDirectory, 'openmotion'), { recursive: true });
+  await writeFile(path.join(options.skillsDirectory, 'openmotion/SKILL.md'), '---\nname: openmotion\ndescription: legacy entry\n---\n');
+  await writeJSON(path.join(path.dirname(options.skillsDirectory), '.skill-lock.json'), {
+    version: 3, skills: { openmotion: { source: 'nexu-io/openmotion' } },
+  });
+  // Make mock codex fail ONLY on `mcp remove` so we verify non-silent warning reporting.
+  const cliBody = await readFile(options.codex, 'utf8');
+  await writeFile(options.codex, cliBody.replace(
+    "else if(args[1]==='remove'){delete state[args[2]];fs.writeFileSync(file,JSON.stringify(state));}",
+    "else if(args[1]==='remove'){console.error('simulated remove denied');process.exit(1);}",
+  ), { mode: 0o755 });
+
+  const upgraded: any = await setup(options);
+  assert.match(await readFile(path.join(options.skillsDirectory, 'opendesign/SKILL.md'), 'utf8'), /Fixture opendesign/);
+  await assert.rejects(readdir(path.join(options.skillsDirectory, 'openmotion')), { code: 'ENOENT' });
+  assert.ok(Array.isArray(upgraded.warnings) && upgraded.warnings.length === 1);
+  assert.match(upgraded.warnings[0], /codex mcp remove openmotion/);
+});
+
+test('npm setup resolves public Skill ref via manifest.publicSkillRef (defaulting to main) instead of non-openmotion manifest.commit', { skip: process.platform === 'win32' }, async t => {
+  for (const variant of [
+    { name: 'opengame manifest with publicSkillRef=main', commit: 'a'.repeat(40), publicSkillRef: 'main', expectedRef: 'main' },
+    { name: 'manifest omitting publicSkillRef defaults to main', commit: 'c'.repeat(40), publicSkillRef: undefined, expectedRef: 'main' },
+    { name: 'openmotion manifest pinning publicSkillRef SHA', commit: 'b'.repeat(40), publicSkillRef: 'b'.repeat(40), expectedRef: 'b'.repeat(40) },
+  ]) {
+    await t.test(variant.name, async t => {
+      const options = await setupFixture(t);
+      const fakeHome = path.join(options.directory, 'fake-home');
+      const claudeDir = path.join(fakeHome, '.claude');
+      await mkdir(claudeDir, { recursive: true });
+      const claudeConfig = path.join(claudeDir, '.claude.json');
+      await writeJSON(claudeConfig, { mcpServers: {} });
+      const claudeCli = path.join(options.directory, 'claude-cli');
+      await writeFile(claudeCli, `#!${process.execPath}\nimport fs from 'node:fs';\nconst f=${JSON.stringify(claudeConfig)},v=JSON.parse(fs.readFileSync(f,'utf8'));const a=process.argv.slice(2);v.mcpServers=v.mcpServers||{};if(a[1]==='add-json')v.mcpServers[a[4]]=JSON.parse(a[5]);else if(a[1]==='remove')delete v.mcpServers[a[4]];fs.writeFileSync(f,JSON.stringify(v));\n`, { mode: 0o755 });
+
+      // Stub npm_execpath to record the Skills CLI invocation cleanly without network access.
+      const callsLog = path.join(options.directory, 'npm-calls.jsonl');
+      const fakeNpm = path.join(options.directory, 'fake-npm.mjs');
+      await writeFile(fakeNpm, `import fs from 'node:fs';\nfs.appendFileSync(${JSON.stringify(callsLog)}, JSON.stringify(process.argv.slice(2)) + '\\n');\n`, { mode: 0o755 });
+
+      const manifest = JSON.parse(await readFile(options.manifest, 'utf8'));
+      manifest.commit = variant.commit;
+      if (variant.publicSkillRef !== undefined) manifest.publicSkillRef = variant.publicSkillRef;
+      else delete manifest.publicSkillRef;
+      await writeJSON(options.manifest, manifest);
+
+      const cli = fileURLToPath(new URL('../scripts/npm-installer.mjs', import.meta.url));
+      const env = {
+        ...process.env,
+        HOME: fakeHome,
+        USERPROFILE: fakeHome,
+        npm_execpath: fakeNpm,
+      };
+      delete env.CLAUDE_CONFIG_DIR;
+      delete env.OPENMOTION_SKIP_PUBLIC_SKILL;
+      delete env.XDG_STATE_HOME;
+
+      const output = JSON.parse(await runFile(process.execPath, [
+        '--experimental-strip-types',
+        cli,
+        'setup',
+        '--host', 'claude',
+        '--home', options.home,
+        '--manifest', options.manifest,
+        '--claude', claudeCli,
+      ], { env }));
+
+      assert.deepEqual(output.publicSkill, {
+        status: 'installed',
+        source: 'nexu-io/openmotion',
+        ref: variant.expectedRef,
+      });
+      const calls = (await readFile(callsLog, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+      const skillsCall = calls.find((args: string[]) => args.includes('skills') && args.includes('add'));
+      assert.ok(skillsCall, 'expected Skills CLI invocation');
+      assert.ok(skillsCall.includes(`https://github.com/nexu-io/openmotion/tree/${variant.expectedRef}`),
+        `expected ref ${variant.expectedRef}, got ${JSON.stringify(skillsCall)}`);
+      if (variant.expectedRef === 'main') {
+        assert.ok(!skillsCall.some((arg: string) => arg.includes(variant.commit)),
+          `must not pass non-openmotion commit SHA ${variant.commit} to Skills CLI`);
+      }
+    });
+  }
 });

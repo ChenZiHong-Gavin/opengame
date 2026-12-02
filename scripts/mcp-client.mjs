@@ -3,7 +3,7 @@ import { createInterface } from 'node:readline';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { readFile } from 'node:fs/promises';
-import { validateTransport, redact, sameWorkspaceDirectory } from './check-installed-mcp.mjs';
+import { validateTransport, redact, resolveTransportEnv, sameWorkspaceDirectory } from './check-installed-mcp.mjs';
 
 function protocolClient(transport, env, timeout) {
   const child = spawn(transport.command, transport.args, { cwd: transport.cwd, env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
@@ -34,30 +34,53 @@ export async function installedTool(state, connection, name, args = {}, timeout 
   assert(args && typeof args === 'object' && !Array.isArray(args), 'Tool arguments must be a JSON object');
   const transport = validateTransport(connection);
   const allowed = tool => (!connection.enabled_tools || connection.enabled_tools.includes(tool)) && !connection.disabled_tools?.includes(tool);
-  assert(allowed('openmotion_get_project') && (name === undefined || allowed(name)), 'MCP_TOOL_DISABLED: requested tool or workspace read is disabled in this host');
-  const expected = JSON.parse(await readFile(path.join(state.appRoot, 'shared/mcp-profiles.json'), 'utf8')).phase1.tools;
-  assert(name === undefined || expected.includes(name), 'MCP_TOOL_NOT_EXPOSED: ' + name);
+  const profiles = JSON.parse(await readFile(path.join(state.appRoot, 'shared/mcp-profiles.json'), 'utf8'));
+  const v2Expected = Array.isArray(profiles.opendesign?.tools) ? profiles.opendesign.tools : null;
+  const legacyExpected = profiles.phase1.tools;
+  if (name !== undefined) {
+    const known = (v2Expected?.includes(name) ?? false) || legacyExpected.includes(name);
+    assert(known, 'MCP_TOOL_NOT_EXPOSED: ' + name);
+    assert(allowed(name), 'MCP_TOOL_DISABLED: requested tool or workspace read is disabled in this host');
+    if (name.startsWith('opendesign_')) {
+      assert(allowed('opendesign_discover'), 'MCP_TOOL_DISABLED: requested tool or workspace read is disabled in this host');
+    } else if (name.startsWith('openmotion_')) {
+      assert(allowed('openmotion_get_project'), 'MCP_TOOL_DISABLED: requested tool or workspace read is disabled in this host');
+    }
+  } else {
+    const canProbeV2 = Boolean(v2Expected) && allowed('opendesign_discover');
+    const canProbeLegacy = allowed('openmotion_get_project');
+    assert(canProbeV2 || canProbeLegacy, 'MCP_TOOL_DISABLED: requested tool or workspace read is disabled in this host');
+  }
   const host = typeof options?.host === 'string' && options.host.trim() ? options.host.trim().toLowerCase() : undefined;
-  const environment = { ...process.env, ...(transport.env || {}), ...(host ? { OPENMOTION_HOST_AGENT: host } : {}) };
+  const environment = { ...resolveTransportEnv(transport, process.env), ...(host ? { OPENMOTION_HOST_AGENT: host } : {}) };
   const { child, rpc } = protocolClient(transport, environment, timeout);
   try {
     const hello = await rpc('initialize', { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'openmotion-cli', version: '1' } });
     assert.equal(hello.serverInfo?.version, state.version, 'Installed MCP version mismatch');
     child.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n');
     const { tools } = await rpc('tools/list', {});
-    assert(Array.isArray(tools) && tools.length === expected.length && expected.every(name => tools.some(tool => tool.name === name)), 'Installed MCP tool contract mismatch');
-    const isExplicitGetProject = name === 'openmotion_get_project' && Object.keys(args).length === 0;
+    const detectedV2 = Boolean(v2Expected) && (hello.serverInfo?.name === 'opendesign'
+      || (Array.isArray(tools) && tools.some(tool => tool.name === 'opendesign_discover')));
+    const expected = detectedV2 ? v2Expected : legacyExpected;
+    const probeTool = detectedV2 ? 'opendesign_discover' : 'openmotion_get_project';
+    const probeArgs = detectedV2 ? { target: 'workspace' } : {};
+    assert(allowed(probeTool), 'MCP_TOOL_DISABLED: requested tool or workspace read is disabled in this host');
+    assert(Array.isArray(tools) && tools.length === expected.length && expected.every(toolName => tools.some(tool => tool.name === toolName)), 'Installed MCP tool contract mismatch');
+    assert(name === undefined || expected.includes(name), 'MCP_TOOL_NOT_EXPOSED: ' + name);
+    const isExplicitProbe = detectedV2
+      ? (name === 'opendesign_discover' && args.target === 'workspace' && Object.keys(args).length === 1)
+      : (name === 'openmotion_get_project' && Object.keys(args).length === 0);
     const read = await rpc('tools/call', {
-      name: 'openmotion_get_project',
-      arguments: {},
+      name: probeTool,
+      arguments: probeArgs,
       // Only treat the preflight workspace check as an internal probe when it precedes another requested
-      // tool or a `tools` listing; an explicit `call openmotion_get_project` remains a normal tracked call.
-      ...(isExplicitGetProject ? {} : { _meta: { 'openmotion/internalProbe': true } }),
+      // tool or a `tools` listing; an explicit workspace read remains a normal tracked call.
+      ...(isExplicitProbe ? {} : { _meta: { 'openmotion/internalProbe': true } }),
     });
     assert(!read.isError && typeof read.structuredContent?.dataDirectory === 'string'
       && sameWorkspaceDirectory(read.structuredContent.dataDirectory, state.dataDirectory), 'Installed MCP data directory mismatch; no requested operation was applied');
     if (name === undefined) return { serverInfo: hello.serverInfo, dataDirectory: state.dataDirectory, tools: tools.filter(tool => allowed(tool.name)) };
-    return isExplicitGetProject ? read : await rpc('tools/call', { name, arguments: args });
+    return isExplicitProbe ? read : await rpc('tools/call', { name, arguments: args });
   } catch (error) {
     throw new Error(redact(error.message, environment));
   } finally {

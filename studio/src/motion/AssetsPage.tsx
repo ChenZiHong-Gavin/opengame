@@ -41,21 +41,32 @@ import { isSupportedReferenceMime, OPEN_DESIGN_MAX_REFERENCE_BYTES, prepareRefer
 import { imageModelLabel, isOpenDesignProvider } from './imageMenuModels';
 import { AssetGalleryToolbar } from './AssetGalleryToolbar';
 import './assets.css';
-export function AssetsPage({ active, hasProject = false, studio, routeId, routeVersion, onAssetRoute, backLabel, onBackToSource }: { routeId?: string | null; routeVersion?: string | null; onAssetRoute?: (id: string | null, version: string | null) => void; backLabel?: string; onBackToSource?: () => void; active: boolean; hasProject?: boolean; studio?: StudioCreation }) {
+export type LibraryAssetTab = AssetKind | 'games';
+
+export function AssetsPage({ active, hasProject = false, studio, routeId, routeVersion, onAssetRoute, backLabel, onBackToSource, requestedTab, onOpenBrandKit }: { routeId?: string | null; routeVersion?: string | null; onAssetRoute?: (id: string | null, version: string | null) => void; backLabel?: string; onBackToSource?: () => void; active: boolean; hasProject?: boolean; studio?: StudioCreation; requestedTab?: { kind: LibraryAssetTab; epoch: number } | null; onOpenBrandKit?: (kitId?: string | null) => void }) {
   const { t } = useI18n(), toast = useToast();
   const initialHistory = peekCachedAssetHistory();
   const [kind, setKind] = useState<AssetKind>(studio?.destination.scene.modality ?? 'all'), [revision, setRevision] = useState(0), [creating, setCreating] = useState(Boolean(studio) && !studio?.openCreate), [picking, setPicking] = useState(false), [pickerMulti, setPickerMulti] = useState(false), [uploading, setUploading] = useState(false), [selected, setSelected] = useState<LibraryAsset>(), [versionId, setVersionId] = useState(''), [jobs, setJobs] = useState<GenerationJob[]>(() => initialHistory?.jobs ?? []), [sessionJobIds, setSessionJobIds] = useState<string[]>([]), [dismissedJobIds, setDismissedJobIds] = useState<Set<string>>(() => new Set());
   const [draft, setDraft] = useState<AssetDraft>(() => studio?.initialDraft ?? { modality: studio?.destination.scene.modality ?? 'image', prompt: '', references: [] });
   const [draftKeyState, setDraftKeyState] = useState(studio?.draftKey);
-  if (studio?.draftKey && studio.draftKey !== draftKeyState) {
-    setDraftKeyState(studio.draftKey);
-    setDraft(studio.initialDraft ?? { modality: studio.destination.scene.modality, prompt: '', references: [] });
-  }
   const layout = studio && sceneLayout(studio.destination.scene);
   const [studioTab, setStudioTab] = useState<'guide' | 'library'>();
   const [mobileView, setMobileView] = useState<'library' | 'create'>('create');
   const [agentReferences, setAgentReferences] = useState<AssetDraft['references']>([]);
   const [mode, setMode] = useState<AssetTaskMode>('direct'), [taskIds, setTaskIds] = useState<{ direct?: string; agent?: string }>({}), [taskEpoch, setTaskEpoch] = useState(0);
+  if (studio?.draftKey && studio.draftKey !== draftKeyState) {
+    setDraftKeyState(studio.draftKey);
+    setDraft(studio.initialDraft ?? { modality: studio.destination.scene.modality, prompt: '', references: [] });
+    if (studio.destination.scene.modality !== 'audio') {
+      setStudioTab(undefined);
+      setSelected(undefined);
+      setVersionId('');
+      setCreating(Boolean(studio) && !studio.openCreate);
+      setMode('direct');
+      setTaskIds({});
+      setTaskEpoch(value => value + 1);
+    }
+  }
   const [conversations, setConversations] = useState<AssetChatSummary[]>(() => initialHistory?.conversations ?? []), [historyLoading, setHistoryLoading] = useState(() => !initialHistory), [historyError, setHistoryError] = useState<string>(), [historyRetry, setHistoryRetry] = useState(0), [selectingTask, setSelectingTask] = useState(false);
   const studioForm = studio && !selected ? studio : undefined;
   const scoped = Boolean(studio), lastStudioDraft = useRef(draft);
@@ -72,6 +83,27 @@ export function AssetsPage({ active, hasProject = false, studio, routeId, routeV
   const browser = useAssetBrowser({ kind, revision, active, lockedSource: mediaGenerations ? 'generated' : undefined });
   // Games made in Game Studio appear in the library view only, never inside a Studio form.
   const [gamesView, setGamesView] = useState(false);
+  const lastRequestedTabEpoch = useRef(0);
+  useEffect(() => {
+    if (studio || !requestedTab || requestedTab.epoch === lastRequestedTabEpoch.current) return;
+    lastRequestedTabEpoch.current = requestedTab.epoch;
+    if (requestedTab.kind === 'games') {
+      setGamesView(true);
+      setKind(current => (current === 'trash' ? 'all' : current));
+    } else {
+      setGamesView(false);
+      setKind(requestedTab.kind);
+    }
+    if (selectedAsset.current) {
+      selectionRequest.current++;
+      assetReadRequest.current++;
+      selectedAsset.current = undefined;
+      setSelectingTask(false);
+      setSelected(undefined);
+      setVersionId('');
+      setCreating(false);
+    }
+  }, [studio, requestedTab]);
   const myGames = useMyGames(active && !studio);
   // One page view each time the library is shown; the page stays mounted while hidden. Inside a Design, Cinema or
   // Sound Studio the same page is that Studio's form, so it reports the Studio and scene instead of the library.
@@ -580,7 +612,7 @@ export function AssetsPage({ active, hasProject = false, studio, routeId, routeV
       if (gallery.current) gallery.current.scrollTo({ top: 0, behavior: 'smooth' });
       refresh(); toast.showToast(t(studio ? 'Added to Generations' : 'Generation started. Track it in Tasks.'), 'info');
     }} onError={onError} onInfo={onInfo} onClose={() => { selectionRequest.current++; setSelectingTask(false); setCreating(false); }} />;
-  const libraryToolbar = <AssetGalleryToolbar browser={browser} games={gamesView} onGames={() => { setGamesView(true); if (kind === 'trash') setKind('all'); }} onKindChange={next => {
+  const libraryToolbar = <AssetGalleryToolbar browser={browser} games={gamesView} onGames={() => { setGamesView(true); if (kind === 'trash') setKind('all'); }} onBrandKits={!studio && onOpenBrandKit ? () => onOpenBrandKit(null) : undefined} onKindChange={next => {
     if (next !== kind || gamesView) tracking.reportAssetsClick('assets_library', next === 'trash' ? 'trash_view' : 'kind_filter', { asset_kind: next });
     setGamesView(false); setKind(next);
   }} />;

@@ -1,13 +1,14 @@
 // @vitest-environment happy-dom
 import { act, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { onTestFinished, afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { GameCard } from '../../../shared/game-contract';
 import type { SuperAgentArtifact, SuperAgentChat, SuperAgentChatSummary, SuperAgentResourceCatalog } from '../../../shared/super-agent';
+import { gamePreviewUrl } from '../motion/game/gamePreviewUrl';
 import { NearScreenIntersectionObserver } from '../hooks/intersectionObserverTestUtils';
 import { I18nProvider } from '../i18n/I18n';
 import { ensureLocaleLoaded, translate } from '../i18n/messages';
-import { ApplicationHeader } from '../motion/ApplicationChrome';
+import { AppSidebar } from '../motion/AppSidebar';
 import { communityGames } from '../motion/game/gameCatalog';
 import { WorkspaceChromeContext } from '../motion/WorkspaceChromeContext';
 import { SUPER_AGENT_API, summarizeSuperAgentChat } from '../../../shared/super-agent';
@@ -1141,8 +1142,11 @@ it('renders Super Agent inside the top navigation bar beside MCP and activates i
     root.render(
       <I18nProvider initialLocale="en">
         <WorkspaceChromeContext.Provider value={chromeValue}>
-          <ApplicationHeader
-            atExploreHome
+          <AppSidebar
+            onCollapse={noop}
+            onNewTask={() => onOpenPage('agent')}
+            onSelectChat={noop}
+            activeChatId={null}
             onSkill={noop}
             settings={null}
             openSettings={noop}
@@ -1154,6 +1158,7 @@ it('renders Super Agent inside the top navigation bar beside MCP and activates i
             onOpenPage={onOpenPage}
             onOpenAgentStart={noop}
             destination={null}
+            specialty={null}
             motionActive={false}
             onNavigate={noop}
           />
@@ -1163,13 +1168,13 @@ it('renders Super Agent inside the top navigation bar beside MCP and activates i
   });
 
   expect(document.querySelector('.om-mode-switcher')).toBeNull();
-  const nav = document.querySelector('nav.om-creative-navigation')!;
-  expect(nav).toBeTruthy();
-  const agentBtn = nav.querySelector('button.om-super-agent-nav-link') as HTMLButtonElement;
-  expect(agentBtn).toBeTruthy();
-  expect(agentBtn.getAttribute('aria-current')).toBe('page');
+  const sidebar = document.querySelector('aside.om-app-sidebar')!;
+  expect(sidebar).toBeTruthy();
+  const newTaskBtn = sidebar.querySelector('button.om-app-sidebar-new-task') as HTMLButtonElement;
+  expect(newTaskBtn).toBeTruthy();
+  expect(newTaskBtn.getAttribute('aria-current')).toBe('page');
 
-  await act(async () => agentBtn.click());
+  await act(async () => newTaskBtn.click());
   expect(onOpenPage).toHaveBeenCalledWith('agent');
 });
 
@@ -2047,7 +2052,7 @@ it('enters pure Coding mode from Explore more and renders sidebar/header intent 
   expect(document.querySelector('.om-sa-showcase-panel')).toBeNull();
   expect(document.body.textContent).toContain('Workspace folder');
   expect(document.body.textContent).toContain('General coding');
-  expect(document.querySelector('.om-sa-stream-title-icon[data-tone="coding"]')).toBeTruthy();
+  expect(document.querySelector('.om-sa-stream-title')).toBeNull();
 
   // Set working folder via popover
   const folderBtn = [...document.querySelectorAll('.om-sa-composer-top-pill')].find(
@@ -2906,11 +2911,12 @@ it('keeps multiplayer games playable in the catalog and only scaffolds single-pl
     await act(async () => gameStarter.click());
     await flush();
 
-    // Verifies Game Studio hero, 6 genre strip buttons, top controls, and game market template cards
+    // Verifies Game Studio hero, 7 genre strip buttons, top controls, and game market template cards
     expect(container.querySelector('.om-sa-mode-hero-copy h2')?.textContent).toBe('Build games. Turn play into pay.');
     expect(container.querySelector('.om-sa-mode-hero-copy p')).toBeNull();
     const genreCards = [...container.querySelectorAll('.om-sa-game-genre-card')];
-    expect(genreCards.length).toBe(6);
+    expect(genreCards.length).toBe(7);
+    expect(genreCards.map(card => card.textContent?.trim())).toContain('Strategy');
     expect(genreCards.map(card => card.textContent?.trim())).toContain('Visual novel');
     expect(genreCards.map(card => card.textContent?.trim())).not.toContain('Story');
     expect(container.querySelector('.om-sa-game-genre-strip')?.textContent).not.toContain('Playable ad');
@@ -2951,6 +2957,8 @@ it('keeps multiplayer games playable in the catalog and only scaffolds single-pl
     scroller.scrollTo = scrollToSpy;
     const shooterBadge = [...container.querySelectorAll<HTMLButtonElement>('.om-sa-game-genre-card')]
       .find(card => card.textContent?.includes('Shooter'))!;
+    const genrePicker = topBar.querySelector<HTMLButtonElement>('.om-sa-composer-top-pill')!;
+    expect(genrePicker.textContent).toBe('Genre');
     await act(async () => {
       shooterBadge.click();
       await new Promise(resolve => requestAnimationFrame(() => resolve(undefined)));
@@ -2959,7 +2967,10 @@ it('keeps multiplayer games playable in the catalog and only scaffolds single-pl
     // Picking a genre figure only sets the brief's genre: the template list and scroll position stay put.
     expect(filters.querySelector('[aria-selected="true"]')?.textContent).toContain('All games');
     expect(scrollToSpy).not.toHaveBeenCalled();
-    expect(topBar.querySelector('.om-sa-game-genre-chip')?.textContent).toContain('Shooter');
+    expect(genrePicker.textContent).toBe('Shooter');
+    const shooterFigure = shooterBadge.querySelector('img')?.getAttribute('src');
+    expect(shooterFigure).toBeTruthy();
+    expect(genrePicker.querySelector('img')?.getAttribute('src')).toBe(shooterFigure);
     expect(composerSlot.dataset.position).toBe('inline');
     expect(composer.textContent).toBe('A wave shooter where you defend a space station');
     expect(composer.getAttribute('data-placeholder')).toBe('Describe the game you want to make');
@@ -2976,13 +2987,20 @@ it('keeps multiplayer games playable in the catalog and only scaffolds single-pl
     expect(filters.querySelector('[aria-selected="true"]')?.textContent).toContain('Playable ad');
     expect(container.querySelectorAll('.om-sa-game-showcase-card[data-orientation="landscape"]')).toHaveLength(0);
     expect(topBar.textContent).toContain('Screen layout');
-    expect(topBar.querySelector('.om-sa-game-genre-chip button[aria-label="Remove genre"]')).toBeTruthy();
     expect(adSwitch.getAttribute('aria-checked')).toBe('true');
 
-    // The chip's remove button clears the genre; clicking a picked figure again clears it too.
-    await act(async () => topBar.querySelector<HTMLButtonElement>('.om-sa-game-genre-chip button[aria-label="Remove genre"]')!.click());
+    await act(async () => genrePicker.click());
+    const genreChoices = [...document.querySelectorAll<HTMLButtonElement>('.om-sa-game-art-option')];
+    expect(genreChoices.map(choice => choice.textContent)).toEqual(genreCards.map(card => card.textContent));
+    const racing = genreChoices.find(choice => choice.textContent === 'Racing')!;
+    await act(async () => racing.click());
+    expect(genrePicker.textContent).toBe('Racing');
+    expect([...selectedShortcuts()].map(card => card.textContent)).toEqual(['Racing']);
+    await act(async () => genrePicker.click());
+    const clearGenre = [...document.querySelectorAll<HTMLButtonElement>('.om-sa-popover-pill')].find(btn => btn.textContent === 'Any genre')!;
+    await act(async () => clearGenre.click());
     expect([...selectedShortcuts()]).toEqual([]);
-    expect(topBar.querySelector('.om-sa-game-genre-chip')).toBeNull();
+    expect(genrePicker.textContent).toBe('Genre');
     await act(async () => shooterBadge.click());
     expect(shooterBadge.getAttribute('aria-pressed')).toBe('true');
     await act(async () => shooterBadge.click());
@@ -2991,10 +3009,9 @@ it('keeps multiplayer games playable in the catalog and only scaffolds single-pl
     expect(composer.textContent).toBe('');
 
     expect(topBar).toBeTruthy();
-    // Mode-specific options sit above the composer box, while the bottom bar keeps attach, mode, model, settings, and send aligned.
-    expect(topBar.closest('.om-sa-composer')).toBeNull();
-    expect(topBar.nextElementSibling?.classList.contains('om-sa-composer')).toBe(true);
-    expect(topBar.querySelector('.om-sa-game-genre-chip')).toBeNull();
+    expect(topBar.parentElement).toBe(composer.closest('.om-sa-composer'));
+    expect(topBar.compareDocumentPosition(composer) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(genrePicker.textContent).toBe('Genre');
     expect(topBar.textContent).not.toContain('Shooter');
     expect(topBar.textContent).toContain('Art style');
     expect(topBar.textContent).toContain('Setting');
@@ -3850,6 +3867,8 @@ it('renders persistent live progress dock, ticking step timers, and Continue rec
 });
 
 it('auto-enters Game mode when opened from Game Studio, plays games in Artifact Viewer without creating empty chats, and supports remix selection', async () => {
+  vi.stubGlobal('IntersectionObserver', NearScreenIntersectionObserver);
+  onTestFinished(() => vi.unstubAllGlobals());
   const jsonResponse = (body: unknown, status = 200) =>
     new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
   let chatCreateCalls = 0;
@@ -3903,10 +3922,15 @@ it('auto-enters Game mode when opened from Game Studio, plays games in Artifact 
   await flush();
   await flush();
 
-  // Auto-switched into Game mode with fanned hero, search input, sort combobox, and masonry waterfall
+  // Auto-switched into Game mode with a two-row cover gallery, search input, sort combobox, and masonry waterfall
   expect(container.querySelector('.om-sa-stream')?.getAttribute('data-mode')).toBe('game');
-  expect(container.querySelectorAll('.om-sa-game-float-item img').length).toBeGreaterThan(0);
-  expect(container.querySelector('.om-sa-game-float')?.getAttribute('aria-hidden')).toBe('true');
+  expect(container.querySelectorAll('.om-sa-game-cover-grid img')).toHaveLength(8);
+  const covers = [...container.querySelectorAll<HTMLElement>('.om-sa-game-cover-grid [data-cover-id]')];
+  const sources = covers.map(cover => cover.querySelector('video')?.getAttribute('src'));
+  expect(sources).toEqual(covers.map(cover => gamePreviewUrl(`hero-${cover.dataset.coverId}`)));
+  expect(new Set(sources).size).toBe(8);
+  expect(container.querySelectorAll('.om-sa-game-cover-grid figcaption')).toHaveLength(4);
+  expect(container.querySelector('.om-sa-game-cover-column > :last-child figcaption')).toBeNull();
   expect(container.querySelector('.om-sa-game-search input')).toBeTruthy();
   expect(container.querySelector('.om-sa-game-sort [role="combobox"]')).toBeTruthy();
   const landscapeCover = container.querySelector<HTMLElement>('.om-sa-game-tile[data-orientation="landscape"] .om-sa-game-tile-cover');
@@ -3946,7 +3970,7 @@ it('auto-enters Game mode when opened from Game Studio, plays games in Artifact 
   expect(gameInput.textContent).toBe('Make a game based on The Little Prince: Star Journey.');
   expect((container.querySelector('.om-sa-send-btn') as HTMLButtonElement).disabled).toBe(false);
   const topBarAfterRemix = container.querySelector('.om-sa-composer-top-bar')!;
-  expect(topBarAfterRemix.querySelector('.om-sa-game-genre-chip')).toBeNull();
+  expect(topBarAfterRemix.querySelector('.om-sa-composer-top-pill')?.textContent).toBe('Genre');
   expect(topBarAfterRemix.textContent).toContain('Art style');
   expect(topBarAfterRemix.textContent).toContain('Screen layout');
   expect(topBarAfterRemix.querySelectorAll('[data-active]').length).toBe(0);
@@ -3964,7 +3988,9 @@ it('auto-enters Game mode when opened from Game Studio, plays games in Artifact 
   await act(async () => epicKey.click());
   await flush();
   expect(epicKey.getAttribute('aria-checked')).toBe('true');
-  expect(container.querySelector('.om-sa-game-float')?.getAttribute('data-theme')).toBe('epic');
+  expect(container.querySelectorAll('.om-sa-game-cover-stage figure')).toHaveLength(7);
+  expect(container.querySelector('.om-sa-game-cover-stage img, .om-sa-game-cover-stage video[poster]')).toBeNull();
+  expect(container.querySelectorAll('.om-sa-game-cover-stage video[autoplay]')).toHaveLength(7);
   expect(container.querySelector('.om-sa-mode-hero-copy h2')?.textContent).toBe('Make your next viral game.');
   await act(async () => moneyKey.click());
   await flush();
@@ -4123,11 +4149,11 @@ it('auto-enters Game mode when opened from Game Studio, plays games in Artifact 
   await closeAllPreviewTabs();
   expect(container.querySelector('.om-sa-viewer')).toBeNull();
 
-  // Clicking "Surprise me" opens the right-hand viewer directly on a game from the feed pool without creating a chat,
+  // Random play from the template toolbar opens the right-hand viewer directly on a game from the feed pool without creating a chat,
   // and clicking "Next game" switches in-place cleanly without stacking extra tabs.
-  const surpriseHeroBtn = container.querySelector<HTMLButtonElement>('[data-surprise-me-trigger]')!;
-  expect(surpriseHeroBtn).toBeTruthy();
-  await act(async () => surpriseHeroBtn.click());
+  const randomPlay = container.querySelector<HTMLButtonElement>('.om-sa-game-bar-controls .om-sa-game-bar-surprise')!;
+  expect(randomPlay.textContent).toBe('Play a random game');
+  await act(async () => randomPlay.click());
   await flush();
 
   const feedViewer = container.querySelector('.om-sa-viewer');

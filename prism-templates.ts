@@ -5,7 +5,10 @@ import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { isKernelV2Enabled } from './shared/opendesign-kernel-tools.ts';
 import { isShortFormTemplate, templatePage, templateWorkflow, type GalleryTemplate } from './shared/catalog.ts';
+import { matchesPrismPublication, prismCatalogUrl } from './shared/prism-publication.ts';
 import { catalogLocale } from './shared/template-locale.ts';
 import { templateConfig } from './shared/template-config.ts';
 import { libraryTemplates, templateRecipe } from './template-catalog.ts';
@@ -63,14 +66,13 @@ export class TemplateCatalog {
     this.locale = options.locale ?? config.locale;
     this.source = options.source ?? config.source;
     this.repositoryRoot = options.repositoryRoot ?? repositoryCatalogRoot;
-    const origin = this.environment === 'dev' ? 'https://r.powerformer.net' : 'https://r.open-design.ai';
-    this.url = this.source === 'hosted' ? hostedCatalogUrl : `${origin}/resources/${encodeURIComponent(this.resourceId)}/channels/default/main.json`;
+    this.url = this.source === 'hosted' ? hostedCatalogUrl : prismCatalogUrl(this.environment, this.resourceId);
     this.directory = path.resolve(dataDirectory, 'template-cache', hash(this.source + ':' + this.url + this.locale).slice(0, 16));
     this.request = options.fetch ?? fetch;
   }
 
   private entries(publication: Publication, requested = this.locale): PrismTemplate[] {
-    if (this.source === 'cms' && (publication.resourceId !== this.resourceId || publication.environment !== this.environment || publication.channel !== 'default' || !publication.publicationId)) {
+    if (this.source === 'cms' && !matchesPrismPublication(publication, this.environment, this.resourceId)) {
       throw new Error('模板目录的发布身份不匹配');
     }
     const locale = catalogLocale(Object.keys(publication.content ?? {}), requested, publication.defaultLocale);
@@ -282,7 +284,39 @@ export class TemplateCatalog {
       ...(this.source !== 'cms' && this.warning ? { warning: this.warning } : {}) };
   }
 
-  async skillDetail(id: string) {
+  async skillDetail(id: string, options: { kernelMode?: 'legacy' | 'v2' } = {}) {
+    const kernelMode = options.kernelMode ?? (isKernelV2Enabled() ? 'v2' : 'legacy');
+    const scheme = kernelMode === 'v2' ? 'opendesign' : 'openmotion';
+    if (id === 'opendesign') {
+      const url = new URL('./skills/opendesign/SKILL.md', import.meta.url);
+      const content = await readFile(url, 'utf8');
+      const filePath = fileURLToPath(url);
+      const files = [
+        'SKILL.md',
+        'references/game/start.md',
+        'references/design/start.md',
+        'references/motion/start.md',
+        'references/media/start.md',
+      ];
+      return {
+        id: 'opendesign',
+        skillId: 'opendesign',
+        kind: 'skill' as const,
+        title: 'opendesign',
+        description: 'Unified OpenDesign Kernel v2 skill across Game, Design, Motion, and Media studios.',
+        instructions: content,
+        files,
+        motionDocument: { path: filePath, content },
+        source: 'workflow' as const,
+        workflowGuide: {
+          workflow: 'opendesign',
+          section: 'start',
+          resourceUri: 'opendesign://workflow/game/start',
+          sections: ['game/start', 'design/start', 'motion/start', 'media/start'],
+          nextStep: 'Read the matching domain start guide via MCP resource opendesign://workflow/<domain>/start or opendesign_catalog(kind="workflows", action="get", id="<domain>/start").',
+        },
+      };
+    }
     const packagedWorkflowSkills = new Map<string, keyof typeof workflowRegistry>([
       ['openmotion-game', 'game'],
       ['opengame', 'game'],
@@ -308,7 +342,7 @@ export class TemplateCatalog {
         skillId: id,
         kind: 'skill' as const,
         title: id,
-        description: `Built-in ${workflowName} workflow skill (also available via openmotion://workflow/${workflowName}/start).`,
+        description: `Built-in ${workflowName} workflow skill (also available via ${scheme}://workflow/${workflowName}/start).`,
         instructions: doc.content,
         files,
         motionDocument: { path: doc.path, content: doc.content },
@@ -316,17 +350,22 @@ export class TemplateCatalog {
         workflowGuide: {
           workflow: workflowName,
           section: 'start',
-          resourceUri: `openmotion://workflow/${workflowName}/start`,
+          resourceUri: `${scheme}://workflow/${workflowName}/start`,
           sections: doc.sections,
-          nextStep: `Read additional ${workflowName} workflow sections as needed via MCP resource openmotion://workflow/${workflowName}/<section>.`,
+          nextStep: kernelMode === 'v2'
+            ? `Read additional ${workflowName} workflow sections as needed via MCP resource opendesign://workflow/${workflowName}/<section> or opendesign_catalog(kind="workflows", action="get", id="${workflowName}/<section>").`
+            : `Read additional ${workflowName} workflow sections as needed via MCP resource openmotion://workflow/${workflowName}/<section>.`,
         },
       };
     }
     const { skills, snapshot } = await this.skillSource();
     const skill = skills.find(item => item.id === id);
     if (!skill) {
+      const hint = kernelMode === 'v2'
+        ? `SKILL_NOT_FOUND: Skill "${id}" does not exist. Call opendesign_catalog(kind="skills", action="list") for available skills, or read MCP resource opendesign://workflow/<domain>/start (or opendesign_catalog(kind="workflows", action="get", id="<domain>/start")) for built-in workflows.`
+        : `SKILL_NOT_FOUND: Skill "${id}" does not exist. Call openmotion_list_skills for library skills, or read MCP resource openmotion://workflow/<domain>/start for built-in workflows.`;
       throw Object.assign(
-        new Error(`SKILL_NOT_FOUND: Skill "${id}" does not exist. Call openmotion_list_skills for library skills, or read MCP resource openmotion://workflow/<domain>/start for built-in workflows.`),
+        new Error(hint),
         { code: 'SKILL_NOT_FOUND', applied: false },
       );
     }

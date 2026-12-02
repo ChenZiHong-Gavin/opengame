@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { runFile } from './runtime-assets.mjs';
 import { selectOnboardingTemplateIds } from '../shared/onboarding-templates.ts';
+import { isKernelLegacyExplicit } from '../shared/kernel-mode.ts';
 
 // A current host can render this read-only production view without loading a
 // new MCP tool. Domain work continues through the installation's existing CLI.
@@ -63,7 +64,7 @@ export async function renderInlineOnboarding({ appRoot, output, language = 'en',
       templateIds: recommendation.cards.map(card => card.templateId), language,
       welcomeMarkdown: welcomeMarkdown(language),
       publicationRequired: false, nativeMcpSessionVerified: false,
-      presentation: { tool: 'openmotion_show_template_recommendations', arguments: { templateIds, language, onboarding: true } },
+      presentation: { tool: isKernelLegacyExplicit() ? 'openmotion_show_template_recommendations' : 'opendesign_show_templates', arguments: { templateIds, language, onboarding: true } },
       instructions: onboardingPresentationInstructions('native_required') };
   }
   let fragment = await readFile(path.join(directory, 'inline.fragment.html'), 'utf8');

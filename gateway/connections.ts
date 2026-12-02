@@ -9,7 +9,7 @@ import type { WorkspaceStore } from '../workspace.ts';
 import { apiJson, providerOrigin, publicProviderFetch, type Fetcher } from './network.ts';
 import { readSettings, writeSettings } from './settings-storage.ts';
 
-type SavedConnection = { label?: string; protocol?: ProviderProtocol; baseUrl?: string; enabled?: boolean; custom?: boolean; revision?: string };
+type SavedConnection = { label?: string; protocol?: ProviderProtocol; baseUrl?: string; enabled?: boolean; custom?: boolean; revision?: string; keyHash?: string };
 type Config = { providers: Record<string, SavedConnection>; models: DirectoryModel[]; defaults: Partial<Record<ModelKind, string>>; modelOverrides?: Record<string, ModelMetadata & { label?: string }> };
 const emptyConfig = (): Config => ({ providers: {}, models: [], defaults: {} });
 const definitions = providerRegistry.filter(provider => provider.integration === 'compatible');
@@ -44,12 +44,33 @@ export class ProviderConnections {
   private keys() { return readSettings<Record<string, string>>(this.file('connection-secrets.json'), {}); }
   private gatewayKeys() { return readSettings<Record<string, string>>(this.file('secrets.json'), {}); }
   async identity(id: string) { return (await this.config()).providers[id]?.revision; }
+  async keyHash(id: string) { return (await this.config()).providers[id]?.keyHash; }
+  /** Single-pass snapshot of configured compatible providers (reads connections.json & secrets once). */
+  async configuredSnapshots(): Promise<Map<string, { baseUrl?: string; revision?: string; keyHash?: string }>> {
+    const [config, keys] = await Promise.all([this.config(), this.keys()]);
+    const snapshots = new Map<string, { baseUrl?: string; revision?: string; keyHash?: string }>();
+    for (const [id, rawKey] of Object.entries(keys)) {
+      if (!rawKey) continue;
+      const saved = config.providers[id] ?? {};
+      if (saved.keyHash && hash(rawKey) !== saved.keyHash) continue;
+      const definition = definitions.find(provider => provider.id === id);
+      snapshots.set(id, { baseUrl: saved.baseUrl ?? definition?.baseUrl, revision: saved.revision, keyHash: hash(rawKey) });
+    }
+    return snapshots;
+  }
   async resolveCredential(id: string) {
     const definition = registeredProvider(id);
     if (definition?.integration === 'account' || definition?.integration === 'agent') return { key: '', source: 'none' as const };
-    const saved = isGatewayProvider(id) ? (await this.gatewayKeys())[id] : (await this.keys())[id];
-    const env = definition?.keyEnvironment ? process.env[definition.keyEnvironment] : undefined;
-    return { key: saved || env || '', source: saved ? 'stored' as const : env ? 'environment' as const : 'none' as const };
+    if (isGatewayProvider(id)) {
+      const saved = (await this.gatewayKeys())[id];
+      const env = definition?.keyEnvironment ? process.env[definition.keyEnvironment] : undefined;
+      return { key: saved || env || '', source: saved ? 'stored' as const : env ? 'environment' as const : 'none' as const };
+    }
+    const [config, keys] = await Promise.all([this.config(), this.keys()]);
+    const saved = keys[id];
+    const savedHash = config.providers[id]?.keyHash;
+    if (saved && savedHash && hash(saved) !== savedHash) return { key: '', source: 'none' as const };
+    return { key: saved || '', source: saved ? 'stored' as const : 'none' as const };
   }
   async credential(id: string) { return (await this.resolveCredential(id)).key; }
   async baseUrl(id: string) {
@@ -67,12 +88,14 @@ export class ProviderConnections {
     }));
     return [...definitions, ...custom].map(definition => {
       const saved = config.providers[definition.id] ?? {};
-      const configured = Boolean(keys[definition.id]), enabled = saved.enabled ?? configured;
+      const rawKey = keys[definition.id];
+      const keyMismatch = Boolean(rawKey && saved.keyHash && hash(rawKey) !== saved.keyHash);
+      const configured = Boolean(rawKey) && !keyMismatch, enabled = saved.enabled ?? configured;
       const baseUrl = saved.baseUrl ?? definition.baseUrl;
       const available = configured && enabled && Boolean(baseUrl) && !definition.setupRequired;
       const kinds = [...new Set([...definition.kinds, ...config.models.filter(model => model.provider === definition.id).map(model => model.kind)])];
       return publicProviderConnection({ ...definition, ...saved, baseUrl, kinds, custom: !!saved.custom, configured, enabled, available,
-        credentialSource: configured ? 'stored' : 'none', reason: definition.setupRequired ? 'This provider requires a dedicated integration. Use a compatible API endpoint as a custom provider.' : !configured ? 'API key required' : !enabled ? 'Disabled' : 'Configured; availability and quota are checked when generating' });
+        credentialSource: configured ? 'stored' : 'none', reason: definition.setupRequired ? 'This provider requires a dedicated integration. Use a compatible API endpoint as a custom provider.' : keyMismatch ? 'Provider credentials did not finish saving; enter the API key again' : !configured ? 'API key required' : !enabled ? 'Disabled' : 'Configured; availability and quota are checked when generating' });
     });
   }
   async configure(id: string | null, input: Record<string, unknown>) {
@@ -101,12 +124,33 @@ export class ProviderConnections {
       // Never send an old key to an edited origin. An explicit replacement is required.
       const originalUrl = previous.baseUrl ?? definitions.find(provider => provider.id === id)?.baseUrl;
       if (baseUrl && originalUrl && new URL(baseUrl).origin !== new URL(originalUrl).origin && input.apiKey === undefined && keys[providerId]) throw new Error('Enter the API key again when changing the API origin');
-      if (input.apiKey === null) delete keys[providerId];
-      else if (input.apiKey) keys[providerId] = String(input.apiKey).trim();
+      if (input.apiKey === null) {
+        delete keys[providerId];
+        delete next.keyHash;
+      } else if (input.apiKey) {
+        const trimmed = String(input.apiKey).trim();
+        keys[providerId] = trimmed;
+        next.keyHash = hash(trimmed);
+      } else if (keys[providerId] && !next.keyHash) {
+        next.keyHash = hash(keys[providerId]);
+      }
       if (input.apiKey !== undefined || baseUrl && baseUrl !== originalUrl || input.protocol && input.protocol !== previous.protocol) next.revision = randomUUID();
       config.providers[providerId] = next;
-      await writeSettings(this.file('connection-secrets.json'), keys);
-      await writeSettings(this.file('connections.json'), config);
+      if (input.apiKey === null) {
+        // Clearing a key: remove the secret first so an interrupted write fails closed with no credential.
+        await writeSettings(this.file('connection-secrets.json'), keys);
+        await writeSettings(this.file('connections.json'), config);
+      } else if (input.apiKey) {
+        // Setting/rotating a key: commit connections.json (with new URL, revision, and keyHash) FIRST,
+        // then connection-secrets.json. Even on a legacy record that had no prior keyHash, an exit between
+        // writes leaves saved keyHash = hash(newKey) != hash(oldKey), failing closed across list(),
+        // resolveCredential(), sync(), submit(), and worker dispatch.
+        await writeSettings(this.file('connections.json'), config);
+        await writeSettings(this.file('connection-secrets.json'), keys);
+      } else {
+        // Key unchanged: single atomic connections.json write; no cross-file torn state possible.
+        await writeSettings(this.file('connections.json'), config);
+      }
     });
     return providerId;
   }
@@ -208,10 +252,15 @@ export class ProviderConnections {
   }
   async defaults() { const [config, gateway] = await Promise.all([this.config(), this.gatewayConfig()]); return { ...config.defaults, ...gateway.routes }; }
   async sync(id: string) {
-    const revision = await this.identity(id);
-    const provider = (await this.list()).find(p => p.id === id);
-    if (!provider?.configured || provider.setupRequired) throw new Error('Configure a compatible provider before syncing models');
-    const base = connectionBaseUrl(provider.baseUrl), key = await this.credential(id);
+    const { revision, provider, base, key } = await this.store.lock(async () => {
+      const revision = await this.identity(id);
+      const provider = (await this.list()).find(p => p.id === id);
+      if (!provider?.configured || provider.setupRequired) throw new Error('Configure a compatible provider before syncing models');
+      const base = connectionBaseUrl(provider.baseUrl);
+      const key = await this.credential(id);
+      if (!key) throw new Error('Configure a compatible provider before syncing models');
+      return { revision, provider, base, key };
+    });
     const headers: Record<string, string> = provider.protocol === 'anthropic' ? { 'x-api-key': key, 'anthropic-version': '2023-06-01' }
       : provider.protocol === 'google' ? { 'x-goog-api-key': key } : { Authorization: `Bearer ${key}` };
     const models: DirectoryModel[] = []; let cursor = '';

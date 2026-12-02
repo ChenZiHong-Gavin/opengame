@@ -113,14 +113,18 @@ describe('TapTap publishing', () => {
     // Every reminder the user must act on is shown under the ready package.
     expect(result.checks.filter(check => check.tone === 'warn').every(check => check.notice)).toBe(true);
 
-    // Portrait: the playtest cannot shoot portrait frames, so the user still takes them.
+    // Portrait: the Agent shoots native 720 × 1280 portrait frames in the conversation too.
     orientation = 'portrait';
     const portrait = await buildTaptapStoreArt({
       gameId: 'g1', gameTitle: 'Studio title', slug: 'sling-castle', fetchImpl, rasterize,
-      decode: async () => ({ width: 1280, height: 720, close() {} }) as ImageBitmap,
+      decode: async () => ({ width: 720, height: 1280, close() {} }) as ImageBitmap,
       iconEdges: async () => 'art',
     });
-    expect(portrait.checks.find(check => check.label === 'Screenshots')).toMatchObject({ vars: { count: 3, width: 720, height: 1280 }, tone: 'warn', notice: true });
+    expect(portrait.checks.find(check => check.label === 'Screenshots')).toMatchObject({
+      value: 'Not in this zip: the Agent takes {count} gameplay screenshots in the conversation',
+      vars: { count: 3 },
+      tone: 'ok',
+    });
   });
 
   it('classifies white, black and transparent icon borders', () => {

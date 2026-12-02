@@ -80,6 +80,10 @@ const validEntryId = (value: unknown): string | undefined =>
   typeof value === 'string' && uuidPattern.test(value) ? value : undefined;
 const validStudioId = (value: unknown): string | undefined =>
   typeof value === 'string' && slug.test(value) ? value : undefined;
+/** A placement segment: `buildPlacementId` sanitizes it, so `_` is allowed (e.g. `model_hub`), unlike the `slug` sign-in studio id. */
+const placementStudioId = /^[A-Za-z0-9]+(?:[_-][A-Za-z0-9]+)*$/;
+const validPlacementStudioId = (value: unknown): string | undefined =>
+  typeof value === 'string' && placementStudioId.test(value) ? value : undefined;
 const validModality = (value: unknown): MonetizationModality | undefined =>
   typeof value === 'string' && (['image', 'video', 'audio', 'all'] as const).includes(value as MonetizationModality)
     ? value as MonetizationModality
@@ -347,7 +351,7 @@ const withBuiltinAudio = (models: DirectoryModel[]): DirectoryModel[] => {
  */
 function consoleAttributionParams(entryId: string, attribution?: AccountAttribution): Record<string, string> {
   const hookId = validHookId(attribution?.hookId) ?? 'settings_subscription';
-  const studioId = validStudioId(attribution?.studioId) ?? 'settings';
+  const studioId = validPlacementStudioId(attribution?.studioId) ?? 'settings';
   const modality = validModality(attribution?.modality) ?? 'all';
   return {
     billing: 'plan',
@@ -685,7 +689,7 @@ export class OpenDesignAccount {
       error?: unknown;
     } | unknown[] | null;
     if (!response.ok) {
-      if (response.status === 401 || response.status === 403) {
+      if (response.status === 401) {
         this.rejectedKeyId = profile.controlKeyId;
       }
       const errField = !Array.isArray(payload) ? payload?.error : undefined;

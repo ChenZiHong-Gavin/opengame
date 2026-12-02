@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { OpenDesignAccount } from '../gateway/account.ts';
+import { AccountRequestError, OpenDesignAccount } from '../gateway/account.ts';
 import { productionApi } from '../gateway/opendesign.ts';
 
 const profile = { apiUrl: productionApi, user: { id: 'quota-user' }, controlKey: 'quota-control', controlKeyId: 'quota-key', runtimeKey: 'quota-runtime' };
@@ -216,4 +216,25 @@ test('late quota responses cannot overwrite a newer refresh or sign-out', async 
   late.resolve(Response.json(snapshot()));
   assert.equal((await signingOut).state, 'signed-out');
   assert.equal((await account.summary()).quota, undefined);
+});
+
+test('listWorkspaces marks control key rejected on 401 only and preserves signed-in state on 403', async t => {
+  const { account, responses } = await setup(t);
+  assert.equal((await account.summary(true)).state, 'signed-in');
+
+  // A scoped 403 error surfaces to the caller without poisoning account authentication state.
+  responses.workspaces = () => Response.json({ error: 'workspace_billing_scope_locked' }, { status: 403 });
+  await assert.rejects(
+    () => account.listWorkspaces(),
+    err => err instanceof AccountRequestError && err.status === 403 && err.code === 'workspace_billing_scope_locked',
+  );
+  assert.equal((await account.summary()).state, 'signed-in');
+
+  // A genuine 401 unauthorized response marks the control key rejected so summary reports reauth-required.
+  responses.workspaces = () => Response.json({ error: 'unauthorized' }, { status: 401 });
+  await assert.rejects(
+    () => account.listWorkspaces(),
+    err => err instanceof AccountRequestError && err.status === 401 && err.code === 'unauthorized',
+  );
+  assert.equal((await account.summary()).state, 'reauth-required');
 });

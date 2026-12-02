@@ -8,6 +8,7 @@ import { brandKitContributionUrl } from "./templateContribution";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useI18n } from "../i18n/I18n";
 import { RemixIcon } from "../icons/RemixIcons";
+import { Tooltip } from "../components/ui/Tooltip";
 import { Skeleton } from "../components/ui/Skeleton";
 import { OpenDesignLoadingMark } from "../components/ui/OpenDesignLoadingMark";
 import { ProgressBar } from "../../../packages/design-system/react/ProgressBar";
@@ -43,12 +44,22 @@ const sameKitList = (previous: BrandKit[] | undefined, next: BrandKit[]) => Bool
 }));
 
 type BrandCollection = "official" | "mine";
+export type BrandLibraryTab = "all" | "image" | "video" | "audio" | "games" | "trash";
+
+const libraryNavTabs: ReadonlyArray<{ id: Exclude<BrandLibraryTab, "trash">; label: string }> = [
+  { id: "all", label: "All" },
+  { id: "image", label: "Images" },
+  { id: "video", label: "Videos" },
+  { id: "audio", label: "Audio" },
+  { id: "games", label: "Games" },
+];
 
 export function BrandKitPage({
   selectedId,
   inWorkspace = false,
   onSelect,
   onClose = () => onSelect(null),
+  onOpenLibraryTab,
   previewsEnabled = true,
   hasProject = false,
 }: {
@@ -56,6 +67,7 @@ export function BrandKitPage({
   inWorkspace?: boolean;
   onSelect: (id: string | null) => void;
   onClose?: () => void;
+  onOpenLibraryTab?: (tab: BrandLibraryTab) => void;
   previewsEnabled?: boolean;
   hasProject?: boolean;
 }) {
@@ -324,23 +336,86 @@ export function BrandKitPage({
   const refreshStatus = useCallback(() => setRevision(value => value + 1), []);
   const openCreate = useCallback(() => { tracking.reportNewBrandKitClicked(collection); onSelect('new'); }, [collection, onSelect]);
   const listSuspended = Boolean(selected || (detailId && kits));
+  const integratedLibrary = Boolean(inWorkspace && onOpenLibraryTab);
   const content = <>
     <StudioToastViewport {...toast} />
     {selectedId !== "new" && <>
-      <header className="om-gallery-sticky-header">
-        <div className="om-gallery-header">
-          <div className="om-gallery-wordmark">{!inWorkspace && <BrandLogo compact />}<span className="om-gallery-page-label">{t('Brand Kit')}</span></div>
-          <nav className="om-gallery-collection-tabs" aria-label={t('Brand Kit')}>
-            <Button variant="plain" className="om-nav-item" aria-current={collection === 'official' ? 'page' : undefined} onClick={() => switchCollection('official')}>{t('Official collection')}</Button>
-            <Button variant="plain" className="om-nav-item" aria-current={collection === 'mine' ? 'page' : undefined} onClick={() => switchCollection('mine')}>{t('My brand kits')}</Button>
-          </nav>
-          <div className="om-control-row om-gallery-header-actions">
-            <Button variant="ghost" type="button" className="om-button h-auto" data-primary onClick={openCreate}><RemixIcon name="add-line" size={16} />{t('New Brand Kit')}</Button>
-            {!chrome && <GallerySearchField label={t('Search brand kits')} value={query} onChange={setQuery} />}
-            <IconButton variant="plain" type="button" className="om-gallery-round-button" aria-label={t('Close Brand Kit')} onClick={onClose} icon={<RemixIcon name="close-line" size={20} />} />
+      {integratedLibrary ? (
+        <div className="om-brand-library-chrome">
+          <header className="om-assets-heading om-brand-library-heading">
+            <div>
+              <h1 className="om-title">{t('Workspace assets')}</h1>
+              <p className="om-muted">{t('One library for every creation.')}</p>
+            </div>
+            <div className="om-asset-actions">
+              <Button variant="ghost" type="button" className="om-button h-auto" data-primary onClick={openCreate}>
+                <RemixIcon name="add-line" size={16} />{t('New Brand Kit')}
+              </Button>
+              <IconButton variant="plain" type="button" className="om-gallery-round-button" aria-label={t('Close Brand Kit')} onClick={onClose} icon={<RemixIcon name="close-line" size={20} />} />
+            </div>
+          </header>
+          <div className="om-asset-gallery-toolbar om-brand-library-toolbar">
+            <div className="om-asset-gallery-browse">
+              <nav className="om-asset-tabs" aria-label={t('Asset types')}>
+                {libraryNavTabs.map(tab => (
+                  <Button variant="plain" key={tab.id} className="om-nav-item" onClick={() => onOpenLibraryTab?.(tab.id)}>
+                    {t(tab.label)}
+                  </Button>
+                ))}
+                <Button variant="plain" className="om-nav-item" aria-current="page">
+                  {t('Brand Kit')}
+                </Button>
+              </nav>
+              <span className="om-divider om-asset-toolbar-divider" aria-hidden="true" />
+              <nav className="om-gallery-collection-tabs om-brand-collection-switch" aria-label={t('Brand Kit')}>
+                <Button variant="plain" className="om-nav-item" data-compact aria-current={collection === 'official' ? 'page' : undefined} onClick={() => switchCollection('official')}>
+                  {t('Official collection')}
+                </Button>
+                <Button variant="plain" className="om-nav-item" data-compact aria-current={collection === 'mine' ? 'page' : undefined} onClick={() => switchCollection('mine')}>
+                  {t('My brand kits')}
+                </Button>
+              </nav>
+            </div>
+            <div className="om-asset-gallery-tools">
+              <label className="om-field om-asset-search">
+                <RemixIcon name="search-line" size={16} />
+                <input
+                  type="search"
+                  aria-label={t('Search brand kits')}
+                  placeholder={t('Search brand kits')}
+                  value={query}
+                  onChange={event => setQuery(event.target.value)}
+                  maxLength={200}
+                />
+              </label>
+              <Tooltip label={t('Trash')}>
+                <IconButton
+                  size="lg"
+                  variant="ghost"
+                  aria-label={t('Trash')}
+                  icon={<RemixIcon name="delete-bin-line" size={16} />}
+                  onClick={() => onOpenLibraryTab?.('trash')}
+                />
+              </Tooltip>
+            </div>
           </div>
         </div>
-      </header>
+      ) : (
+        <header className="om-gallery-sticky-header">
+          <div className="om-gallery-header">
+            <div className="om-gallery-wordmark">{!inWorkspace && <BrandLogo compact />}<span className="om-gallery-page-label">{t('Brand Kit')}</span></div>
+            <nav className="om-gallery-collection-tabs" aria-label={t('Brand Kit')}>
+              <Button variant="plain" className="om-nav-item" aria-current={collection === 'official' ? 'page' : undefined} onClick={() => switchCollection('official')}>{t('Official collection')}</Button>
+              <Button variant="plain" className="om-nav-item" aria-current={collection === 'mine' ? 'page' : undefined} onClick={() => switchCollection('mine')}>{t('My brand kits')}</Button>
+            </nav>
+            <div className="om-control-row om-gallery-header-actions">
+              <Button variant="ghost" type="button" className="om-button h-auto" data-primary onClick={openCreate}><RemixIcon name="add-line" size={16} />{t('New Brand Kit')}</Button>
+              {!chrome && <GallerySearchField label={t('Search brand kits')} value={query} onChange={setQuery} />}
+              <IconButton variant="plain" type="button" className="om-gallery-round-button" aria-label={t('Close Brand Kit')} onClick={onClose} icon={<RemixIcon name="close-line" size={20} />} />
+            </div>
+          </div>
+        </header>
+      )}
       <main className={listSuspended ? "om-brand-list-suspended" : undefined} aria-hidden={listSuspended || undefined} aria-label={t(collection === 'official' ? 'Official collection' : 'My brand kits')}>
         {collection === "official" ? <BrandCatalogGallery scrollRoot={root} onImport={importCatalog} onCreate={openCreate} busy={busy} previewsEnabled={previewsEnabled && !detailId} query={query} onQueryChange={setQuery} /> : <>
           <div className="om-gallery-toolbar"><div className="om-gallery-categories"><Button variant="plain" aria-pressed>{t('All')}</Button></div><div className="om-gallery-controls"><GallerySortMenu value={sort} options={[["newest", "Newest first"], ["oldest", "Oldest first"], ["name", "Name A–Z"]]} onChange={setSort} /></div></div>
@@ -363,7 +438,7 @@ export function BrandKitPage({
     {selected && <BrandKitDetail key={selected.id} kit={selected} busy={busy} onAction={action} onCopy={copy} onRunInSuperAgent={chrome?.openInSuperAgent ? () => chrome.openInSuperAgent!(buildSuperAgentHandoff({ kind: 'brand-kit', id: selected.catalogId || selected.id, title: selected.nameOverride || selected.name, subtitle: selected.websiteUrl || selected.url || selected.category, websiteUrl: selected.websiteUrl || selected.url, swatches: selected.sample?.colors, catalog: Boolean(selected.catalogId) }, { hiddenInstructions: brandKitInstruction(selected), locale })) : undefined} onDownload={download} previewsEnabled={previewsEnabled} onClose={back} returnFocus={detailReturnFocus.current?.isConnected ? detailReturnFocus : root} position={detailPosition < 0 ? 1 : detailPosition + 1} total={detailOrder.length || 1} onNavigate={navigate} refreshFailed={error} onRefresh={refreshStatus} />}
     {detailId && kits && !selected && <SettingsDialog title={t('Brand Kit not found')} onClose={back}><Button variant="ghost" className="om-button h-auto" onClick={back}>{t('All brand kits')}</Button></SettingsDialog>}
   </>;
-  if (inWorkspace) return <div ref={root} tabIndex={-1} className="om-gallery-surface om-brand-library" data-workspace-gallery role="region" aria-label={t('Brand Kit')}>{content}</div>;
+  if (inWorkspace) return <div ref={root} tabIndex={-1} className="om-gallery-surface om-brand-library" data-workspace-gallery data-library-integrated={integratedLibrary || undefined} role="region" aria-label={t('Brand Kit')}>{content}</div>;
   return <Dialog.Root open onOpenChange={open => { if (!open) onClose(); }}>
     <Dialog.Portal>
       <Dialog.Popup ref={root} className="om-gallery-surface om-gallery-popup om-brand-library" data-feedback-modal aria-label={t('Brand Kit')}>{content}</Dialog.Popup>

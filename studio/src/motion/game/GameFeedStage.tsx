@@ -42,6 +42,7 @@ import {
   readBlackFridayCountdown,
   useBlackFridayActive,
 } from '../campaignAttribution';
+import { routeUpgradeClick } from '../upgradeRouting';
 import { useCheckoutReturnRefresh } from '../entitlementAttribution';
 import { useAccountSummary } from '../AccountSettings';
 import { getMotionSignedIn } from '../trackingContext';
@@ -716,20 +717,25 @@ export function GameFeedStage({
   const handleBlackFridayClick = useCallback((event: ReactMouseEvent<HTMLAnchorElement>) => {
     const clickedEntryId = bfEntryId;
     markCheckoutReturn(clickedEntryId);
-    sendMotionReport('ui_click', {
-      page_name: 'creative_studio',
-      area: 'campaign_banner',
-      element: 'claim_offer',
-      campaign_id: BLACK_FRIDAY_CAMPAIGN,
-      hook_id: 'bf_banner',
-      entry_id: clickedEntryId,
-      studio_id: 'game',
-      modality: 'all',
-      interaction_method: event.detail === 0 ? 'keyboard' : 'pointer',
-    });
+    const interactionMethod = event.detail === 0 ? 'keyboard' as const : 'pointer' as const;
     event.currentTarget.href = campaignPricingUrl(locale, 'openmotion_bf_banner', clickedEntryId, {
       studioId: 'game',
       modality: 'all',
+    });
+    routeUpgradeClick(event, 'openmotion_bf_banner', clickedEntryId, {
+      context: { studioId: 'game', modality: 'all' },
+      report: destination => sendMotionReport('ui_click', {
+        page_name: 'creative_studio',
+        area: 'campaign_banner',
+        element: 'claim_offer',
+        campaign_id: BLACK_FRIDAY_CAMPAIGN,
+        hook_id: 'bf_banner',
+        entry_id: clickedEntryId,
+        destination,
+        studio_id: 'game',
+        modality: 'all',
+        interaction_method: interactionMethod,
+      }),
     });
     window.setTimeout(() => setBfEntryId(newCampaignEntryId()), 0);
   }, [bfEntryId, locale, markCheckoutReturn]);

@@ -3,6 +3,7 @@ import type { BrowserPickedElement, BrowserRect } from './browser.ts';
 import { findDesignScenario, type DesignScenarioId } from './design-project.ts';
 import { isGameCatalogListId } from './game-tools.ts';
 import type { ProviderSetupEntry } from './workspace-url.ts';
+import type { SuperAgentErrorCode } from '../tracking/tool-fields.ts';
 
 export const SUPER_AGENT_API = '/motion-api/super-agent';
 
@@ -21,6 +22,25 @@ export type SuperAgentDesignModuleId = DesignScenarioId | 'image';
 
 export function isSuperAgentDesignModule(value: unknown): value is SuperAgentDesignModuleId {
   return typeof value === 'string' && (SUPER_AGENT_DESIGN_MODULES as readonly string[]).includes(value);
+}
+
+/**
+ * Strip host-specific MCP prefixes from an OpenMotion tool name so every engine
+ * reports the canonical `openmotion_*` name.
+ *
+ * - Claude/Codex style: `mcp__openmotion__openmotion_x`, `mcp_openmotion_openmotion_x`
+ *   (the `opendesign` and `opengame` server names are accepted too).
+ * - ACP `<server>_<tool>` style (OpenCode joins the relay server name `openmotion`
+ *   and the tool name with `_`): `openmotion_openmotion_x`, plus `.`, `:`, `/` or `-`
+ *   separators used by other hosts.
+ *
+ * A canonical name such as `openmotion_open_preview` is returned unchanged; the
+ * server-prefix form is only stripped when what remains is itself `openmotion_*`.
+ */
+export function normalizeOpenMotionToolName(toolName: string): string {
+  return toolName
+    .replace(/^mcp_+(?:openmotion|opendesign|opengame)_+/, '')
+    .replace(/^(?:mcp[_.:/-]+)?(?:openmotion|opendesign|opengame)(?:_+|[.:/-]+)(?=openmotion_)/, '');
 }
 
 export type SuperAgentEngine = string;
@@ -341,12 +361,24 @@ export type SuperAgentActionCard = {
   targetId?: string;
 };
 
+export type SuperAgentToolValidation = {
+  passed: boolean;
+  verifier?: string;
+};
+
 export type SuperAgentToolEvent = {
   callId: string;
   tool: string;
   label: string;
   status: 'running' | 'completed' | 'failed';
   category?: SuperAgentToolCategory;
+  /** Structured UI semantics emitted by backend so timeline rendering does not parse tool names. */
+  domain?: string;
+  operation?: string;
+  readOnly?: boolean;
+  progressKey?: string;
+  healKey?: string;
+  validation?: SuperAgentToolValidation;
   command?: string;
   exitCode?: number;
   fileOp?: SuperAgentFileOperation;
@@ -391,6 +423,10 @@ export type SuperAgentMessage = {
   attachments?: SuperAgentResourceAttachment[];
   segments?: SuperAgentPromptSegment[];
   contextTags?: SuperAgentContextTag[];
+  /** User turns only: the composer's hidden task instructions (selected model and generation parameters). */
+  hiddenInstructions?: string;
+  /** User turns only: the creation mode the turn was sent with (e.g. coding), so a retry runs the same path. */
+  mode?: SuperAgentModeId;
   toolEvent?: SuperAgentToolEvent;
   artifactIds?: string[];
 };
@@ -422,6 +458,10 @@ export type SuperAgentModeId =
   | 'image'
   | 'media'
   | 'audio';
+
+export const SUPER_AGENT_MODE_IDS: readonly SuperAgentModeId[] = [
+  'coding', 'design', 'research', 'visualization', 'website', 'motion', 'deck', 'document', 'game', 'image', 'media', 'audio',
+];
 
 export type SuperAgentApproval = {
   id: string;
@@ -509,6 +549,9 @@ export type SuperAgentFeedbackEntry = {
   createdAt: number;
 };
 
+/** Hard per-turn limit for a Super Agent run; the gateway stops the turn (keeping saved files) when it elapses. */
+export const SUPER_AGENT_TURN_TIMEOUT_MS = 30 * 60_000;
+
 export type SuperAgentChat = {
   id: string;
   title: string;
@@ -519,6 +562,8 @@ export type SuperAgentChat = {
   projectKind?: SuperAgentProjectKind;
   turnChangedFiles?: Record<string, SuperAgentFileOperation[]>;
   turnFeedback?: Record<string, SuperAgentTurnFeedback>;
+  /** Monotonic user turn counter persisted independently of message pruning. */
+  turnCount?: number;
   pinned?: boolean;
   runtimeId?: string;
   engine: SuperAgentEngine;
@@ -532,6 +577,8 @@ export type SuperAgentChat = {
   threadTools?: string;
   compactedSummary?: string;
   compactedAt?: number;
+  /** Conversation digest to hand to a newly selected Agent engine until one of its turns finishes cleanly. */
+  engineSwitchHistory?: string;
   feedback?: SuperAgentFeedbackEntry[];
   createdAt: number;
   updatedAt: number;
@@ -545,6 +592,10 @@ export type SuperAgentChat = {
   lastTurnDurationMs?: number;
   lastTurnUsage?: SuperAgentUsage;
   error?: string;
+  /** Closed failure category of the last failed turn (same values as `super_agent_turn_result.error_code`). */
+  errorCode?: SuperAgentErrorCode;
+  /** True when the last turn was stopped by the hard per-turn limit (`SUPER_AGENT_TURN_TIMEOUT_MS`). */
+  turnLimitReached?: boolean;
   requestReceipts?: { requestId: string; inputHash: string }[];
 };
 
@@ -716,10 +767,112 @@ function validationDecision(output: unknown): boolean | undefined {
   return typeof value.passed === 'boolean' ? value.passed : undefined;
 }
 
-export function gameValidationPassed(tool: string | undefined, output: unknown): boolean | undefined {
+export function stripSuperAgentMcpPrefix(tool: string): string {
+  return normalizeOpenMotionToolName(tool);
+}
+
+export type StructuredToolSemantics = {
+  domain: string;
+  operation: string;
+  readOnly: boolean;
+  progressKey: string;
+  healKey: string;
+};
+
+export function resolveStructuredToolEventMeta(
+  tool: string,
+  args: Record<string, unknown> = {},
+): StructuredToolSemantics {
+  const normalized = stripSuperAgentMcpPrefix((tool || 'tool').trim());
+  const action = typeof args.action === 'string' ? args.action : '';
+  const studio = typeof args.studio === 'string' ? args.studio : '';
+  const verifier = typeof args.verifier === 'string' ? args.verifier : '';
+  const target = typeof args.target === 'string' ? args.target : '';
+  const kind = typeof args.kind === 'string' ? args.kind : '';
+
+  if (normalized.startsWith('opendesign_')) {
+    const suffix = normalized.slice(11);
+    switch (normalized) {
+      case 'opendesign_discover':
+        return { domain: 'workspace', operation: target || 'discover', readOnly: true, progressKey: `discover:${target || 'all'}`, healKey: `discover:${target || 'all'}` };
+      case 'opendesign_catalog':
+        return { domain: studio || 'workspace', operation: `${kind || 'catalog'}:${action || 'list'}`, readOnly: true, progressKey: `catalog:${kind || 'all'}`, healKey: `catalog:${kind || 'all'}` };
+      case 'opendesign_project_read':
+        return { domain: studio || 'workspace', operation: action || 'get', readOnly: true, progressKey: `project_read:${action || 'get'}`, healKey: `project_read:${studio || 'any'}:${action || 'get'}` };
+      case 'opendesign_file_read':
+        return { domain: studio || 'workspace', operation: 'read_file', readOnly: true, progressKey: 'file_read', healKey: `file_read:${studio || 'any'}` };
+      case 'opendesign_asset_read':
+        return { domain: 'media', operation: action || 'read', readOnly: true, progressKey: `asset_read:${action || 'read'}`, healKey: `asset_read:${action || 'read'}` };
+      case 'opendesign_verify': {
+        const op = verifier || 'verify';
+        return { domain: studio || (['validate', 'playtest', 'simulate'].includes(op) ? 'game' : op === 'lint' ? 'motion' : 'design'), operation: op, readOnly: true, progressKey: `verify:${op}`, healKey: `verify:${op}` };
+      }
+      case 'opendesign_project_write':
+        return { domain: studio || 'workspace', operation: action || 'write', readOnly: false, progressKey: `project_write:${action || 'write'}`, healKey: `project_write:${studio || 'any'}:${action || 'write'}` };
+      case 'opendesign_file_write':
+        return { domain: studio || 'workspace', operation: action || 'write', readOnly: false, progressKey: `file_write:${action || 'write'}`, healKey: `file_write:${studio || 'any'}:${action || 'write'}` };
+      case 'opendesign_asset_write':
+        return { domain: 'media', operation: action || 'write', readOnly: false, progressKey: `asset_write:${action || 'write'}`, healKey: `asset_write:${action || 'write'}` };
+      case 'opendesign_studio_action': {
+        const params = args.params && typeof args.params === 'object' ? args.params as Record<string, unknown> : {};
+        const sub = typeof params.subAction === 'string' ? params.subAction : typeof params.action === 'string' ? params.action : '';
+        const readOnly = action === 'open_in' || (action === 'trailer' && sub === 'status') || (action === 'comments' && sub === 'list');
+        const op = sub ? `${action}:${sub}` : action || 'action';
+        return { domain: studio || (['capture_cover', 'trailer'].includes(action) ? 'game' : action === 'comments' ? 'design' : 'motion'), operation: op, readOnly, progressKey: `studio_action:${action || 'action'}`, healKey: `studio_action:${op}` };
+      }
+      case 'opendesign_capability_run':
+        return { domain: 'media', operation: typeof args.capabilityId === 'string' ? args.capabilityId : 'run', readOnly: args.dryRun === true, progressKey: 'capability_run', healKey: `capability_run:${typeof args.capabilityId === 'string' ? args.capabilityId : 'model'}` };
+      case 'opendesign_job_read':
+        return { domain: studio || 'media', operation: action || 'status', readOnly: true, progressKey: `job_read:${action || 'status'}`, healKey: `job_read:${action || 'status'}` };
+      case 'opendesign_job_write':
+        return { domain: studio || 'media', operation: action || 'cancel', readOnly: false, progressKey: `job_write:${action || 'cancel'}`, healKey: `job_write:${action || 'cancel'}` };
+      case 'opendesign_publish':
+        return {
+          domain: target === 'local_market' || target === 'wechat_minigame' ? 'game' : studio || 'design',
+          operation: action || target || 'publish',
+          readOnly: action === 'deploy_status' || action === 'list' || (target === 'wechat_minigame' && action === 'status'),
+          progressKey: `publish:${target || 'publish'}`,
+          healKey: `publish:${target || 'publish'}:${action || 'publish'}`,
+        };
+      case 'opendesign_present':
+        return { domain: studio || 'workspace', operation: target || 'present', readOnly: true, progressKey: `present:${target || 'artifact'}`, healKey: `present:${target || 'artifact'}` };
+      case 'opendesign_automation':
+        return { domain: 'automation', operation: `${kind || 'auto'}:${typeof args.command === 'string' ? args.command : 'run'}`, readOnly: false, progressKey: `automation:${kind || 'run'}`, healKey: `automation:${kind || 'run'}:${typeof args.command === 'string' ? args.command : 'run'}` };
+      default:
+        return { domain: 'workspace', operation: suffix, readOnly: true, progressKey: suffix, healKey: normalized };
+    }
+  }
+
+  // Legacy openmotion_* / motion_* structured semantics
+  const canonical = normalized.replace(/^motion_/, 'openmotion_');
+  if (canonical === 'openmotion_game_validate') return { domain: 'game', operation: 'validate', readOnly: true, progressKey: 'verify:validate', healKey: 'verify:validate' };
+  if (canonical === 'openmotion_game_simulate') return { domain: 'game', operation: 'simulate', readOnly: true, progressKey: 'verify:simulate', healKey: 'verify:simulate' };
+  if (canonical === 'openmotion_game_playtest') return { domain: 'game', operation: 'playtest', readOnly: true, progressKey: 'verify:playtest', healKey: 'verify:playtest' };
+  if (canonical.startsWith('openmotion_game_')) {
+    const op = canonical.slice(16);
+    const readOnly = op === 'get' || op === 'read_file' || (op === 'wechat' && action === 'status') || (op === 'trailer' && action === 'status');
+    return { domain: 'game', operation: op, readOnly, progressKey: `game:${op}`, healKey: `game:${op}` };
+  }
+  if (canonical.startsWith('openmotion_design_')) {
+    const op = canonical.slice(18);
+    const readOnly = op === 'catalog' || (op === 'edit' && (action === 'read_file' || action === 'list_versions')) || (op === 'project' && (action === 'list' || action === 'get' || action === 'deploy_status')) || (op === 'comments' && action === 'list');
+    return { domain: 'design', operation: action ? `${op}:${action}` : op, readOnly, progressKey: `design:${op}`, healKey: `design:${op}:${action || 'default'}` };
+  }
+  if (canonical === 'openmotion_capability_discover' || canonical === 'openmotion_workspace_resources' || canonical === 'openmotion_asset_models' || canonical === 'openmotion_read_workflow' || canonical === 'openmotion_list_templates' || canonical === 'openmotion_get_template' || canonical === 'openmotion_list_skills' || canonical === 'openmotion_get_skill' || canonical === 'openmotion_get_project' || canonical === 'openmotion_list_versions') {
+    return { domain: 'workspace', operation: action || canonical.slice(11), readOnly: true, progressKey: canonical.slice(11), healKey: canonical };
+  }
+  if (canonical === 'openmotion_job_manage') {
+    return { domain: 'media', operation: action || 'status', readOnly: action === 'list' || action === 'status', progressKey: `job:${action || 'status'}`, healKey: `job:${action || 'status'}` };
+  }
+  return { domain: 'workspace', operation: action || canonical, readOnly: false, progressKey: canonical, healKey: canonical };
+}
+
+export function gameValidationPassed(tool: string | undefined, output: unknown, args?: Record<string, unknown>): boolean | undefined {
   if (typeof tool !== 'string' || !tool) return undefined;
-  const name = tool.replace(/^mcp_+openmotion_+/, '');
-  if (name !== 'openmotion_game_validate' && name !== 'motion_game_validate') return undefined;
+  const name = stripSuperAgentMcpPrefix(tool);
+  const isLegacyValidate = name === 'openmotion_game_validate' || name === 'motion_game_validate';
+  const isKernelValidate = name === 'opendesign_verify' && (!args?.verifier || args.verifier === 'validate');
+  if (!isLegacyValidate && !isKernelValidate) return undefined;
   const value = parseValidationOutput(output);
   const decision = validationDecision(value);
   if (decision !== undefined || !value || typeof value !== 'object') return decision;
@@ -737,8 +890,49 @@ export function gameValidationPassed(tool: string | undefined, output: unknown):
 }
 
 export function formatSuperAgentToolLabel(tool: string, args?: Record<string, unknown>): string {
-  const normalized = tool.replace(/^mcp_+openmotion_+/, '');
+  const normalized = stripSuperAgentMcpPrefix(tool);
   const action = typeof args?.action === 'string' ? args.action : '';
+  if (normalized.startsWith('opendesign_')) {
+    const target = typeof args?.target === 'string' ? args.target : '';
+    const kind = typeof args?.kind === 'string' ? args.kind : '';
+    const verifier = typeof args?.verifier === 'string' ? args.verifier : '';
+    switch (normalized) {
+      case 'opendesign_discover':
+        return target === 'studios' ? 'Discovered studio specs' : target === 'capabilities' ? 'Discovered media capabilities' : target === 'providers' ? 'Checked media providers' : target === 'models' ? 'Inspected configured models' : 'Scanned workspace status';
+      case 'opendesign_catalog':
+        return kind === 'workflows' ? 'Read workflow guide' : kind === 'design_systems' ? 'Browsed design systems' : kind === 'templates' ? 'Browsed templates' : kind === 'skills' ? 'Browsed skills' : 'Searched asset catalog';
+      case 'opendesign_project_read':
+        return action === 'list' ? 'Listed projects' : action === 'versions' ? 'Listed project versions' : 'Inspected project';
+      case 'opendesign_file_read':
+        return 'Read project source file';
+      case 'opendesign_asset_read':
+        return action === 'read' ? 'Inspected workspace asset' : action.startsWith('brand_kit') ? 'Read brand kit' : 'Listed workspace assets';
+      case 'opendesign_verify':
+        return verifier === 'playtest' ? 'Playtested game in headless browser' : verifier === 'simulate' ? 'Simulated game rules' : verifier === 'lint' ? 'Linted motion composition' : 'Validated project';
+      case 'opendesign_project_write':
+        return action === 'create' ? 'Created project' : action === 'restore_version' ? 'Restored project version' : action === 'archive' ? 'Archived project' : 'Updated project';
+      case 'opendesign_file_write':
+        return action === 'import_asset' ? 'Imported asset into project' : 'Updated project files';
+      case 'opendesign_asset_write':
+        return action === 'acquire_catalog' ? 'Acquired catalog asset' : action === 'brand_kit_write' ? 'Updated brand kit' : 'Updated workspace asset';
+      case 'opendesign_studio_action':
+        return action === 'capture_cover' ? 'Captured game cover' : action === 'comments' ? 'Updated design annotations' : action === 'export' ? 'Requested export' : `Ran studio action (${action || 'action'})`;
+      case 'opendesign_capability_run':
+        return args?.dryRun ? 'Quoted capability execution' : 'Ran multimodal capability';
+      case 'opendesign_job_read':
+        return action === 'list' ? 'Listed background jobs' : 'Checked background job';
+      case 'opendesign_job_write':
+        return action === 'cancel' ? 'Cancelled background job' : action === 'resume' ? 'Resumed background job' : 'Saved background job output';
+      case 'opendesign_publish':
+        return target === 'wechat_minigame'
+          ? (action === 'status' ? 'Checked WeChat Mini Game status' : 'Updated WeChat Mini Game release')
+          : (action === 'deploy_status' ? 'Checked live deployment status' : 'Published project');
+      case 'opendesign_present':
+        return target === 'workspace_surface' ? 'Opened workspace settings' : 'Prepared live preview';
+      case 'opendesign_automation':
+        return `Ran automation (${kind || 'task'})`;
+    }
+  }
   switch (normalized) {
     case 'openmotion_workspace_resources':
       return 'Scanned workspace resources';
@@ -1091,6 +1285,30 @@ function extractBatchFileOperations(
   return ops;
 }
 
+export function buildStructuredToolFields(
+  classified: {
+    domain?: string;
+    operation?: string;
+    readOnly?: boolean;
+    progressKey?: string;
+    healKey?: string;
+  },
+  validationPassed?: boolean,
+  args?: Record<string, unknown>,
+): Pick<SuperAgentToolEvent, 'domain' | 'operation' | 'readOnly' | 'progressKey' | 'healKey' | 'validation'> {
+  const verifier = typeof args?.verifier === 'string'
+    ? args.verifier
+    : classified.operation === 'validate' ? 'validate' : undefined;
+  return {
+    ...(classified.domain ? { domain: classified.domain } : {}),
+    ...(classified.operation ? { operation: classified.operation } : {}),
+    ...(classified.readOnly !== undefined ? { readOnly: classified.readOnly } : {}),
+    ...(classified.progressKey ? { progressKey: classified.progressKey } : {}),
+    ...(classified.healKey ? { healKey: classified.healKey } : {}),
+    ...(validationPassed !== undefined ? { validation: { passed: validationPassed, ...(verifier ? { verifier } : {}) } } : {}),
+  };
+}
+
 export function classifySuperAgentTool(
   tool: string,
   args: Record<string, unknown> = {},
@@ -1098,15 +1316,21 @@ export function classifySuperAgentTool(
 ): {
   category: SuperAgentToolCategory;
   label: string;
+  domain?: string;
+  operation?: string;
+  readOnly?: boolean;
+  progressKey?: string;
+  healKey?: string;
   summary?: string;
   command?: string;
   fileOp?: SuperAgentFileOperation;
   files?: SuperAgentFileOperation[];
 } {
   const rawName = (tool || 'tool').trim();
-  const normalized = rawName.replace(/^mcp_+openmotion_+/, '');
+  const normalized = stripSuperAgentMcpPrefix(rawName);
   const lower = normalized.toLowerCase();
   const action = typeof args.action === 'string' ? args.action : '';
+  const semantics = resolveStructuredToolEventMeta(normalized, args);
 
   const buildDiffFiles = (): SuperAgentFileOperation[] | undefined => {
     if (!acpMeta?.diffs?.length) return undefined;
@@ -1127,6 +1351,33 @@ export function classifySuperAgentTool(
       });
   };
 
+  // 0. OpenDesign Kernel v2 first-class MCP tools
+  if (normalized.startsWith('opendesign_')) {
+    const humanLabel = formatSuperAgentToolLabel(normalized, args);
+    if (normalized === 'opendesign_file_read') {
+      const filePath = firstString(args.path);
+      const op: SuperAgentFileOperation | undefined = filePath ? { action: 'read', path: filePath } : undefined;
+      return { ...semantics, category: 'file_read', label: humanLabel, ...(filePath ? { summary: filePath } : {}), ...(op ? { fileOp: op } : {}) };
+    }
+    if (normalized === 'opendesign_file_write') {
+      const files = extractBatchFileOperations(args, 'edit');
+      const fileOp = files[0];
+      return {
+        ...semantics,
+        category: action === 'import_asset' ? 'file_write' : 'file_edit',
+        label: humanLabel,
+        ...(files.length ? { summary: files.length === 1 ? files[0].path : `${files.length} files` } : {}),
+        ...(fileOp ? { fileOp, files } : {}),
+      };
+    }
+    if (normalized === 'opendesign_studio_action' && action === 'capture_cover') {
+      const op: SuperAgentFileOperation = { action: 'create', path: 'assets/cover.png', binary: true };
+      return { ...semantics, category: 'file_write', label: humanLabel, summary: 'assets/cover.png', fileOp: op, files: [op] };
+    }
+    const defaultSummary = firstString(args.capabilityId, args.model, args.title, args.verifier, args.target, args.kind, args.action);
+    return { ...semantics, category: 'mcp', label: humanLabel, ...(defaultSummary ? { summary: defaultSummary } : {}) };
+  }
+
   // 1. OpenMotion first-class MCP tools
   if (normalized.startsWith('openmotion_')) {
     const humanLabel = formatSuperAgentToolLabel(normalized, args);
@@ -1135,13 +1386,14 @@ export function classifySuperAgentTool(
         const filePath = firstString(args.path, Array.isArray(args.files) ? (args.files[0] as any)?.path : undefined);
         if (filePath) {
           const op: SuperAgentFileOperation = { action: 'read', path: filePath };
-          return { category: 'file_read', label: humanLabel, summary: filePath, fileOp: op };
+          return { ...semantics, category: 'file_read', label: humanLabel, summary: filePath, fileOp: op };
         }
       }
       if (action === 'delete' || action === 'delete_file') {
         const files = extractBatchFileOperations(args, 'delete');
         if (files.length) {
           return {
+            ...semantics,
             category: 'file_delete',
             label: humanLabel,
             summary: files.length === 1 ? files[0].path : `${files.length} files`,
@@ -1154,6 +1406,7 @@ export function classifySuperAgentTool(
         const files = extractBatchFileOperations(args, 'edit');
         if (files.length) {
           return {
+            ...semantics,
             category: 'file_edit',
             label: humanLabel,
             summary: files.length === 1 ? files[0].path : `${files.length} files`,
@@ -1171,6 +1424,7 @@ export function classifySuperAgentTool(
           ? { action: 'read', path: filePath }
           : undefined;
         return {
+          ...semantics,
           category: 'file_read',
           label: humanLabel,
           ...(filePath ? { summary: filePath } : {}),
@@ -1180,6 +1434,7 @@ export function classifySuperAgentTool(
       const files = extractBatchFileOperations(args, 'edit');
       const fileOp = files[0];
       return {
+        ...semantics,
         category: 'file_edit',
         label: humanLabel,
         ...(files.length ? { summary: files.length === 1 ? files[0].path : `${files.length} files` } : {}),
@@ -1193,6 +1448,7 @@ export function classifySuperAgentTool(
         binary: true,
       };
       return {
+        ...semantics,
         category: 'file_write',
         label: humanLabel,
         summary: 'assets/cover.png',
@@ -1204,6 +1460,7 @@ export function classifySuperAgentTool(
       const files = extractBatchFileOperations(args, 'edit');
       if (files.length) {
         return {
+          ...semantics,
           category: 'file_edit',
           label: humanLabel,
           summary: files.length === 1 ? files[0].path : `${files.length} files`,
@@ -1216,6 +1473,7 @@ export function classifySuperAgentTool(
       ? firstString(args.provider, args.model, args.title, args.url)
       : firstString(args.capabilityId, args.model, args.title, args.url);
     return {
+      ...semantics,
       category: 'mcp',
       label: humanLabel,
       ...(defaultSummary ? { summary: defaultSummary } : {}),
@@ -1635,7 +1893,7 @@ export function inferSuperAgentIntent(
   let sawCodingTool = false;
   for (const msg of chat.messages ?? []) {
     if (msg.role !== 'tool' || !msg.toolEvent) continue;
-    const rawTool = msg.toolEvent.tool.replace(/^mcp_+openmotion_+/, '');
+    const rawTool = normalizeOpenMotionToolName(msg.toolEvent.tool);
     if (rawTool.startsWith('openmotion_game_')) return 'game';
     if (rawTool.startsWith('openmotion_design_')) return 'website';
     if (rawTool === 'openmotion_create_project' || rawTool === 'openmotion_edit_project' || rawTool === 'openmotion_export_request') {

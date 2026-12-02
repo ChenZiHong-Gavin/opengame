@@ -1,36 +1,39 @@
-import { describe, expect, it } from 'vitest';
-import { partitionTargets, type TrayGeometry } from './PublishTargets';
+// @vitest-environment happy-dom
+import { act } from 'react';
+import { createRoot } from 'react-dom/client';
+import { expect, it } from 'vitest';
+import { I18nProvider } from '../i18n/I18n';
+import { PublishTargets } from './PublishTargets';
+import { ENABLED_PUBLISH_PLATFORMS, gamePublishPlatform } from './gamePublish/platforms';
+import { PLAYABLE_NETWORKS } from './gamePublish/playableNetworks';
 
-const stores = ['s1', 's2', 's3', 's4'];
-const ads = ['a1', 'a2', 'a3'];
-const MARK = 32;
-const GAP = 10;
-const LABEL = 100;
-/** Content width that holds exactly `slots` marks after the label. */
-const tray = (slots: number): TrayGeometry => ({ width: LABEL + slots * (MARK + GAP), label: LABEL, mark: MARK, gap: GAP });
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-describe('partitionTargets', () => {
-  it('shows every mark and no +N when all of them fit', () => {
-    expect(partitionTargets(tray(7), stores, ads)).toEqual({ stores, ads, hidden: [] });
-    expect(partitionTargets({ ...tray(7), width: Infinity }, stores, ads).hidden).toEqual([]);
-  });
+it('features five publishing destinations and opens the full platform and ad network lists', async () => {
+  const host = document.body.appendChild(document.createElement('div'));
+  const root = createRoot(host);
+  try {
+    await act(async () => root.render(<I18nProvider initialLocale="en"><PublishTargets /></I18nProvider>));
+    const names = [...host.querySelectorAll('[role="img"]')].map(mark => mark.getAttribute('aria-label'));
+    expect(names).toEqual(['WeChat Mini Game', 'Douyin Mini Game', 'QQ Mini Game', 'TapTap', 'Xiaohongshu Mini Tool']);
+    const trigger = host.querySelector('button')!;
+    expect(trigger.textContent).toBe('View all');
+    await act(async () => trigger.click());
 
-  it('gives the last slot to +N and drops ad networks before publish platforms', () => {
-    expect(partitionTargets(tray(6), stores, ads)).toEqual({ stores, ads: ['a1'], hidden: ['a2', 'a3'] });
-    expect(partitionTargets(tray(5), stores, ads)).toEqual({ stores, ads: [], hidden: ['a1', 'a2', 'a3'] });
-  });
-
-  it('hides publish platforms only after every ad network is hidden', () => {
-    expect(partitionTargets(tray(3), stores, ads)).toEqual({ stores: ['s1', 's2'], ads: [], hidden: ['s3', 's4', 'a1', 'a2', 'a3'] });
-  });
-
-  it('keeps only +N when a single slot fits, and nothing negative when none does', () => {
-    expect(partitionTargets(tray(1), stores, ads)).toEqual({ stores: [], ads: [], hidden: [...stores, ...ads] });
-    expect(partitionTargets({ ...tray(0), width: 10 }, stores, ads)).toEqual({ stores: [], ads: [], hidden: [...stores, ...ads] });
-  });
-
-  it('uses the measured mark size and gap', () => {
-    const wide = { width: LABEL + 4 * (40 + 12), label: LABEL, mark: 40, gap: 12 };
-    expect(partitionTargets(wide, stores, ads).hidden).toHaveLength(4);
-  });
+    const platforms = [...document.querySelectorAll('.om-game-targets-directory ul[aria-label="Platforms"] li')].map(li => li.lastElementChild?.textContent);
+    expect(platforms).toContain('OpenDesign');
+    const marks = new Set<string>();
+    for (const id of ENABLED_PUBLISH_PLATFORMS) {
+      const target = gamePublishPlatform(id)!;
+      const mark = target.icon ?? target.badge;
+      if (!marks.has(mark)) expect(platforms).toContain(target.name);
+      marks.add(mark);
+    }
+    expect(platforms.length).toBe(marks.size + 1);
+    const networks = [...document.querySelectorAll('.om-game-targets-directory ul[aria-label="Ad networks"] li')].map(li => li.lastElementChild?.textContent);
+    expect(networks).toEqual(PLAYABLE_NETWORKS.filter(item => item.id !== 'mraid').map(item => item.short ?? item.name));
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+  }
 });

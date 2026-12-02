@@ -1,6 +1,8 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { guideDraftKey, handleGuideAction, validGuideRpc } from './actions';
+import { classifyGuideOpenError, guideDraftKey, handleGuideAction, validGuideRpc } from './actions';
+import { validProperties } from '../../../tracking/core.ts';
+import { studioEvents } from '../../../tracking/events.ts';
 const lovable = 'motion-be2a4af0-0183-4979-ab05-2a68413c0890';
 const stripe = 'motion-80dceb1d-5219-4e1f-9394-6baacf5d0166';
 const draft = { title: 'My product', accent: '#7050da' };
@@ -96,4 +98,57 @@ it('opens only the catalog-owned original source and constructs a pinned library
   await handleGuideAction(lovable, 'source', undefined, 'en');
   expect(open).toHaveBeenCalledExactlyOnceWith('https://x.com/Lovable/status/2056389414381879461', '_blank', 'noopener,noreferrer');
   expect(await handleGuideAction(lovable, 'library', undefined, 'en')).toEqual({ url: `${location.origin}/?templates=1&template=${lovable}` });
+});
+
+it('still returns the created project URL when openmotion_open_preview fails, and tags create_failed on open errors', async () => {
+  vi.stubGlobal('fetch', vi.fn(async (_url: string, init: RequestInit) => {
+    const { name } = JSON.parse(init.body as string);
+    if (name === 'openmotion_get_template') return new Response(JSON.stringify({ title: 'Lovable', hasHtmlProject: true }));
+    if (name === 'openmotion_create_project') {
+      return new Response(JSON.stringify({ projectId: '11111111-1111-4111-8111-111111111111', previewUrl: location.origin + '/?project=11111111-1111-4111-8111-111111111111' }));
+    }
+    return new Response(JSON.stringify({ error: 'Preview port busy' }), { status: 500 });
+  }));
+  const opened = await handleGuideAction(lovable, 'open', draft, 'en');
+  expect(opened).toEqual({
+    url: `${location.origin}/?project=11111111-1111-4111-8111-111111111111`,
+    projectId: '11111111-1111-4111-8111-111111111111',
+  });
+
+  vi.stubGlobal('fetch', vi.fn(async (_url: string, init: RequestInit) => {
+    const { name } = JSON.parse(init.body as string);
+    if (name === 'openmotion_get_template') return new Response(JSON.stringify({ title: 'Stripe', hasHtmlProject: true }));
+    return new Response(JSON.stringify({ error: 'Invalid draft', applied: false }), { status: 400 });
+  }));
+  let createError: unknown;
+  try {
+    await handleGuideAction(stripe, 'open', draft, 'en');
+  } catch (error) {
+    createError = error;
+  }
+  expect(createError).toMatchObject({ guideErrorCode: 'create_failed' });
+  expect(classifyGuideOpenError(createError)).toBe('create_failed');
+  expect(classifyGuideOpenError(new Error('GUIDE_NOT_EDITABLE'))).toBe('not_editable');
+  expect(classifyGuideOpenError(new Error('INVALID_PREVIEW_URL'))).toBe('invalid_preview');
+
+  vi.stubGlobal('fetch', vi.fn(async (_url: string, init: RequestInit) => {
+    const { name } = JSON.parse(init.body as string);
+    if (name === 'openmotion_get_template') return new Response(JSON.stringify({ title: 'Stripe', hasHtmlProject: true }));
+    return new Response(JSON.stringify({ projectId: '11111111-1111-4111-8111-111111111111', previewUrl: '   ' }));
+  }));
+  let previewError: unknown;
+  try {
+    await handleGuideAction(stripe, 'open', draft, 'en');
+  } catch (error) {
+    previewError = error;
+  }
+  expect(classifyGuideOpenError(previewError)).toBe('invalid_preview');
+  expect(validProperties(studioEvents, 'template_guide_interaction', {
+    page_name: 'studio',
+    template_id: stripe,
+    view_id: crypto.randomUUID(),
+    action: 'open_editor',
+    outcome: 'failure',
+    error_code: classifyGuideOpenError(createError),
+  })).toBe(true);
 });

@@ -106,6 +106,8 @@ const singular: Record<string, string> = {
   '{count} active effects': '{count} active effect', '{count} tracks': '{count} track',
   '{count} capabilities': '{count} capability', '{count} resources': '{count} resource',
   '{count} checks': '{count} check',
+  'Work so far is saved ({count} files changed). Continue picks up in the same session instead of starting over.':
+    'Work so far is saved ({count} file changed). Continue picks up in the same session instead of starting over.',
 };
 const pluralRules = Object.fromEntries(languages.map(({ locale }) => [locale, new Intl.PluralRules(locale)]));
 

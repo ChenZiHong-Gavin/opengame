@@ -449,7 +449,7 @@
     "id": "cinderwatch",
     "title": "Cinderwatch",
     "description": "An isometric tower defense game with an optional automated commander.",
-    "genre": "casual",
+    "genre": "strategy",
     "style": "3d",
     "url": "https://kevintngo.github.io/cinderwatch/",
     "author": "@kevin_t_ngo",
@@ -786,23 +786,6 @@
     }
   },
   {
-    "id": "lumina-zombies",
-    "title": "Lumina Zombies",
-    "description": "A stylized 3D night-time zombie survival shooter set beneath northern lights.",
-    "genre": "shooter",
-    "style": "3d",
-    "url": "https://luminabench.com/games/lumina-zombies/",
-    "author": "@LuminaBench",
-    "postUrl": "https://x.com/LuminaBench/status/2120660076927099048",
-    "model": "Unknown",
-    "likes": 123,
-    "embeddable": true,
-    "zh": {
-      "title": "极光僵尸防线",
-      "description": "在北极光笼罩的雪地机场展开的 3D 夜间生存射击游戏。"
-    }
-  },
-  {
     "id": "firefly-jar",
     "title": "Firefly Jar",
     "description": "A nostalgic twilight meadow game where you catch glowing fireflies in a glass jar before dark.",
@@ -891,7 +874,7 @@
     "id": "xiyou-x",
     "title": "Xiyou X",
     "description": "A Chinese ink-wash Journey to the West tower defense game with hero cards and multiple levels.",
-    "genre": "casual",
+    "genre": "strategy",
     "style": "anime",
     "url": "https://nisen0808-web.github.io/xiyou-td-play/",
     "author": "@PhyrexNi",

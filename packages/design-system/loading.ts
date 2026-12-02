@@ -179,11 +179,18 @@ export function mountOpenDesignLoading(host: HTMLElement): () => void {
   let raf = 0;
   let disposed = false;
   let resizeObserver: ResizeObserver | undefined;
+  let onVisibility: (() => void) | undefined;
   let releaseGpu = () => {};
 
   const stop = () => {
     cancelAnimationFrame(raf);
+    raf = 0;
     resizeObserver?.disconnect();
+    resizeObserver = undefined;
+    if (onVisibility) {
+      document.removeEventListener("visibilitychange", onVisibility);
+      onVisibility = undefined;
+    }
     releaseGpu();
     releaseGpu = () => {};
     canvas.hidden = true;
@@ -249,53 +256,74 @@ export function mountOpenDesignLoading(host: HTMLElement): () => void {
     if (!ctx) { stop(); return; }
     let width = 0;
     let height = 0;
+    let visible = false;
+    const pause = () => {
+      if (!raf) return;
+      cancelAnimationFrame(raf);
+      raf = 0;
+    };
+    const schedule = () => {
+      if (raf || disposed || document.hidden || !visible || !width || gpu.isContextLost()) return;
+      raf = requestAnimationFrame(frame);
+    };
     const resize = () => {
       const rect = host.getBoundingClientRect();
       const dpr = Math.min(2, window.devicePixelRatio || 1);
       const nextWidth = Math.round(rect.width * dpr);
       const nextHeight = Math.round(rect.height * dpr);
-      if (nextWidth < 2 || nextHeight < 2 || (nextWidth === width && nextHeight === height)) return;
-      width = word.width = canvas.width = nextWidth;
-      height = word.height = canvas.height = nextHeight;
-      const scale = Math.min(width / image.naturalWidth, height / image.naturalHeight);
-      const dw = image.naturalWidth * scale;
-      const dh = image.naturalHeight * scale;
-      ctx.clearRect(0, 0, width, height);
-      ctx.drawImage(image, (width - dw) / 2, (height - dh) / 2, dw, dh);
-      gpu.viewport(0, 0, width, height);
-      gpu.pixelStorei(gpu.UNPACK_FLIP_Y_WEBGL, true);
-      gpu.texImage2D(gpu.TEXTURE_2D, 0, gpu.RGBA, gpu.RGBA, gpu.UNSIGNED_BYTE, word);
-      gpu.texParameteri(gpu.TEXTURE_2D, gpu.TEXTURE_MIN_FILTER, gpu.LINEAR);
-      gpu.texParameteri(gpu.TEXTURE_2D, gpu.TEXTURE_MAG_FILTER, gpu.LINEAR);
-      gpu.texParameteri(gpu.TEXTURE_2D, gpu.TEXTURE_WRAP_S, gpu.CLAMP_TO_EDGE);
-      gpu.texParameteri(gpu.TEXTURE_2D, gpu.TEXTURE_WRAP_T, gpu.CLAMP_TO_EDGE);
-      gpu.uniform2f(uniform("resolution"), width, height);
+      if (nextWidth < 2 || nextHeight < 2) {
+        visible = false;
+        pause();
+        return;
+      }
+      visible = true;
+      if (nextWidth !== width || nextHeight !== height) {
+        width = word.width = canvas.width = nextWidth;
+        height = word.height = canvas.height = nextHeight;
+        const scale = Math.min(width / image.naturalWidth, height / image.naturalHeight);
+        const dw = image.naturalWidth * scale;
+        const dh = image.naturalHeight * scale;
+        ctx.clearRect(0, 0, width, height);
+        ctx.drawImage(image, (width - dw) / 2, (height - dh) / 2, dw, dh);
+        gpu.viewport(0, 0, width, height);
+        gpu.pixelStorei(gpu.UNPACK_FLIP_Y_WEBGL, true);
+        gpu.texImage2D(gpu.TEXTURE_2D, 0, gpu.RGBA, gpu.RGBA, gpu.UNSIGNED_BYTE, word);
+        gpu.texParameteri(gpu.TEXTURE_2D, gpu.TEXTURE_MIN_FILTER, gpu.LINEAR);
+        gpu.texParameteri(gpu.TEXTURE_2D, gpu.TEXTURE_MAG_FILTER, gpu.LINEAR);
+        gpu.texParameteri(gpu.TEXTURE_2D, gpu.TEXTURE_WRAP_S, gpu.CLAMP_TO_EDGE);
+        gpu.texParameteri(gpu.TEXTURE_2D, gpu.TEXTURE_WRAP_T, gpu.CLAMP_TO_EDGE);
+        gpu.uniform2f(uniform("resolution"), width, height);
+      }
+      schedule();
     };
     const timeUniform = uniform("time");
     const enterUniform = uniform("enterTime");
     const started = performance.now();
     let cycle = started;
     const frame = (now: number) => {
-      if (disposed || gpu.isContextLost()) return;
-      resize();
-      if (width) {
-        const elapsed = (now - cycle) / 1000;
-        let enter = 2;
-        if (elapsed <= 2.6) enter = 0.06 + (1 - (1 - elapsed / 2.6) ** 2) * 0.94;
-        else if (elapsed > 3.7) { cycle = now; enter = 0.06; }
-        gpu.uniform1f(timeUniform, (now - started) / 1000);
-        gpu.uniform1f(enterUniform, enter);
-        gpu.clearColor(0, 0, 0, 0);
-        gpu.clear(gpu.COLOR_BUFFER_BIT);
-        gpu.drawArrays(gpu.TRIANGLES, 0, 6);
-        image.hidden = true;
-        canvas.hidden = false;
-      }
+      raf = 0;
+      if (disposed || gpu.isContextLost() || document.hidden || !visible || !width) return;
+      const elapsed = (now - cycle) / 1000;
+      let enter = 2;
+      if (elapsed <= 2.6) enter = 0.06 + (1 - (1 - elapsed / 2.6) ** 2) * 0.94;
+      else if (elapsed > 3.7) { cycle = now; enter = 0.06; }
+      gpu.uniform1f(timeUniform, (now - started) / 1000);
+      gpu.uniform1f(enterUniform, enter);
+      gpu.clearColor(0, 0, 0, 0);
+      gpu.clear(gpu.COLOR_BUFFER_BIT);
+      gpu.drawArrays(gpu.TRIANGLES, 0, 6);
+      if (!image.hidden) image.hidden = true;
+      if (canvas.hidden) canvas.hidden = false;
       raf = requestAnimationFrame(frame);
     };
+    onVisibility = () => {
+      if (document.hidden) pause();
+      else resize();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
     resizeObserver = new ResizeObserver(resize);
     resizeObserver.observe(host);
-    raf = requestAnimationFrame(frame);
+    resize();
   };
   const lost = (event: Event) => { event.preventDefault(); stop(); };
   canvas.addEventListener("webglcontextlost", lost);

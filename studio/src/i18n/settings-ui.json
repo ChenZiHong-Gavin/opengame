@@ -406,7 +406,8 @@
     "The OpenDesign sign-in component does not support this Node platform and architecture. Install a supported Node runtime, then select Retry.": "OpenDesign 登录组件不支持当前 Node.js 平台和架构。请安装受支持的 Node.js 运行时，然后点击“重试”。",
     "The sign-in component installation timed out. Check your connection and select Retry.": "登录组件安装超时。请检查网络连接后重试。",
     "Connection to OpenDesign timed out. Check your network or proxy, then try again.": "连接 OpenDesign 超时，请检查网络或代理设置后重试。",
-    "Sign-in failed repeatedly right away. Wait a moment, check your network or security settings, then try again.": "登录连续立即失败，请稍等片刻并检查网络或系统安全设置后重试。"
+    "Sign-in failed repeatedly right away. Wait a moment, check your network or security settings, then try again.": "登录连续立即失败，请稍等片刻并检查网络或系统安全设置后重试。",
+    "This Agent can’t generate AI images, video or audio here. Switch to Codex, Claude Code or OpenCode to create media.": "这个 Agent 在这里不能生成 AI 图片、视频和音频。需要素材时请切换到 Codex、Claude Code 或 OpenCode。"
   },
   "ja": {
     "Go back": "戻る",
@@ -585,7 +586,8 @@
     "Sign-in failed repeatedly right away. Wait a moment, check your network or security settings, then try again.": "サインインが連続して即座に失敗しました。少し待ってから、ネットワークまたはセキュリティ設定を確認して再試行してください。",
     "Copy sign-in link": "サインインリンクをコピー",
     "Sign-in link copied": "サインインリンクをコピーしました",
-    "Or copy this link to open it in another browser:": "またはこのリンクをコピーして別のブラウザで開いてください："
+    "Or copy this link to open it in another browser:": "またはこのリンクをコピーして別のブラウザで開いてください：",
+    "This Agent can’t generate AI images, video or audio here. Switch to Codex, Claude Code or OpenCode to create media.": "このエージェントはここで AI の画像・動画・音声を生成できません。素材が必要な場合は Codex、Claude Code、OpenCode に切り替えてください。"
   },
   "ko": {
     "Go back": "뒤로",
@@ -659,7 +661,8 @@
     "Sign-in failed repeatedly right away. Wait a moment, check your network or security settings, then try again.": "로그인이 연속으로 즉시 실패했습니다. 잠시 후 네트워크 또는 보안 설정을 확인하고 다시 시도하세요.",
     "Copy sign-in link": "로그인 링크 복사",
     "Sign-in link copied": "로그인 링크가 복사되었습니다",
-    "Or copy this link to open it in another browser:": "또는 이 링크를 복사해 다른 브라우저에서 열어 보세요:"
+    "Or copy this link to open it in another browser:": "또는 이 링크를 복사해 다른 브라우저에서 열어 보세요:",
+    "This Agent can’t generate AI images, video or audio here. Switch to Codex, Claude Code or OpenCode to create media.": "이 에이전트는 여기서 AI 이미지, 동영상, 오디오를 생성할 수 없습니다. 미디어가 필요하면 Codex, Claude Code 또는 OpenCode로 전환하세요."
   },
   "de": {
     "Go back": "Zurück",
@@ -733,7 +736,8 @@
     "Sign-in failed repeatedly right away. Wait a moment, check your network or security settings, then try again.": "Die Anmeldung ist wiederholt sofort fehlgeschlagen. Warten Sie einen Moment, prüfen Sie Ihre Netzwerk- oder Sicherheitseinstellungen und versuchen Sie es erneut.",
     "Copy sign-in link": "Anmeldelink kopieren",
     "Sign-in link copied": "Anmeldelink kopiert",
-    "Or copy this link to open it in another browser:": "Oder kopiere diesen Link, um ihn in einem anderen Browser zu öffnen:"
+    "Or copy this link to open it in another browser:": "Oder kopiere diesen Link, um ihn in einem anderen Browser zu öffnen:",
+    "This Agent can’t generate AI images, video or audio here. Switch to Codex, Claude Code or OpenCode to create media.": "Dieser Agent kann hier keine KI-Bilder, -Videos oder -Audios erzeugen. Wechsle für Medien zu Codex, Claude Code oder OpenCode."
   },
   "fr": {
     "Go back": "Retour",
@@ -807,7 +811,8 @@
     "Sign-in failed repeatedly right away. Wait a moment, check your network or security settings, then try again.": "La connexion a échoué immédiatement à plusieurs reprises. Patientez un instant, vérifiez votre réseau ou vos paramètres de sécurité, puis réessayez.",
     "Copy sign-in link": "Copier le lien de connexion",
     "Sign-in link copied": "Lien de connexion copié",
-    "Or copy this link to open it in another browser:": "Ou copiez ce lien pour l’ouvrir dans un autre navigateur :"
+    "Or copy this link to open it in another browser:": "Ou copiez ce lien pour l’ouvrir dans un autre navigateur :",
+    "This Agent can’t generate AI images, video or audio here. Switch to Codex, Claude Code or OpenCode to create media.": "Cet agent ne peut pas générer d’images, de vidéos ni d’audio IA ici. Passez à Codex, Claude Code ou OpenCode pour créer des médias."
   },
   "ru": {
     "Go back": "Назад",
@@ -881,7 +886,8 @@
     "Sign-in failed repeatedly right away. Wait a moment, check your network or security settings, then try again.": "Вход несколько раз подряд завершился мгновенной ошибкой. Подождите немного, проверьте настройки сети или безопасности и повторите попытку.",
     "Copy sign-in link": "Копировать ссылку для входа",
     "Sign-in link copied": "Ссылка для входа скопирована",
-    "Or copy this link to open it in another browser:": "Или скопируйте эту ссылку, чтобы открыть её в другом браузере:"
+    "Or copy this link to open it in another browser:": "Или скопируйте эту ссылку, чтобы открыть её в другом браузере:",
+    "This Agent can’t generate AI images, video or audio here. Switch to Codex, Claude Code or OpenCode to create media.": "Этот агент не может создавать здесь ИИ-изображения, видео и аудио. Для медиа переключитесь на Codex, Claude Code или OpenCode."
   },
   "es": {
     "Go back": "Volver",
@@ -955,7 +961,8 @@
     "Sign-in failed repeatedly right away. Wait a moment, check your network or security settings, then try again.": "El inicio de sesión falló de inmediato varias veces. Espera un momento, revisa tu red o la configuración de seguridad e inténtalo de nuevo.",
     "Copy sign-in link": "Copiar enlace de inicio de sesión",
     "Sign-in link copied": "Enlace de inicio de sesión copiado",
-    "Or copy this link to open it in another browser:": "O copia este enlace para abrirlo en otro navegador:"
+    "Or copy this link to open it in another browser:": "O copia este enlace para abrirlo en otro navegador:",
+    "This Agent can’t generate AI images, video or audio here. Switch to Codex, Claude Code or OpenCode to create media.": "Este agente no puede generar imágenes, vídeo ni audio con IA aquí. Cambia a Codex, Claude Code u OpenCode para crear contenido multimedia."
   },
   "pt-BR": {
     "Go back": "Voltar",
@@ -1029,7 +1036,8 @@
     "Sign-in failed repeatedly right away. Wait a moment, check your network or security settings, then try again.": "O login falhou imediatamente várias vezes seguidas. Aguarde um momento, verifique sua rede ou as configurações de segurança e tente novamente.",
     "Copy sign-in link": "Copiar link de login",
     "Sign-in link copied": "Link de login copiado",
-    "Or copy this link to open it in another browser:": "Ou copie este link para abri-lo em outro navegador:"
+    "Or copy this link to open it in another browser:": "Ou copie este link para abri-lo em outro navegador:",
+    "This Agent can’t generate AI images, video or audio here. Switch to Codex, Claude Code or OpenCode to create media.": "Este agente não pode gerar imagens, vídeos ou áudio com IA aqui. Mude para Codex, Claude Code ou OpenCode para criar mídia."
   },
   "it": {
     "Go back": "Indietro",
@@ -1103,7 +1111,8 @@
     "Sign-in failed repeatedly right away. Wait a moment, check your network or security settings, then try again.": "L’accesso non è riuscito immediatamente più volte di seguito. Attendi un momento, controlla la rete o le impostazioni di sicurezza e riprova.",
     "Copy sign-in link": "Copia link di accesso",
     "Sign-in link copied": "Link di accesso copiato",
-    "Or copy this link to open it in another browser:": "Oppure copia questo link per aprirlo in un altro browser:"
+    "Or copy this link to open it in another browser:": "Oppure copia questo link per aprirlo in un altro browser:",
+    "This Agent can’t generate AI images, video or audio here. Switch to Codex, Claude Code or OpenCode to create media.": "Questo agente non può generare qui immagini, video o audio con l’IA. Passa a Codex, Claude Code o OpenCode per creare contenuti multimediali."
   },
   "tr": {
     "Go back": "Geri",
@@ -1177,6 +1186,7 @@
     "Sign-in failed repeatedly right away. Wait a moment, check your network or security settings, then try again.": "Oturum açma işlemi art arda hemen başarısız oldu. Bir süre bekleyin, ağ veya güvenlik ayarlarınızı kontrol edip yeniden deneyin.",
     "Copy sign-in link": "Giriş bağlantısını kopyala",
     "Sign-in link copied": "Giriş bağlantısı kopyalandı",
-    "Or copy this link to open it in another browser:": "Veya bu bağlantıyı kopyalayıp başka bir tarayıcıda açın:"
+    "Or copy this link to open it in another browser:": "Veya bu bağlantıyı kopyalayıp başka bir tarayıcıda açın:",
+    "This Agent can’t generate AI images, video or audio here. Switch to Codex, Claude Code or OpenCode to create media.": "Bu ajan burada yapay zekâ görseli, videosu veya sesi üretemez. Medya için Codex, Claude Code veya OpenCode'a geçin."
   }
 }

@@ -13,7 +13,7 @@ import { loadTemplatePresentation, showTemplateRecommendations } from '../shared
 import { mountTemplateCards, readRecommendation, recreationPrompt } from '../mcp-ui/template-recommendations/app.ts';
 import type { TemplateCardsBootstrap } from '../mcp-ui/template-recommendations/types.ts';
 import { onboardingCatalog } from '../scripts/onboarding-catalog.ts';
-import { prepareInstallationOnboarding } from '../scripts/install-onboarding.mjs';
+import { installationSummary, prepareInstallationOnboarding, prepareInstallationPreview } from '../scripts/install-onboarding.mjs';
 
 const appRoot = fileURLToPath(new URL('../', import.meta.url));
 // Acceptance values deliberately do not import the implementation's selection.
@@ -204,3 +204,38 @@ for (const host of ['claude', 'deepseek', 'workbuddy', 'opencode']) {
     assert.equal(result.hostSessionVerified, false);
   });
 }
+
+test('onboarding presentation and preview fallback dynamically reflect Kernel v2 default and legacy escape hatch', async t => {
+  const dataDirectory = await mkdtemp(path.join(tmpdir(), 'om-kernel-onboarding-'));
+  const missingRoot = path.join(dataDirectory, 'missing-app-root');
+  t.after(() => rm(dataDirectory, { recursive: true, force: true }));
+  const previous = process.env.OPENDESIGN_MCP_KERNEL;
+  try {
+    delete process.env.OPENDESIGN_MCP_KERNEL;
+    const v2Onboarding = await prepareInstallationOnboarding({ appRoot, dataDirectory, host: 'claude', templateEnvironment: 'prod', templateIds: selected, language: 'en' });
+    assert.equal(v2Onboarding.cardPresentation.tool, 'opendesign_show_templates');
+    const v2Preview = await prepareInstallationPreview({ appRoot: missingRoot, dataDirectory });
+    assert.equal(v2Preview.status, 'unavailable');
+    assert.match(v2Preview.nextAction, /opendesign_present with target=workspace_surface and surface=explore/);
+    const v2Summary = installationSummary({ host: 'deepseek', onboardingComplete: false, onboardingStatus: 'awaiting_host_delivery', preview: { status: 'ready' } });
+    assert.match(v2Summary, /opendesign_show_templates/);
+    const v2Native = await renderInlineOnboarding({ appRoot, output: path.join(dataDirectory, 'v2.html'), language: 'en', templateIds: selected, previewSource: 'reference' });
+    assert.equal(v2Native.status, 'native_required');
+    assert.equal(v2Native.presentation.tool, 'opendesign_show_templates');
+
+    process.env.OPENDESIGN_MCP_KERNEL = 'legacy';
+    const legacyOnboarding = await prepareInstallationOnboarding({ appRoot, dataDirectory, host: 'claude', templateEnvironment: 'prod', templateIds: selected, language: 'en' });
+    assert.equal(legacyOnboarding.cardPresentation.tool, 'openmotion_show_template_recommendations');
+    const legacyPreview = await prepareInstallationPreview({ appRoot: missingRoot, dataDirectory });
+    assert.equal(legacyPreview.status, 'unavailable');
+    assert.match(legacyPreview.nextAction, /openmotion_open_preview with target=explore/);
+    const legacySummary = installationSummary({ host: 'deepseek', onboardingComplete: false, onboardingStatus: 'awaiting_host_delivery', preview: { status: 'ready' } });
+    assert.match(legacySummary, /openmotion_show_template_recommendations/);
+    const legacyNative = await renderInlineOnboarding({ appRoot, output: path.join(dataDirectory, 'legacy.html'), language: 'en', templateIds: selected, previewSource: 'reference' });
+    assert.equal(legacyNative.status, 'native_required');
+    assert.equal(legacyNative.presentation.tool, 'openmotion_show_template_recommendations');
+  } finally {
+    if (previous === undefined) delete process.env.OPENDESIGN_MCP_KERNEL;
+    else process.env.OPENDESIGN_MCP_KERNEL = previous;
+  }
+});

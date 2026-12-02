@@ -83,10 +83,15 @@ export async function build(target, version, profile = releaseProfile, templateE
     await mkdir(path.dirname(path.join(stage, file)), { recursive: true });
     await cp(path.join(root, file), path.join(stage, file));
   }
+  const commit = await new Promise((resolve, reject) => {
+    const child = spawn('git', ['rev-parse', 'HEAD'], { cwd: root }); let value = '';
+    child.stdout.on('data', chunk => { value += chunk; }); child.once('error', reject);
+    child.once('exit', code => code === 0 ? resolve(value.trim()) : reject(new Error('git rev-parse failed')));
+  });
   await writeFile(path.join(stage, 'shared/mcp-release.json'), JSON.stringify({ profile }, null, 2) + '\n');
   await writeFile(path.join(stage, 'shared/template-config.json'), JSON.stringify(templateConfig, null, 2) + '\n');
   const existingBuildInfo = JSON.parse(await readFile(path.join(stage, 'shared/build-info.json'), 'utf8').catch(() => '{}'));
-  await writeFile(path.join(stage, 'shared/build-info.json'), JSON.stringify({ ...existingBuildInfo, product: resolveNodeProductId() }, null, 2) + '\n');
+  await writeFile(path.join(stage, 'shared/build-info.json'), JSON.stringify({ ...existingBuildInfo, commit, product: resolveNodeProductId() }, null, 2) + '\n');
   await cp(runtime, path.join(stage, 'runtime'), { recursive: true, verbatimSymlinks: true });
   for (const file of ['package.json', 'package-lock.json', '.codex-plugin/plugin.json']) {
     const filename = path.join(stage, file), json = JSON.parse(await readFile(filename, 'utf8'));
@@ -104,6 +109,12 @@ export async function build(target, version, profile = releaseProfile, templateE
   for (const file of ['run-mcp.sh', 'run-mcp.cmd', 'install.command', 'install.ps1', 'configure-plugin.mjs']) await cp(path.join(root, 'scripts/bundle', file), path.join(stage, 'scripts', file));
   const mcp = JSON.parse(await readFile(path.join(root, '.mcp.json'), 'utf8'));
   Object.assign(mcp.mcpServers.openmotion, info.platform === 'win32' ? { command: 'cmd.exe', args: ['/d', '/s', '/c', 'scripts\\run-mcp.cmd'] } : { command: '/bin/sh', args: ['scripts/run-mcp.sh'] });
+  if (profile === 'opendesign') {
+    mcp.mcpServers.openmotion.env = { ...mcp.mcpServers.openmotion.env, OPENDESIGN_MCP_KERNEL: 'v2' };
+  } else if (mcp.mcpServers?.openmotion?.env) {
+    delete mcp.mcpServers.openmotion.env.OPENDESIGN_MCP_KERNEL;
+    if (Object.keys(mcp.mcpServers.openmotion.env).length === 0) delete mcp.mcpServers.openmotion.env;
+  }
   await writeFile(path.join(stage, '.mcp.json'), JSON.stringify(mcp, null, 2) + '\n');
   const catalog = JSON.parse(await readFile(path.join(root, 'marketplace.example.json'), 'utf8'));
   catalog.name = 'openmotion-test'; catalog.interface.displayName = 'OpenMotion test packages';
@@ -112,13 +123,17 @@ export async function build(target, version, profile = releaseProfile, templateE
   await writeFile(path.join(stage, 'plugin/.mcp.json'), JSON.stringify({ mcpServers: {} }) + '\n');
   await mkdir(path.join(stage, '.agents/plugins'), { recursive: true });
   await writeFile(path.join(stage, '.agents/plugins/marketplace.json'), JSON.stringify(catalog, null, 2) + '\n');
-  const commit = await new Promise((resolve, reject) => {
-    const child = spawn('git', ['rev-parse', 'HEAD'], { cwd: root }); let value = '';
-    child.stdout.on('data', chunk => { value += chunk; }); child.once('error', reject);
-    child.once('exit', code => code === 0 ? resolve(value.trim()) : reject(new Error('git rev-parse failed')));
-  });
   const metadata = { schemaVersion: 1, version, channel: version.includes('-test.') ? 'test' : 'stable', templateEnvironment: templateConfig.environment, commit, run: process.env.GITHUB_RUN_ID || null,
-    mcp: { profile, tools: registry.tools.map(tool => tool.name) },
+    mcp: {
+      profile,
+      tools: registry.tools.map(tool => tool.name),
+      ...(profile === 'opendesign' ? {
+        optionalExtensions: [
+          { name: 'opendesign_show_templates', capability: 'io.modelcontextprotocol/ui', mimeType: 'text/html;profile=mcp-app' },
+          { name: 'opendesign_show_video', capability: 'io.modelcontextprotocol/ui', mimeType: 'text/html;profile=mcp-app' },
+        ],
+      } : {}),
+    },
     attempt: process.env.GITHUB_RUN_ATTEMPT || '1', target, minimumOS: info.minimumOS, builtOn: `${process.platform}-${process.arch}`,
     runtime: { node: lock.node, chromium: lock.chromium, ffmpeg: lock.ffmpeg, hyperframes: lock.hyperframes } };
   await writeFile(path.join(stage, 'release.json'), JSON.stringify(metadata, null, 2) + '\n');
@@ -137,5 +152,5 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   if (command === 'prepare') console.log(JSON.stringify(await prepare(target)));
   else if (command === 'build') console.log(JSON.stringify(await build(target, version, profile, flag?.split('=')[1])));
   else if (command === 'version') console.log(testVersion(JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8')).version, target, version));
-  else throw new Error('Usage: test-package.mjs prepare <target> | build <target> <release-version> [legacy|phase1] [--template-env=dev|prod] | version <run> <attempt>');
+  else throw new Error('Usage: test-package.mjs prepare <target> | build <target> <release-version> [legacy|phase1|opendesign] [--template-env=dev|prod] | version <run> <attempt>');
 }

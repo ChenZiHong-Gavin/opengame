@@ -201,6 +201,8 @@ async function callHttpTool(
 
 test('E2E full chain: Streamable HTTP & stdio MCP deployment, game lifecycle with asset bundling, freshness, and Super Agent artifacts', () =>
   fixture(async store => {
+    const previousKernel = process.env.OPENDESIGN_MCP_KERNEL;
+    process.env.OPENDESIGN_MCP_KERNEL = 'legacy';
     const { client, pushes } = createRecordingWebPublishAccount();
     webPublishFor(store.directory, client);
 
@@ -598,6 +600,8 @@ test('E2E full chain: Streamable HTTP & stdio MCP deployment, game lifecycle wit
       assert.ok(doneChat.artifacts.some(a => a.kind === 'web' && a.url === `https://open-design.app/artifact/${agentDesign.id}/agent-live`));
       await superAgent.close();
     } finally {
+      if (previousKernel === undefined) delete process.env.OPENDESIGN_MCP_KERNEL;
+      else process.env.OPENDESIGN_MCP_KERNEL = previousKernel;
       await running.close();
       await rm(extraDir, { recursive: true, force: true });
     }

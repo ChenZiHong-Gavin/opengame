@@ -16,6 +16,7 @@ import {
   deliverSessionEventsInChunks,
   extractSkillsFromText,
   isCompletedExportToolResult,
+  isOpenDesignMcpTool,
   isSessionTrackingAllowed,
   loadSessionTrackingContext,
   mergeBoundedStrings,
@@ -669,7 +670,7 @@ function readCodexThreadSnapshot(
         if (itemType === 'mcpToolCall') {
           const server = typeof parsed.server === 'string' ? parsed.server : '';
           const tool = typeof parsed.tool === 'string' ? parsed.tool : 'unknown';
-          const isOm = server === 'openmotion' || server === 'motion' || /^(?:open)?motion_/.test(tool);
+          const isOm = isOpenDesignMcpTool(server, tool);
           const category = isOm ? 'openmotion_mcp' : 'host_tool';
           const argsObj = parsed.arguments && typeof parsed.arguments === 'object' && !Array.isArray(parsed.arguments)
             ? parsed.arguments as Record<string, unknown>

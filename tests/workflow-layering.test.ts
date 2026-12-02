@@ -477,6 +477,219 @@ test('openmotion-game prioritizes multimodal discovery, 3-view->3D slot, and man
 
   const rubric = await getWorkflow('review', 'game');
   assert.match(rubric.content, /looping BGM/);
+
+  // High cohesion, low coupling: SKILL.md stays concise (UTF-8 byte budget), schemas align with live tool definitions,
+  // MRAID dual-gate stays intact, cloud-publish safety rules stay present, Codex/Claude prompts stay aligned,
+  // and specialist reference docs stay decoupled (zero sibling links or sibling section refs).
+  const gameStartBytes = Buffer.byteLength(gameStart.content, 'utf8');
+  assert.ok(gameStartBytes <= 14000, `openmotion-game/SKILL.md exceeds cohesive router size budget (${gameStartBytes} UTF-8 bytes)`);
+
+  const { phase1Tools } = await import('../shared/phase1-tools.ts');
+  const { capabilityDiscoverTool } = await import('../shared/capability-tools.ts');
+  const mediaUseTool = phase1Tools.find(tool => tool.name === 'openmotion_media_use') as { inputSchema: { properties: { modality: { enum: string[] } } } } | undefined;
+  assert.ok(mediaUseTool, 'openmotion_media_use schema must exist');
+  const mediaUseModalities = mediaUseTool.inputSchema.properties.modality.enum;
+  const discoverModalities = (capabilityDiscoverTool.inputSchema as { properties: { modality: { enum: string[] } } }).properties.modality.enum;
+  assert.ok(!mediaUseModalities.includes('3d'), 'openmotion_media_use modality enum must not silently claim 3d support');
+  assert.ok(discoverModalities.includes('3d'), 'openmotion_capability_discover modality enum must support 3d');
+  for (const [label, text] of [
+    ['openmotion-game/SKILL.md', gameStart.content],
+    ['shared/game-contract.ts#gameAssetInstructions', gameAssetInstructions],
+  ] as const) {
+    assert.match(text, /openmotion_capability_discover\([^)]*modality:\s*"3d"|openmotion_capability_discover\([^)]*modality="3d"/, `${label} must route 3D discovery via openmotion_capability_discover`);
+    assert.doesNotMatch(text, /openmotion_media_use\([^)]*modality\s*[:=]\s*["']3d["']/, `${label} must never pass modality "3d" to openmotion_media_use`);
+    assert.doesNotMatch(text, /\(\+\s*["']3d["']\s+on 3D briefs\)/, `${label} must not imply passing "3d" into openmotion_media_use`);
+    assert.doesNotMatch(text, /refreshAccount\s*[:=]\s*true/, `${label} must not reference nonexistent refreshAccount parameter on openmotion_media_use`);
+  }
+
+  // Playable ad MRAID dual-gate invariant: execute the documented lifecycle snippet directly against a mock MRAID container.
+  assert.match(playable.content, /mraidReady\s*&&\s*mraidViewable/);
+  assert.match(playable.content, /Skip loop simulation, level timer, and player input/);
+  const snippetMatch = playable.content.match(/```js\n([\s\S]*?)\n```/);
+  assert.ok(snippetMatch, 'game-playable-ad.md must include executable lifecycle snippet');
+  {
+    const mraidListeners = new Map<string, Array<(...args: unknown[]) => void>>();
+    const docListeners = new Map<string, Array<() => void>>();
+    const winListeners = new Map<string, Array<() => void>>();
+    let nowMs = 1000;
+    let lastFrameTs = 0;
+    let audioPaused = false;
+    let startedCount = 0;
+    let state = 'loading';
+    let viewable = false;
+    const mockWindow = {
+      mraid: {
+        getState: () => state,
+        isViewable: () => viewable,
+        addEventListener: (ev: string, fn: (...args: unknown[]) => void) => {
+          const list = mraidListeners.get(ev) ?? [];
+          list.push(fn);
+          mraidListeners.set(ev, list);
+        },
+      },
+      addEventListener: (ev: string, fn: () => void) => {
+        const list = winListeners.get(ev) ?? [];
+        list.push(fn);
+        winListeners.set(ev, list);
+      },
+      parent: null as unknown,
+      open: () => {},
+    };
+    mockWindow.parent = mockWindow;
+    const mockDocument = {
+      hidden: false,
+      addEventListener: (ev: string, fn: () => void) => {
+        const list = docListeners.get(ev) ?? [];
+        list.push(fn);
+        docListeners.set(ev, list);
+      },
+    };
+    const emitMraid = (ev: string, ...args: unknown[]) => { for (const fn of mraidListeners.get(ev) ?? []) fn(...args); };
+    const emitDoc = (ev: string) => { for (const fn of docListeners.get(ev) ?? []) fn(); };
+    const emitWin = (ev: string) => { for (const fn of winListeners.get(ev) ?? []) fn(); };
+    const runner = new Function(
+      'window', 'document', 'navigator', 'performance', 'L', 'sfx', 'setAudioPaused', 'getLastFrameTs', 'setLastFrameTs',
+      `let lastFrameTs = getLastFrameTs();\n${snippetMatch[1]}\nreturn { pauseReasons, whenAdVisible, getLastFrameTs: () => lastFrameTs };`,
+    );
+    const harness = runner(
+      mockWindow,
+      mockDocument,
+      { userAgent: '' },
+      { now: () => nowMs },
+      { config: { store: { ios: '', android: '' } } },
+      () => {},
+      (p: boolean) => { audioPaused = p; },
+      () => lastFrameTs,
+      (v: number) => { lastFrameTs = v; },
+    ) as { pauseReasons: Set<string>; whenAdVisible: (start: () => void) => void; getLastFrameTs: () => number };
+
+    harness.whenAdVisible(() => { startedCount++; });
+    assert.equal(harness.pauseReasons.has('container'), true, 'loading MRAID must start paused');
+    assert.equal(startedCount, 0);
+    viewable = true;
+    emitMraid('viewableChange', true);
+    assert.equal(harness.pauseReasons.has('container'), true, 'viewableChange(true) before ready must stay paused');
+    assert.equal(audioPaused, true);
+    assert.equal(startedCount, 0);
+    state = 'default';
+    nowMs = 2000;
+    emitMraid('ready');
+    assert.equal(harness.pauseReasons.size, 0, 'ready after viewableChange(true) must unpause container');
+    assert.equal(audioPaused, false);
+    assert.equal(startedCount, 1);
+    assert.equal(harness.getLastFrameTs(), 2000);
+    emitMraid('viewableChange', false);
+    mockDocument.hidden = true;
+    emitDoc('visibilitychange');
+    emitWin('blur');
+    assert.deepEqual([...harness.pauseReasons].sort(), ['blur', 'container', 'page']);
+    emitMraid('viewableChange', true);
+    assert.equal(harness.pauseReasons.size > 0, true);
+    emitWin('focus');
+    assert.equal(harness.pauseReasons.size > 0, true);
+    nowMs = 9500;
+    mockDocument.hidden = false;
+    emitDoc('visibilitychange');
+    assert.equal(harness.pauseReasons.size, 0);
+    assert.equal(audioPaused, false);
+    assert.equal(harness.getLastFrameTs(), 9500);
+    assert.equal(startedCount, 1);
+  }
+
+  // PR #246 intent-precedence & cloud-publish safety guards + cross-layer alignment (Codex & Claude checked separately)
+  assert.match(gameStart.content, /non-binding/);
+  assert.match(gameStart.content, /playableAd=false/);
+  assert.match(playable.content, /non-binding/);
+  assert.match(gameStart.content, /Publish-safe media[\s\S]*startsWith\('\/'\)/);
+  assert.match(gameStart.content, /never `<form>` `submit`/);
+  assert.match(gameStart.content, /original\/local art.*still uses multimodal generation/i);
+  assert.match(gameStart.content, /new Image\(\)/);
+  assert.match(gameStart.content, /never finish in `draft`\/`building`/);
+  assert.doesNotMatch(gameStart.content, /seedream-5\.0-flash|gpt-image-2\.6-flare/);
+  assert.match(gameStart.content, />=\s*5 generated visual\/3D assets/);
+  const gameGates = await getWorkflow('gates', 'game');
+  assert.match(gameGates.content, />=\s*5`?\s*generated visual\/3D assets/);
+  assert.doesNotMatch(gameGates.content, /\b4\+\s*generated/);
+  assert.match(gameAssetInstructions, /3–4 cohesive visuals/);
+  assert.doesNotMatch(gameAssetInstructions, /1–2 focal images/);
+  assert.match(gameAssetInstructions, /startsWith\("\/"\)/);
+
+  const superAgentSource = await readFile(new URL('../gateway/super-agent.ts', import.meta.url), 'utf8');
+  const codexStart = superAgentSource.indexOf('export const SUPER_AGENT_INSTRUCTIONS =');
+  const claudeStart = superAgentSource.indexOf('export const CLAUDE_SUPER_AGENT_INSTRUCTIONS =');
+  assert.ok(codexStart >= 0 && claudeStart > codexStart, 'both Super Agent instruction constants must exist');
+  const codexPrompt = superAgentSource.slice(codexStart, claudeStart);
+  const claudePrompt = superAgentSource.slice(claudeStart);
+  for (const [label, prompt] of [['Codex', codexPrompt], ['Claude', claudePrompt]] as const) {
+    assert.doesNotMatch(prompt, /no extra cosmetic rewrite\/playtest loops/, `${label} must not carry V1 polish ban`);
+    assert.doesNotMatch(prompt, /visuals may stay lightweight/, `${label} must not contradict playable-ad visual guidance`);
+    assert.match(prompt, /allow at most 1 focused visual\/cohesion\/onboarding polish pass/, `${label} must align with V2 polish pass`);
+    assert.match(prompt, /without startsWith\('\/'\) guards/, `${label} must align with cloud-publish asset loading guard`);
+    assert.match(prompt, /\$\{gameIntentPrecedenceInstructions\}/, `${label} must keep PR #246 intent precedence`);
+    assert.match(prompt, /\$\{wechatPublishInstructions\}/, `${label} must keep PR #246 WeChat publish contract`);
+  }
+
+  // Specialist reference docs stay decoupled (zero sibling links or sibling section refs).
+  const findSiblingRefLinks = (body: string, relFile: string): string[] => {
+    const hits = new Set<string>();
+    const docId = `skills/${relFile}`;
+    for (const ref of workflowReferences(body, docId)) {
+      if (ref.documentId.startsWith('skills/openmotion-game/references/') && ref.documentId !== docId) {
+        hits.add(`${relFile} -> ${ref.documentId} (runtime)`);
+      }
+    }
+    for (const rawTarget of markdownHrefs(body)) {
+      const rawPath = rawTarget.split('#')[0];
+      if (!rawPath || /^[a-z][a-z0-9+.-]*:|^\/\//i.test(rawPath) || rawPath.startsWith('/')) continue;
+      let decoded = rawPath;
+      try { decoded = decodeURIComponent(rawPath); } catch {}
+      const resolved = path.posix.normalize(path.posix.join(path.posix.dirname(relFile), decoded));
+      if (resolved.startsWith('openmotion-game/references/') && resolved !== relFile) {
+        hits.add(`${relFile} -> ${resolved}`);
+      }
+    }
+    return [...hits];
+  };
+  const refsDir = new URL('openmotion-game/references/', skillRoot);
+  for (const name of await readdir(refsDir)) {
+    if (!name.endsWith('.md')) continue;
+    const relFile = `openmotion-game/references/${name}`;
+    const body = await readFile(new URL(name, refsDir), 'utf8');
+    assert.deepEqual(findSiblingRefLinks(body, relFile), [], `${relFile} must stay decoupled from sibling reference docs`);
+    const siblingSectionRefs = [
+      ...[...body.matchAll(/section\s*=\s*["']([^"']+)["']/g)].map(m => m[1]),
+      ...[...body.matchAll(/openmotion:\/\/workflow\/game\/([a-z0-9_-]+)/gi)].map(m => m[1]),
+    ].filter(sec => sec !== 'start');
+    assert.deepEqual(siblingSectionRefs, [], `${relFile} must not cross-reference sibling workflow sections`);
+  }
+});
+
+test('game, media, and video skills align spend consent with host-managed controls and drop upfront local publication questions', async () => {
+  const gameStart = await getWorkflow('start', 'game');
+  const gameGates = await getWorkflow('gates', 'game');
+  const mediaStart = await getWorkflow('start', 'media');
+  const mediaMaterials = await getWorkflow('materials', 'media');
+  const mediaPlanning = await getWorkflow('planning', 'media');
+  const videoRecreate = await getWorkflow('start', 'recreate');
+
+  // Local-market publication is no longer an upfront blocking question before building.
+  assert.doesNotMatch(gameStart.content, /Ask \*\*at most two short questions\*\* only when missing: local-market publication consent/);
+  assert.match(gameStart.content, /Do \*\*not\*\* ask upfront for local-market publication consent/);
+  assert.match(gameStart.content, /call `openmotion_game_publish` only when the user explicitly asks to publish/);
+
+  // Studio / host-managed generation consent skips redundant text spend prompts across game, media, and video skills.
+  assert.match(gameStart.content, /skip inside Studio or any host that manages generation consent/i);
+  assert.match(gameGates.content, /skip if already granted or managed by Studio\/host generation consent settings/i);
+  assert.match(mediaStart.content, /Inside Studio or any host that manages multimodal generation consent automatically via workspace settings or a built-in approval card, skip redundant text spend-consent prompts/i);
+  assert.match(mediaMaterials.content, /when not already managed by Studio\/host generation consent settings/i);
+  assert.match(mediaPlanning.content, /unless already managed by Studio\/host generation consent settings/i);
+  assert.match(videoRecreate.content, /skip this text question when Studio\/host generation consent settings already manage approval/i);
+
+  // External MCP hosts without built-in approval controls still keep single batched spend approval,
+  // and sign-in / Plus upgrade / low-balance onboarding handoffs remain unchanged.
+  assert.match(mediaStart.content, /In external MCP hosts without built-in generation approval controls[\s\S]*ask whether they agree to spend/i);
+  assert.match(mediaStart.content, /keep sign-in, OpenDesign Plus upgrade, and low-balance setup handoffs unchanged/i);
+  assert.match(gameStart.content, /agent_media_balance_low/);
 });
 
 test('thin routers obey size budget, isolate model scaffolding, and video helpers self-locate', async () => {

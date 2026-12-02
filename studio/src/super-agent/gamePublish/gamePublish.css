@@ -173,9 +173,26 @@
   display: flex;
   gap: var(--motion-space-12);
   align-items: center;
-  padding: var(--motion-space-10);
+  padding: var(--motion-space-12) var(--motion-space-14);
   border-radius: var(--motion-radius-xl);
   background: var(--motion-inset);
+}
+
+.om-gp-body > .om-game-share-card {
+  margin-top: var(--motion-space-12);
+}
+
+.om-gp-panel[data-presentation="studio"] > .om-gp-body > .om-game-share-card {
+  margin-top: var(--motion-space-16);
+}
+
+.om-gp-panel[data-presentation="studio"] .om-gp-platform-group {
+  margin-top: var(--motion-space-20);
+}
+
+.om-gp-panel[data-presentation="studio"] .om-gp-platforms {
+  gap: var(--motion-space-10);
+  margin-top: var(--motion-space-10);
 }
 
 .om-gp-hero img {

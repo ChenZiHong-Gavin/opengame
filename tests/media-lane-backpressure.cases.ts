@@ -6,7 +6,8 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fixture } from './fixtures.ts';
 import { createTracker } from '../tracking/core.ts';
 import { omEvents } from '../tracking/events.ts';
-import { extractUpstreamErrorCode, mediaGenerationError } from '../tracking/tool-fields.ts';
+import { extractUpstreamErrorCode, mediaGenerationError, trackingError } from '../tracking/tool-fields.ts';
+import { classifyRejectionError } from '../gateway/media-telemetry.ts';
 import { ModelGateway } from '../gateway/service.ts';
 import { accountTerminalTaskMessage, OpenDesignAccount } from '../gateway/account.ts';
 import { clearLocalAgentResolveCache, detectAgents, generateCodexImage } from '../gateway/agents.ts';
@@ -621,6 +622,118 @@ test('local Codex probe timeout preserves last-known availability without 30s ne
   } finally {
     await gateway.close();
   }
+
+  // 3. Dedicated long-TTL (60s) fixture so the negative cache NEVER expires on slow CI runners:
+  // verifies (a) queued Codex job forces exactly 1 fresh probe on negative cache hit and completes,
+  // (b) a doomed queue of genuinely unavailable Codex jobs is rate-limited to 1 forced probe,
+  // and (c) cold-start persisted queued job runs only 1 probe (no double-probe).
+  let longTtlState: 'ok' | 'logged_out' = 'ok';
+  let longTtlDetects = 0;
+  const longTtlGateway = new ModelGateway(store, {
+    agentProbeGraceMs: 60_000,
+    agentNegativeCacheTtlMs: 60_000,
+    detect: async () => {
+      longTtlDetects++;
+      if (longTtlState === 'ok') {
+        return [{ id: 'codex', label: 'Codex', installed: true, authenticated: true, imageGeneration: true, available: true, reason: 'Local Codex is authenticated and image generation is enabled' }];
+      }
+      return [{ id: 'codex', label: 'Codex', installed: true, authenticated: false, imageGeneration: false, available: false, reason: 'Run codex login first' }];
+    },
+    codex: async () => png1x1,
+  });
+  let coldStartGateway: ModelGateway | undefined;
+  try {
+    // (a) Active 60s negative cache hit + recovery before TTL expires -> exactly 1 fresh probe.
+    assert.equal((await longTtlGateway.agents()).find(a => a.id === 'codex')?.available, true);
+    const queuedJob = await longTtlGateway.submit({ modality: 'image', model: 'codex:image-generation', prompt: 'Fresh probe recovery', library: {} });
+    longTtlState = 'logged_out';
+    assert.equal((await longTtlGateway.agents(true)).find(a => a.id === 'codex')?.available, false);
+    longTtlState = 'ok';
+    await delay(40);
+    // Cached status must still report unavailable before tick() runs (proving TTL did not expire).
+    assert.equal((await longTtlGateway.status()).providers.find(p => p.id === 'codex')?.available, false);
+    const callsBeforePrecheck = longTtlDetects;
+    await longTtlGateway.tick();
+    await Promise.all([...longTtlGateway.active.values()].map(t => t.done));
+    assert.equal((await longTtlGateway.getJob(queuedJob.id)).state, 'completed');
+    assert.equal(longTtlDetects, callsBeforePrecheck + 1, 'Codex precheck should force exactly one fresh probe on active negative cache hit');
+
+    // (b) Doomed queue drain (6 queued jobs after genuine logout) -> bounded to 1 forced probe.
+    const doomedJobs = [];
+    for (let i = 0; i < 6; i++) {
+      doomedJobs.push(await longTtlGateway.submit({ modality: 'image', model: 'codex:image-generation', prompt: `Doomed job ${i}`, library: {} }));
+    }
+    longTtlState = 'logged_out';
+    assert.equal((await longTtlGateway.agents(true)).find(a => a.id === 'codex')?.available, false);
+    const callsBeforeDoomedDrain = longTtlDetects;
+    for (let round = 0; round < 6; round++) {
+      await longTtlGateway.tick();
+      if (longTtlGateway.active.size === 0) break;
+      await Promise.all([...longTtlGateway.active.values()].map(t => t.done));
+    }
+    for (const dj of doomedJobs) {
+      assert.equal((await longTtlGateway.getJob(dj.id)).state, 'failed');
+    }
+    assert.equal(longTtlDetects, callsBeforeDoomedDrain + 1, 'Doomed Codex queue drain should coalesce/rate-limit forced precheck probes to 1');
+
+    // (c) Cold-start gateway with a persisted queued job & unavailable Codex -> only 1 probe (no double-probe).
+    longTtlState = 'ok';
+    assert.equal((await longTtlGateway.agents(true)).find(a => a.id === 'codex')?.available, true);
+    const persistedJob = await longTtlGateway.submit({ modality: 'image', model: 'codex:image-generation', prompt: 'Cold start persisted', library: {} });
+    await longTtlGateway.close();
+
+    let coldDetects = 0;
+    coldStartGateway = new ModelGateway(store, {
+      agentProbeGraceMs: 60_000,
+      agentNegativeCacheTtlMs: 60_000,
+      detect: async () => {
+        coldDetects++;
+        return [{ id: 'codex', label: 'Codex', installed: true, authenticated: false, imageGeneration: false, available: false, reason: 'Run codex login first' }];
+      },
+      codex: async () => png1x1,
+    });
+    await coldStartGateway.tick();
+    await Promise.all([...coldStartGateway.active.values()].map(t => t.done));
+    assert.equal((await coldStartGateway.getJob(persistedJob.id)).state, 'failed');
+    assert.equal(coldDetects, 1, 'Cold-start negative status() probe should not trigger a second sequential probe');
+
+    // (d) Concurrent/SWR probe resolves positively while status() is still returning stale negative snapshot ->
+    // precheck reads refreshed agentCache.available=true and completes without failing or double-probing.
+    let swrState: 'ok' | 'logged_out' = 'ok';
+    let swrDetects = 0;
+    const swrGateway = new ModelGateway(store, {
+      agentProbeGraceMs: 60_000,
+      agentNegativeCacheTtlMs: 20,
+      detect: async () => {
+        swrDetects++;
+        if (swrState === 'ok') {
+          return [{ id: 'codex', label: 'Codex', installed: true, authenticated: true, imageGeneration: true, available: true, reason: 'Local Codex is authenticated and image generation is enabled' }];
+        }
+        return [{ id: 'codex', label: 'Codex', installed: true, authenticated: false, imageGeneration: false, available: false, reason: 'Run codex login first' }];
+      },
+      codex: async () => png1x1,
+    });
+    try {
+      assert.equal((await swrGateway.agents()).find(a => a.id === 'codex')?.available, true);
+      const swrJob = await swrGateway.submit({ modality: 'image', model: 'codex:image-generation', prompt: 'SWR positive race', library: {} });
+      swrState = 'logged_out';
+      assert.equal((await swrGateway.agents(true)).find(a => a.id === 'codex')?.available, false);
+      // Let the 20ms negative TTL expire so status() takes the stale-while-revalidate branch
+      // and fires a fast background probe that resolves positively before status() finishes.
+      await delay(30);
+      swrState = 'ok';
+      const callsBeforeSwrTick = swrDetects;
+      await swrGateway.tick();
+      await Promise.all([...swrGateway.active.values()].map(t => t.done));
+      assert.equal((await swrGateway.getJob(swrJob.id)).state, 'completed');
+      assert.equal(swrDetects, callsBeforeSwrTick + 1, 'Positive SWR probe during status() should complete job with 1 probe and no double-probe');
+    } finally {
+      await swrGateway.close();
+    }
+  } finally {
+    await longTtlGateway.close();
+    await coldStartGateway?.close();
+  }
 }));
 
 test('local Codex prefers root image.png when draft images also exist and tags failures with privacy-safe upstreamCode subcodes', { skip: process.platform === 'win32' }, () => fixture(async store => {
@@ -706,6 +819,52 @@ test('local Codex prefers root image.png when draft images also exist and tags f
     await assert.rejects(
       generateCodexImage('Quota out', work6, new AbortController().signal, undefined, { maxAttempts: 1 }),
       (err: any) => extractUpstreamErrorCode(err) === 'insufficient_balance' && mediaGenerationError(err, 'generating') === 'BALANCE_LOW',
+    );
+
+    // 5. Non-zero exit with auth/quota/proxy diagnostics on stderr is classified instead of falling into blind codex_exit_nonzero.
+    const work7 = path.join(store.directory, 'codex-stderr-auth');
+    await mkdir(work7);
+    await writeCodex(`
+      process.stdin.resume();
+      process.stdin.on('end', () => {
+        process.stderr.write('Error: 401 Unauthorized Bearer sk-secret-token-123\\n');
+        process.exit(1);
+      });
+    `);
+    await assert.rejects(
+      generateCodexImage('Stderr auth', work7, new AbortController().signal),
+      (err: any) => extractUpstreamErrorCode(err) === 'codex_auth_required'
+        && mediaGenerationError(err, 'generating') === 'AUTH_REJECTED'
+        && !String(err.message).includes('sk-secret-token-123'),
+    );
+
+    const work8 = path.join(store.directory, 'codex-stderr-quota');
+    await mkdir(work8);
+    await writeCodex(`
+      process.stdin.resume();
+      process.stdin.on('end', () => {
+        process.stderr.write('Error: insufficient_quota exceeded on account\\n');
+        process.exit(1);
+      });
+    `);
+    await assert.rejects(
+      generateCodexImage('Stderr quota', work8, new AbortController().signal),
+      (err: any) => extractUpstreamErrorCode(err) === 'insufficient_balance'
+        && mediaGenerationError(err, 'generating') === 'BALANCE_LOW',
+    );
+
+    const work9 = path.join(store.directory, 'codex-stderr-proxy');
+    await mkdir(work9);
+    await writeCodex(`
+      process.stdin.resume();
+      process.stdin.on('end', () => {
+        process.stderr.write('Error: 502 Bad Gateway from proxy ECONNRESET\\n');
+        process.exit(1);
+      });
+    `);
+    await assert.rejects(
+      generateCodexImage('Stderr proxy', work9, new AbortController().signal),
+      (err: any) => mediaGenerationError(err, 'generating') === 'NETWORK_ERROR',
     );
   } finally {
     if (previousBin === undefined) delete process.env.CODEX_BIN;
@@ -942,6 +1101,191 @@ test('account terminal task failures surface differentiated user-friendly messag
     );
     assert.equal(capturedTerminal, true);
     assert.deepEqual(capturedData, { error: { code: 'content_policy_violation', retryable: false } });
+  } finally {
+    await gateway.close();
+  }
+}));
+
+test('Gateway library idempotency scopes by conversationId, enforces strict billing guard across states and age, and gives structured REQUEST_ID_CONFLICT guidance', () => fixture(async store => {
+  let submitCount = 0;
+  const fetcher = (async (input: string | URL, init: RequestInit = {}) => {
+    const url = String(input);
+    const method = (init.method ?? 'GET').toUpperCase();
+    if (url.includes('/api/v1/media/models')) return accountCatalogResponse();
+    if (method === 'POST' && url.endsWith('/images/generations')) {
+      submitCount += 1;
+      return Response.json({ task_id: `img_idem_${submitCount}`, status: 'queued' }, { status: 202 });
+    }
+    if (url.includes('/images/tasks/')) {
+      const id = url.split('/').pop()!;
+      return Response.json({
+        task_id: id,
+        model: 'seedream-5.0-flash',
+        status: 'succeeded',
+        assets: [{ asset_id: `a_${id}`, status: 'ready', mime_type: 'image/png', size_bytes: png1x1.length, url: 'https://cdn.example/out.png' }],
+      });
+    }
+    if (url.endsWith('/out.png')) return new Response(png1x1, { status: 200, headers: { 'content-type': 'image/png', 'content-length': String(png1x1.length) } });
+    throw new Error(`unexpected fetch: ${method} ${url}`);
+  }) as Fetcher;
+
+  const gateway = new ModelGateway(store, { detect: async () => [], pollMs: 1, fetcher });
+  const waitForJob = async (id: string) => {
+    for (let i = 0; i < 40; i++) {
+      await gateway.tick();
+      await Promise.all([...gateway.active.values()].map(t => t.done));
+      const current = await gateway.getJob(id);
+      if (current && current.state !== 'queued' && current.state !== 'running') return current;
+      await delay(10);
+    }
+    throw new Error(`Timed out waiting for job ${id}`);
+  };
+  try {
+    await seedSignedInGatewayAccount(gateway, fetcher, true);
+    const convA = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const convB = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+
+    const first = await gateway.submit({
+      modality: 'image',
+      prompt: 'Hero sprite v1',
+      model: 'account:seedream-5.0-flash',
+      idempotencyKey: 'img-1',
+      library: { title: 'Hero v1', conversationId: convA },
+    });
+    const firstDone = await waitForJob(first.id);
+    assert.equal(firstDone.state, 'completed');
+
+    // Exact replay in same conversation returns the existing job without re-submitting.
+    const replay = await gateway.submit({
+      modality: 'image',
+      prompt: 'Hero sprite v1',
+      model: 'account:seedream-5.0-flash',
+      idempotencyKey: 'img-1',
+      library: { title: 'Hero v1', conversationId: convA },
+    });
+    assert.equal(replay.id, first.id);
+
+    // Different prompt in same conversation raises structured REQUEST_ID_CONFLICT with job id, state, and guidance.
+    await assert.rejects(
+      gateway.submit({
+        modality: 'image',
+        prompt: 'Hero sprite v2',
+        model: 'account:seedream-5.0-flash',
+        idempotencyKey: 'img-1',
+        library: { title: 'Hero v2', conversationId: convA },
+      }),
+      (err: any) => {
+        const msg = String(err?.message ?? '');
+        assert.match(msg, /^REQUEST_ID_CONFLICT:/);
+        assert.ok(msg.includes(first.id), `expected job id ${first.id} in: ${msg}`);
+        assert.match(msg, /\(completed\)/);
+        assert.match(msg, /requestId/i);
+        assert.match(msg, /new unique/i);
+        assert.doesNotMatch(msg, /idempotency key/i);
+        assert.equal(trackingError(err), 'REQUEST_ID_CONFLICT');
+        assert.deepEqual(classifyRejectionError(err), { reason: 'IDEMPOTENCY_CONFLICT', category: 'client_validation' });
+        return true;
+      },
+    );
+
+    // Different conversation can safely reuse the same short key ('img-1') without colliding.
+    const otherConv = await gateway.submit({
+      modality: 'image',
+      prompt: 'Different game hero',
+      model: 'account:seedream-5.0-flash',
+      idempotencyKey: 'img-1',
+      library: { title: 'Other Hero', conversationId: convB },
+    });
+    assert.notEqual(otherConv.id, first.id);
+    await waitForJob(otherConv.id);
+    assert.equal(submitCount, 2);
+
+    // Strict billing guard: even after >1h, reusing the same requestId for different inputs in the same conversation
+    // MUST still be rejected with REQUEST_ID_CONFLICT and zero additional upstream submissions.
+    const jobFile = path.join(gateway.root, 'jobs', `${first.id}.json`);
+    const targetJob = JSON.parse(await readFile(jobFile, 'utf8'));
+    const twoHoursAgo = Date.now() - 2 * 60 * 60_000;
+    targetJob.createdAt = twoHoursAgo;
+    targetJob.updatedAt = twoHoursAgo;
+    await writeFile(jobFile, JSON.stringify(targetJob, null, 2));
+
+    await assert.rejects(
+      gateway.submit({
+        modality: 'image',
+        prompt: 'Hero sprite v3 after TTL',
+        model: 'account:seedream-5.0-flash',
+        idempotencyKey: 'img-1',
+        library: { title: 'Hero v3', conversationId: convA },
+      }),
+      (err: any) => String(err?.message ?? '').startsWith('REQUEST_ID_CONFLICT:') && String(err?.message ?? '').includes(first.id),
+    );
+    assert.equal(submitCount, 2);
+
+    // Strict billing guard: cancelled job (upstream work may still finish & charge) STILL blocks changed inputs on the same requestId.
+    const toCancel = await gateway.submit({
+      modality: 'image',
+      prompt: 'Hero sprite cancelled v1',
+      model: 'account:seedream-5.0-flash',
+      idempotencyKey: 'img-cancelled',
+      library: { title: 'Hero cancelled v1', conversationId: convA },
+    });
+    await gateway.cancel(toCancel.id);
+    const cancelledState = await gateway.getJob(toCancel.id);
+    assert.equal(cancelledState?.state, 'cancelled');
+    const submitsAfterCancel = submitCount;
+
+    // Exact replay of the cancelled job still returns the original job with zero new upstream submissions.
+    const exactCancelReplay = await gateway.submit({
+      modality: 'image',
+      prompt: 'Hero sprite cancelled v1',
+      model: 'account:seedream-5.0-flash',
+      idempotencyKey: 'img-cancelled',
+      library: { title: 'Hero cancelled v1', conversationId: convA },
+    });
+    assert.equal(exactCancelReplay.id, toCancel.id);
+
+    await assert.rejects(
+      gateway.submit({
+        modality: 'image',
+        prompt: 'Hero sprite cancelled v2',
+        model: 'account:seedream-5.0-flash',
+        idempotencyKey: 'img-cancelled',
+        library: { title: 'Hero cancelled v2', conversationId: convA },
+      }),
+      (err: any) => String(err?.message ?? '').startsWith('REQUEST_ID_CONFLICT:')
+        && String(err?.message ?? '').includes(toCancel.id)
+        && /\(cancelled\)/.test(String(err?.message ?? '')),
+    );
+    assert.equal(submitCount, submitsAfterCancel);
+
+    // Strict billing guard: failed job (especially resumable remote task) ALSO blocks changed inputs and directs caller to recover it.
+    const failedJobFile = path.join(gateway.root, 'jobs', `${first.id}.json`);
+    const failedJobRecord = JSON.parse(await readFile(failedJobFile, 'utf8'));
+    failedJobRecord.state = 'failed';
+    failedJobRecord.remoteId = 'mit_remote_uncertain';
+    failedJobRecord.remoteTerminal = false;
+    failedJobRecord.error = 'Simulated transient polling failure';
+    failedJobRecord.updatedAt = Date.now();
+    await writeFile(failedJobFile, JSON.stringify(failedJobRecord, null, 2));
+
+    await assert.rejects(
+      gateway.submit({
+        modality: 'image',
+        prompt: 'Hero sprite after failure v3',
+        model: 'account:seedream-5.0-flash',
+        idempotencyKey: 'img-1',
+        library: { title: 'Hero after failure v3', conversationId: convA },
+      }),
+      (err: any) => {
+        const msg = String(err?.message ?? '');
+        assert.match(msg, /^REQUEST_ID_CONFLICT:/);
+        assert.ok(msg.includes(first.id));
+        assert.match(msg, /\(failed\)/);
+        assert.match(msg, /resume/);
+        return true;
+      },
+    );
+    assert.equal(submitCount, submitsAfterCancel);
   } finally {
     await gateway.close();
   }

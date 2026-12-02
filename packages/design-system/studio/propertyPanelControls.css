@@ -31,8 +31,8 @@
 }
 
 .motion-color-checkerboard {
-  --checker-light: var(--motion-neutral-n0);
-  --checker-dark: var(--motion-neutral-n4);
+  --checker-light: light-dark(var(--motion-neutral-n0), var(--motion-raised));
+  --checker-dark: light-dark(var(--motion-neutral-n4), var(--motion-inset));
   background: conic-gradient(var(--checker-light) 25%, var(--checker-dark) 0 50%,
     var(--checker-light) 0 75%, var(--checker-dark) 0) 0 0 / 8px 8px;
 }

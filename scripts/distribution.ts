@@ -1,7 +1,7 @@
 import { lstat, open, readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { packagedSkills } from '../shared/workflow.ts';
+import { opendesignKernelSkills, packagedSkills } from '../shared/workflow.ts';
 import { designSystemDocuments, designSystemRuntimeFiles } from '../packages/design-system/index.js';
 import { onboardingSourceFiles, onboardingTemplateIds } from '../shared/onboarding-templates.ts';
 
@@ -790,7 +790,7 @@ const multimodalModelsRuntimeFiles = [
 ];
 
 export async function distributionFiles(profile: string, include: (file: string) => boolean = () => true): Promise<string[]> {
-  if (!['phase1', 'legacy'].includes(profile)) throw new Error('Unknown distribution profile: ' + profile);
+  if (!['phase1', 'legacy', 'opendesign'].includes(profile)) throw new Error('Unknown distribution profile: ' + profile);
   const files = [
     ...onboardingSourceFiles,
     ...designSystemRuntimeFiles.map(file => 'packages/design-system/' + file),
@@ -799,7 +799,7 @@ export async function distributionFiles(profile: string, include: (file: string)
     'package.json', 'package-lock.json',
     'skills/openmotion-video/assets/reconstruction.js',
     'server.ts', 'browser.ts', 'workspace.ts', 'mcp.ts', 'mcp-tools.ts', 'editor-runtime.ts',
-    'phase1.ts', 'phase1-versions.ts', 'project-archive.ts', 'project-management.ts', 'design-projects.ts', 'game-projects.ts', 'review-comments.ts', 'project-asset-names.ts', 'inline-video.ts', 'preview.ts', 'hyperframes.ts', 'template-library.ts',
+    'phase1.ts', 'phase1-versions.ts', 'project-archive.ts', 'project-management.ts', 'design-projects.ts', 'game-projects.ts', 'motion-projects.ts', 'catalog-service.ts', 'kernel-dispatcher.ts', 'review-comments.ts', 'project-asset-names.ts', 'inline-video.ts', 'preview.ts', 'hyperframes.ts', 'template-library.ts',
     'template-catalog.ts', 'prism-templates.ts', 'editor-server.ts',
     'scripts/game-glb-inspect.mjs', 'scripts/runtime-assets.mjs', 'scripts/vision-runtime.mjs', 'scripts/npm-runtime.mjs', 'scripts/runtime-lock.json', 'scripts/lint-project.mjs',
     'scripts/npm-installer.mjs', 'scripts/npm-hosts.mjs', 'scripts/workbuddy-config.mjs', 'scripts/install-public-skill.ts', 'scripts/recover-workspace-lock.ts', 'scripts/cleanup-harness-bundles.mjs', 'scripts/check-installed-mcp.mjs', 'scripts/mcp-client.mjs',
@@ -834,6 +834,7 @@ export async function distributionFiles(profile: string, include: (file: string)
     for (const entry of await readdir(path.join(root, directory), { withFileTypes: true })) {
       if (entry.name.startsWith('.') || ['node_modules', 'tests', '__tests__'].includes(entry.name)) continue;
       const file = directory + '/' + entry.name;
+      if (file === 'templates/game-edits') continue;
       if (entry.isSymbolicLink()) throw new Error('Distribution must not follow symlinks: ' + file);
       if (entry.isDirectory()) await walk(file, extensions);
       else if (entry.isFile() && !/\.(?:test|spec)\./.test(entry.name)) {
@@ -863,7 +864,7 @@ export async function distributionFiles(profile: string, include: (file: string)
   for (const directory of ['templates', 'template-library']) await walk(directory, /\.(?:html|js|json|css|svg|jpg|png|webp|md|txt|ttf|woff2?)$/);
   files.push('template-library/openmotion-welcome/assets/soundtrack.m4a');
   files.push('skills/openmotion-game/LICENSE-HIGGSFIELD');
-  for (const skill of packagedSkills) await walk('skills/' + skill, /\.(?:md|mjs|ts|py|json|ya?ml)$/);
+  for (const skill of [...packagedSkills, ...opendesignKernelSkills]) await walk('skills/' + skill, /\.(?:md|mjs|ts|py|json|ya?ml)$/);
   await walk('studio/build', /\.(?:html|js|css|json|svg|png|jpg|webp|woff2?|ttf|txt)$|^(?:draco_decoder|basis_transcoder)-[\w-]+\.wasm$/);
   await walk('studio/public', /\.(?:html|js|css|json|svg|png|jpg|webp|woff2?|ttf|txt)$/);
   // A lightweight application must not require optional showcase bytes that its

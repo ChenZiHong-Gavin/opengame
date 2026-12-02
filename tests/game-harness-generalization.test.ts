@@ -275,7 +275,8 @@ let diagnosticStage = 'idle';
 const btn = document.getElementById('start');
 const cover = document.getElementById('cover');
 const ctx = document.getElementById('game').getContext('2d');
-ctx.fillStyle = '#224466'; ctx.fillRect(0, 0, 1280, 720);
+function drawStage(bg, fg) { ctx.fillStyle = bg; ctx.fillRect(0, 0, 1280, 720); ctx.fillStyle = fg; ctx.fillRect(240, 180, 320, 220); }
+drawStage('#224466', '#f59e0b');
 setTimeout(() => { phase = 'ready'; btn.disabled = false; btn.textContent = 'Enter'; }, 250);
 btn.addEventListener('click', () => { phase = 'explore'; cover.remove(); });
 addEventListener('keydown', e => { if (phase === 'explore' && (e.key === 'd' || e.key === 'D')) px += 2; });
@@ -285,7 +286,7 @@ window.__omGame = {
   sendAction: (action) => {
     if (action?.type === 'setStage' && typeof action.stage === 'string') {
       diagnosticStage = action.stage;
-      ctx.fillStyle = '#662244'; ctx.fillRect(0, 0, 1280, 720);
+      drawStage('#662244', '#38bdf8');
     }
   },
   runSelfTests: () => ({

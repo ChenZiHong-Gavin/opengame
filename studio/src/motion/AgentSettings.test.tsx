@@ -53,3 +53,12 @@ it('preserves the saved reasoning effort when saving and launching from default 
   await act(async () => button('Use in this project').click());
   expect(calls.find(call => call.url.includes('/prepare'))?.body).toMatchObject({ agent: 'codex', model: 'fixture-model', reasoning: 'high' });
 });
+it('labels Agents without an OpenMotion tool channel as unable to generate AI media', async () => {
+  const pi = { ...codex, id: 'pi', label: 'Pi', icon: 'pi', models: [] };
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({ agents: [codex, pi], default: null })));
+  await mount(<AgentSettings />);
+  await act(async () => button('Codex').click());
+  expect(document.querySelector('[data-agent-capability="no-media-tools"]')).toBeNull();
+  await act(async () => button('Pi').click());
+  expect(document.querySelector('[data-agent-capability="no-media-tools"]')?.textContent).toContain('can’t generate AI images, video or audio');
+});

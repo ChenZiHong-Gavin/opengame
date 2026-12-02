@@ -6,11 +6,12 @@
  *  - screenshots: at least 3 different ones, landscape ≥ 1280 × 720 or portrait ≥ 720 × 1280, at most 4 MB each.
  * The Mini Game material page is stricter (images under 2 MB), so every image is kept under 2 MB.
  *
- * Gameplay screenshots are not built here: for landscape games the Agent shoots them with openmotion_game_playtest
- * when the panel hands TapTap to it; portrait games still need the user's. The panel itself cannot: the game preview runs in a sandboxed frame it cannot read, and
- * the existing capture route (POST /motion-api/games/:id/capture-cover) overwrites the cover and only shoots
- * 1280 × 720. TODO(backend): a capture route that returns N gameplay frames at the game's orientation without
- * touching the cover, e.g. POST /motion-api/games/:id/capture-screenshots { count: 3, orientation } →
+ * Gameplay screenshots are not built here: the Agent shoots them natively with openmotion_game_playtest
+ * (1280 × 720 landscape or 720 × 1280 portrait) when the panel hands TapTap to it. The panel itself cannot:
+ * the game preview runs in a sandboxed frame it cannot read, and the existing capture route
+ * (POST /motion-api/games/:id/capture-cover) overwrites the cover. TODO(backend): a capture route that returns
+ * N gameplay frames at the game's orientation without touching the cover, e.g.
+ * POST /motion-api/games/:id/capture-screenshots { count: 3, orientation } →
  * { screenshots: Array<{ url: string; width: number; height: number }> }. When it exists, add the frames here.
  */
 import { formatBytes, zipStore, type GamePackageCheck, type GamePackageResult } from './gamePackage';
@@ -146,9 +147,7 @@ function storeText(meta: TaptapGameMeta, orientation?: 'portrait' | 'landscape')
       '上传清单 / Checklist:',
       `- 图标 icon-512.png → 商店资料 · 图标 (≥ 512×512)`,
       `- 16:9 宣传图 promo-1920x1080.jpg → 商店资料 · 16:9 宣传图 (≥ 1920×1080)`,
-      orientation === 'portrait'
-        ? `- 游戏截图：自己在预览里截至少 ${TAPTAP_SCREENSHOT_COUNT} 张不同的实机截图，竖版 ≥ ${shot.width}×${shot.height}，方向一致，每张 < 2 MB`
-        : `- 游戏截图：对话里的 Agent 会截 ${TAPTAP_SCREENSHOT_COUNT} 张不同的实机截图并上传（横版 ≥ ${shot.width}×${shot.height}，每张 < 2 MB）；不用 Agent 发布时自己截`,
+      `- 游戏截图：对话里的 Agent 会截 ${TAPTAP_SCREENSHOT_COUNT} 张不同的实机截图并上传（${orientation === 'portrait' ? '竖版' : '横版'} ≥ ${shot.width}×${shot.height}，每张 < 2 MB）；不用 Agent 发布时自己截`,
       '- 简介重点放在前 50 字；不要与「开发者的话」雷同',
       `- 上传 H5 包时屏幕方向选：${orientation === 'portrait' ? '竖屏 (1)' : '横屏 (0)'}`,
       '规则原文 / Rules: https://developer.taptap.cn/docs/store/release/publish/material/',
@@ -189,7 +188,6 @@ export async function buildTaptapStoreArt(input: TaptapStoreArtInput): Promise<G
   ];
   const data = zipStore(files);
 
-  const shot = screenshotSize(orientation);
   const badSymbols = taptapTitleProblem(meta.title);
   const upscaled = cover.width < TAPTAP_PROMO.width || cover.height < TAPTAP_PROMO.height;
   const checks: GamePackageCheck[] = [
@@ -209,9 +207,7 @@ export async function buildTaptapStoreArt(input: TaptapStoreArtInput): Promise<G
     meta.description
       ? { label: 'Description', value: 'Copied into store-text.txt; keep the key point in the first 50 characters', tone: 'ok' }
       : { label: 'Description', value: 'The game has no description; write one in store-text.txt', tone: 'warn', notice: true },
-    orientation === 'portrait'
-      ? { label: 'Screenshots', value: 'Not built: take {count} different gameplay screenshots, {width} × {height} or larger', vars: { count: TAPTAP_SCREENSHOT_COUNT, width: shot.width, height: shot.height }, tone: 'warn', notice: true }
-      : { label: 'Screenshots', value: 'Not in this zip: the Agent takes {count} gameplay screenshots in the conversation', vars: { count: TAPTAP_SCREENSHOT_COUNT }, tone: 'ok' },
+    { label: 'Screenshots', value: 'Not in this zip: the Agent takes {count} gameplay screenshots in the conversation', vars: { count: TAPTAP_SCREENSHOT_COUNT }, tone: 'ok' },
   ];
   return { fileName: `${input.slug}-taptap-store-art.zip`, bytes: data.length, checks, blob: new Blob([data], { type: 'application/zip' }) };
 }

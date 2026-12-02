@@ -119,3 +119,41 @@ test('direct access forwards explicit host as OPENMOTION_HOST_AGENT without inve
   const seen = (await readFile(envLog, 'utf8')).trim().split('\n').map(line => JSON.parse(line).host);
   assert.deepEqual(seen, ['workbuddy', null]);
 });
+
+test('direct access supports OpenDesign Kernel v2 servers using opendesign_discover workspace probe', async t => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'opendesign-direct-v2-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  await mkdir(path.join(directory, 'shared'));
+  const names = ['opendesign_discover', 'opendesign_file_write'], log = path.join(directory, 'calls.jsonl');
+  await writeFile(path.join(directory, 'shared/mcp-profiles.json'), JSON.stringify({
+    phase1: { tools: ['openmotion_get_project'] },
+    opendesign: { tools: names },
+  }));
+  const state = { version: '1.2.3', appRoot: directory, dataDirectory: path.join(directory, 'data'), launcher: path.join(directory, 'run-mcp.mjs') };
+  await writeFile(state.launcher, `
+    import { createInterface } from 'node:readline';
+    import { appendFileSync } from 'node:fs';
+    for await (const line of createInterface({ input: process.stdin })) {
+      const m = JSON.parse(line);
+      appendFileSync(${JSON.stringify(log)}, JSON.stringify(m) + '\\n');
+      if (m.method === 'notifications/initialized') continue;
+      let result;
+      if (m.method === 'initialize') result = { serverInfo: { name: 'opendesign', version: '1.2.3' } };
+      else if (m.method === 'tools/list') result = { tools: ${JSON.stringify(names.map(name => ({ name, inputSchema: { type: 'object' } })))} };
+      else if (m.params.name === 'opendesign_discover') result = { structuredContent: { dataDirectory: ${JSON.stringify(state.dataDirectory)} } };
+      else result = { structuredContent: { saved: true } };
+      console.log(JSON.stringify({ jsonrpc: '2.0', id: m.id, result }));
+    }
+  `);
+  const connection = { transport: { type: 'stdio', command: process.execPath, args: [state.launcher], cwd: directory } };
+  const listed = await installedTool(state, connection);
+  assert.deepEqual(listed.tools.map((tool: any) => tool.name), names);
+  const res = await installedTool(state, connection, 'opendesign_file_write', { studio: 'design', projectId: 'p1', action: 'write' });
+  assert.equal(res.structuredContent.saved, true);
+  const calls = (await readFile(log, 'utf8')).trim().split('\n').map(line => JSON.parse(line)).filter(m => m.method === 'tools/call');
+  assert.deepEqual(calls.map(m => m.params.name), ['opendesign_discover', 'opendesign_discover', 'opendesign_file_write']);
+  assert.equal(calls[0].params._meta?.['openmotion/internalProbe'], true);
+  assert.equal(calls[1].params._meta?.['openmotion/internalProbe'], true);
+  assert.equal(calls[2].params._meta?.['openmotion/internalProbe'], undefined);
+  await assert.rejects(installedTool(state, { ...connection, disabled_tools: ['opendesign_discover'] }, 'opendesign_file_write', {}), /disabled/i);
+});

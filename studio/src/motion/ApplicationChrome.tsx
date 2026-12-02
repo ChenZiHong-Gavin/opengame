@@ -1,164 +1,27 @@
 import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
-import type { ExploreCommunity } from '../../../shared/studio-catalog';
-import { BrandLogo } from '../../../packages/design-system/react/BrandLogo';
-import { brand } from '../../../packages/design-system/index.js';
 import { RemixIcon } from '../icons/RemixIcons';
 import { Menu, MenuItem, MenuSeparator, MenuSubmenu, MenuRadioGroup, MenuRadioItem } from '../components/ui/Menu';
 import { Tooltip } from '../components/ui/Tooltip';
 import { languages, useI18n, type Locale } from '../i18n/I18n';
 import { setStudioTheme, useStudioThemePreference } from '../utils/studioTheme';
-import {
-  exportDesktopDiagnosticBundle,
-  getDesktopBridge,
-  isDesktopApp,
-  useDesktopChrome,
-} from '../utils/platformHost';
-import { useWorkspaceChrome } from './WorkspaceFrame';
+import { exportDesktopDiagnosticBundle, getDesktopBridge, isDesktopApp } from '../utils/platformHost';
 import { useAccountSummary } from './AccountSettings';
-import { CommunityLink } from './CommunityLink';
 import { clickMethod, clickOption, trackStudioClick } from './editorTracking';
+import type { CreativePage } from './exploreTracking';
 import { send } from './reporting';
-import { GitHubLink } from './GitHubLink';
 import { repositorySupportLinks } from './githubRepository';
-import type { DesignSceneTarget, SettingsSection } from './workspacePageRouting';
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-
-import { CreativeNavigation, type CreativeNavigationProps } from './CreativeNavigation';
-import { PricingEntry } from './PricingEntry';
-import { SourceUpdateNotice } from './SourceUpdateNotice';
+import type { SettingsSection } from './workspacePageRouting';
+import { useEffect, useRef } from 'react';
 import { StartEntry } from './StartEntry';
 import { AccountAvatar, BalanceMenuItem, planLabel, quotaShare } from './BalanceEntry';
 import balanceStyles from './BalanceEntry.module.css';
 import { notifyProvidersChanged } from './useProviderDirectory';
-import { WorkspaceResourceActions } from './WorkspaceResourceActions';
-import { WorkspaceSearch } from './WorkspaceSearch';
 import { preloadWorkspacePage } from '../router/lazyPages';
 
 const avatarSegmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
 const themeLabels = { light: 'Light', dark: 'Dark', system: 'System' } as const;
 
-export function ApplicationHeader({
-  settings,
-  atExploreHome,
-  onSkill,
-  openAsset,
-  onCommunity,
-  openSettings,
-  onNewAgentChat,
-  onAgentChat,
-  onOpenDesignScene,
-  onOpenDesignProject,
-  onOpenMotionProject,
-  onOpenGame,
-  onOpenBrandKit,
-  onOpenMcp,
-  onNotify,
-  ...navigation
-}: CreativeNavigationProps & {
-  onSkill: (id: string) => void;
-  atExploreHome: boolean;
-  settings: SettingsSection | null;
-  openSettings: (section: SettingsSection) => void;
-  openAsset: (assetId: string, version: string) => void;
-  onCommunity: (community: ExploreCommunity) => void;
-  onNewAgentChat?: () => void;
-  onAgentChat?: (chatId: string) => void;
-  onOpenDesignScene?: (scene: DesignSceneTarget) => void;
-  onOpenDesignProject?: (id: string, scenario?: DesignSceneTarget) => void;
-  onOpenMotionProject?: (id: string) => void;
-  onOpenGame?: (gameId: string) => void;
-  onOpenBrandKit?: (kitId?: string | null) => void;
-  onOpenMcp?: () => void;
-  onNotify?: (message: string, tone?: 'info' | 'error') => void;
-}) {
-  const { t } = useI18n();
-  const { openAssets, openHome } = useWorkspaceChrome();
-  const homeHint = atExploreHome ? undefined : t('Back to Explore');
-  const header = useRef<HTMLElement>(null);
-  const desktopChrome = useDesktopChrome();
-  const desktopBridge = getDesktopBridge();
-  const [compactActions, setCompactActions] = useState(false);
-  useLayoutEffect(() => {
-    const observer = new ResizeObserver(([entry]) => setCompactActions(entry.contentRect.width <= 560));
-    observer.observe(header.current!);
-    return () => observer.disconnect();
-  }, []);
-
-  function workspaceSearchControl() {
-    return (
-      <WorkspaceSearch
-        onSkill={onSkill}
-        destination={navigation.destination}
-        onLibrary={openAssets}
-        onAccount={() => openSettings('account')}
-        onAsset={openAsset}
-        onScene={navigation.onNavigate}
-        onStudio={navigation.onChooseStudio}
-        onCommunity={onCommunity}
-        onNewAgentChat={onNewAgentChat}
-        onAgentChat={onAgentChat}
-        onOpenDesignScene={onOpenDesignScene}
-        onOpenDesignProject={onOpenDesignProject}
-        onOpenMotionProject={onOpenMotionProject}
-        onOpenGame={onOpenGame}
-        onOpenBrandKit={onOpenBrandKit}
-        onOpenMcp={onOpenMcp}
-        onOpenSettings={openSettings}
-        onOpenScenario={id => navigation.onOpenScenario?.(id)}
-        onOpenScenarioHub={navigation.onOpenScenarioHub}
-        onNotify={onNotify}
-      />
-    );
-  }
-
-  function workspaceActions(closeMenu?: () => void) {
-    return (
-      <WorkspaceResourceActions onBrandKit={() => openSettings('brand-kit')} brandKitOpen={settings === 'brand-kit'} closeMenu={closeMenu} />
-    );
-  }
-
-  return <header ref={header} className="om-app-header">
-    <Tooltip label={homeHint} side="bottom"><Button variant="plain" type="button" className="om-nav-item om-app-brand" onPointerEnter={() => preloadWorkspacePage('explore')} onFocus={() => preloadWorkspacePage('explore')} onClick={openHome} aria-label={homeHint ? `${brand.editorName} · ${homeHint}` : brand.editorName}><BrandLogo variant="editor" compact /></Button></Tooltip>
-    <CreativeNavigation {...navigation} overflowActions={compactActions ? workspaceActions : undefined} />
-    <div className="om-app-header-actions">
-      {workspaceSearchControl()}
-      {!compactActions && workspaceActions()}
-      <SourceUpdateNotice onNotify={onNotify} />
-      <div className="om-app-header-links"><CommunityLink /><GitHubLink /></div>
-      <PricingEntry trackingPage={navigation.trackingPage} />
-      <ApplicationAccountMenu settings={settings} openSettings={openSettings} trackingPage={navigation.trackingPage} />
-      {desktopChrome?.customWindowControls && desktopBridge && (
-        <div className="om-desktop-window-controls" role="group" aria-label={t('Window controls')}>
-          <IconButton
-            variant="plain"
-            type="button"
-            className="om-nav-item"
-            aria-label={t('Minimize window')}
-            onClick={() => void desktopBridge.windowMinimize()}
-            icon={<RemixIcon name="subtract-line" size={14} />}
-          />
-          <IconButton
-            variant="plain"
-            type="button"
-            className="om-nav-item"
-            aria-label={t(desktopChrome.maximized ? 'Restore window' : 'Maximize window')}
-            onClick={() => void desktopBridge.windowToggleMaximize()}
-            icon={<RemixIcon name="checkbox-blank-line" size={12} />}
-          />
-          <IconButton
-            variant="plain"
-            type="button"
-            className="om-nav-item om-desktop-window-close"
-            aria-label={t('Close window')}
-            onClick={() => void desktopBridge.windowClose()}
-            icon={<RemixIcon name="close-line" size={14} />}
-          />
-        </div>
-      )}
-    </div>
-  </header>;
-}
 export function WorkspaceUtilityActions({ openSettings }: { openSettings: (section: SettingsSection) => void }) {
   const { t } = useI18n();
   const item = (label: string, icon: string, action: () => void) => (
@@ -173,7 +36,17 @@ export function WorkspaceUtilityActions({ openSettings }: { openSettings: (secti
   </nav>;
 }
 
-export function ApplicationAccountMenu({ settings, openSettings, trackingPage }: { settings: SettingsSection | null; openSettings: (section: SettingsSection) => void; trackingPage?: CreativeNavigationProps['trackingPage'] }) {
+export function ApplicationAccountMenu({
+  settings,
+  openSettings,
+  trackingPage,
+  variant = 'header',
+}: {
+  settings: SettingsSection | null;
+  openSettings: (section: SettingsSection) => void;
+  trackingPage?: CreativePage;
+  variant?: 'header' | 'sidebar';
+}) {
   const { t, locale, setLocale } = useI18n();
   const desktopApp = isDesktopApp();
   const { account, refresh } = useAccountSummary();
@@ -197,16 +70,18 @@ export function ApplicationAccountMenu({ settings, openSettings, trackingPage }:
   }, [trackingPage, accountState, refresh]);
   const userName = account?.user?.name?.trim() || account?.user?.email?.trim() || t('Account');
   const avatarInitial = avatarSegmenter.segment(userName)[Symbol.iterator]().next().value?.segment;
-  // Not signed in: the avatar becomes the sign-in call to action. While the account loads the avatar stays, so it never flashes.
-  if (trackingPage && account && account.state !== 'signed-in') return <StartEntry account={account} trackingPage={trackingPage} openAccount={() => openSettings('account')} />;
   const signedIn = account?.state === 'signed-in';
   const balance = signedIn && !account.billingUnavailable && account.balance != null ? account.balance : null;
   const quota = signedIn ? account.quota : undefined, share = quotaShare(quota);
-  return <Menu tooltip={t('Account menu')} modal={false} side="bottom" align="end" aria-label={t('Account menu')} className="om-account-menu om-selection-panel om-menu-panel" trigger={<Button variant="plain" type="button" className="om-nav-item om-account-trigger" aria-current={settings === 'account' || settings === 'subscription' ? 'page' : undefined} aria-label={t('Account menu')} onPointerEnter={() => preloadWorkspacePage('settings')} onFocus={() => preloadWorkspacePage('settings')}><span className="om-avatar" aria-hidden="true" data-round={account?.state === 'signed-in' || undefined}>{account?.state === 'signed-in' ? <AccountAvatar initial={avatarInitial} share={share} /> : <><RemixIcon className="om-default-avatar-icon om-default-avatar-icon-outline" name="user-3-line" size={14} /><svg className="om-default-avatar-icon om-default-avatar-icon-solid" width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M20 22H4V20C4 17.2386 6.23858 15 9 15H15C17.7614 15 20 17.2386 20 20V22ZM12 13C8.68629 13 6 10.3137 6 7C6 3.68629 8.68629 1 12 1C15.3137 1 18 3.68629 18 7C18 10.3137 15.3137 13 12 13Z" /></svg></>}</span></Button>}>
-      <MenuItem onClick={() => { if (trackingPage) send('ui_click', { page_name: trackingPage, area: 'header', element: 'open_account' }); openSettings('account'); }}><span className="om-menu-label"><RemixIcon name="user-3-line" size={16} /><span className={balanceStyles.identity}><strong>{userName}</strong>{account?.state === 'signed-in' && account.plan && !account.billingUnavailable && <span className={balanceStyles.plan}>{planLabel(account.plan, t)}</span>}</span></span></MenuItem>
+  const planText = signedIn && account.plan && !account.billingUnavailable ? planLabel(account.plan, t) : null;
+
+  const menuBody = (
+    <>
+      <MenuItem onClick={() => { if (trackingPage) send('ui_click', { page_name: trackingPage, area: 'header', element: 'open_account' }); openSettings('account'); }}><span className="om-menu-label"><RemixIcon name="user-3-line" size={16} /><span className={balanceStyles.identity}><strong>{userName}</strong>{planText && <span className={balanceStyles.plan}>{planText}</span>}</span></span></MenuItem>
       {(balance !== null || share !== null) && <BalanceMenuItem balance={balance} quota={quota} trackingPage={trackingPage} openUsage={() => openSettings('subscription')} />}
       <MenuSeparator />
       <MenuItem onClick={() => { if (trackingPage) send('ui_click', { page_name: trackingPage, area: 'header', element: 'open_subscription' }); openSettings('subscription'); }}><span className="om-menu-label"><RemixIcon name="bank-card-line" size={16} />{t('Subscription & usage')}</span></MenuItem>
+      <MenuItem onClick={() => openSettings('brand-kit')}><span className="om-menu-label"><RemixIcon name="palette-line" size={16} />{t('Brand Kit')}</span></MenuItem>
       <MenuSeparator />
       <MenuItem onClick={() => openSettings('general')}><span className="om-menu-label"><RemixIcon name="settings-3-line" size={16} />{t('Settings')}</span></MenuItem>
       <MenuSubmenu aria-label={t('Appearance')} className="om-selection-panel om-menu-panel" label={<span className="om-menu-label"><RemixIcon name="sun-line" size={16} />{t('Appearance')}</span>} detail={t(themeLabels[theme])}>
@@ -238,5 +113,86 @@ export function ApplicationAccountMenu({ settings, openSettings, trackingPage }:
         </>
       )}
       <MenuItem onClick={() => openSettings('help')}><span className="om-menu-label"><RemixIcon name="question-line" size={16} />{t('Help')}</span></MenuItem>
+    </>
+  );
+
+  const avatarGlyph = signedIn ? (
+    <AccountAvatar initial={avatarInitial} share={share} />
+  ) : (
+    <>
+      <RemixIcon className="om-default-avatar-icon om-default-avatar-icon-outline" name="user-3-line" size={14} />
+      <svg className="om-default-avatar-icon om-default-avatar-icon-solid" width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M20 22H4V20C4 17.2386 6.23858 15 9 15H15C17.7614 15 20 17.2386 20 20V22ZM12 13C8.68629 13 6 10.3137 6 7C6 3.68629 8.68629 1 12 1C15.3137 1 18 3.68629 18 7C18 10.3137 15.3137 13 12 13Z" /></svg>
+    </>
+  );
+
+  if (variant === 'sidebar') {
+    if (trackingPage && account && account.state !== 'signed-in') {
+      return (
+        <div className="om-app-sidebar-auth-row">
+          <div className="om-app-sidebar-start-wrap">
+            <StartEntry account={account} trackingPage={trackingPage} openAccount={() => openSettings('account')} />
+          </div>
+          <Menu
+            tooltip={t('Account menu')}
+            modal={false}
+            side="top"
+            align="end"
+            aria-label={t('Account menu')}
+            className="om-account-menu om-selection-panel om-menu-panel"
+            trigger={
+              <IconButton
+                variant="ghost"
+                type="button"
+                className="om-app-sidebar-account-more"
+                aria-label={t('Account menu')}
+                onPointerEnter={() => preloadWorkspacePage('settings')}
+                onFocus={() => preloadWorkspacePage('settings')}
+                icon={<RemixIcon name="settings-3-line" size={16} />}
+              />
+            }
+          >
+            {menuBody}
+          </Menu>
+        </div>
+      );
+    }
+
+    return (
+      <Menu
+        modal={false}
+        side="top"
+        align="start"
+        aria-label={t('Account menu')}
+        className="om-account-menu om-selection-panel om-menu-panel"
+        trigger={
+          <Button
+            variant="plain"
+            type="button"
+            className="om-nav-item om-account-trigger om-app-sidebar-account-btn"
+            aria-current={settings === 'account' || settings === 'subscription' ? 'page' : undefined}
+            aria-label={t('Account menu')}
+            onPointerEnter={() => preloadWorkspacePage('settings')}
+            onFocus={() => preloadWorkspacePage('settings')}
+          >
+            <span className="om-avatar" aria-hidden="true" data-round={signedIn || undefined}>
+              {avatarGlyph}
+            </span>
+            <span className="om-app-sidebar-account-copy">
+              <strong>{userName}</strong>
+              {planText && <small>{planText}</small>}
+            </span>
+            <RemixIcon name="more-2-line" size={14} className="om-app-sidebar-account-chevron" />
+          </Button>
+        }
+      >
+        {menuBody}
+      </Menu>
+    );
+  }
+
+  // Not signed in: the avatar becomes the sign-in call to action. While the account loads the avatar stays, so it never flashes.
+  if (trackingPage && account && account.state !== 'signed-in') return <StartEntry account={account} trackingPage={trackingPage} openAccount={() => openSettings('account')} />;
+  return <Menu tooltip={t('Account menu')} modal={false} side="bottom" align="end" aria-label={t('Account menu')} className="om-account-menu om-selection-panel om-menu-panel" trigger={<Button variant="plain" type="button" className="om-nav-item om-account-trigger" aria-current={settings === 'account' || settings === 'subscription' ? 'page' : undefined} aria-label={t('Account menu')} onPointerEnter={() => preloadWorkspacePage('settings')} onFocus={() => preloadWorkspacePage('settings')}><span className="om-avatar" aria-hidden="true" data-round={signedIn || undefined}>{avatarGlyph}</span></Button>}>
+      {menuBody}
     </Menu>;
 }

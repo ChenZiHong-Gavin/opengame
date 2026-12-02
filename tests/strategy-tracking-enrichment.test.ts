@@ -27,8 +27,10 @@ import {
   resolveRemoteTaskUpstreamCode,
   safeCapabilityId,
   superAgentError,
+  superAgentErrorAttribution,
   toolInputFields,
   toolResultFields,
+  trackingError,
 } from '../tracking/tool-fields.ts';
 import { defaultCapabilities } from '../shared/capability-registry.ts';
 import { ProviderError, withErrorMeta } from '../gateway/network.ts';
@@ -383,6 +385,77 @@ test('P1-D: SuperAgentConversations emits super_agent_approval_result and super_
   assert.equal(superAgentError(new Error('HTTP 401 unauthorized')), 'AUTH_ERROR');
   assert.equal(superAgentError(new Error('request timed out')), 'TIMEOUT');
   assert.equal(superAgentError(new Error('stopped'), true), 'ABORTED');
+
+  // Verify structured Fail-Closed attribution across real production Super Agent failures
+  assert.deepEqual(superAgentErrorAttribution(new Error("bwrap: Can't create file at /tmp/x")), {
+    error_code: 'RUNTIME_UNAVAILABLE', error_domain: 'user_env', error_detail: 'local_env_broken',
+  });
+  assert.deepEqual(superAgentErrorAttribution(new Error('hermes: venv/bin/python: bad interpreter')), {
+    error_code: 'RUNTIME_UNAVAILABLE', error_domain: 'user_env', error_detail: 'local_env_broken',
+  });
+  assert.deepEqual(superAgentErrorAttribution(new Error('spawn EINVAL')), {
+    error_code: 'SPAWN_FAILED', error_domain: 'client', error_detail: 'cli_launch_failed',
+  });
+  assert.deepEqual(superAgentErrorAttribution(new Error('Agent connection closed: spawn EINVAL')), {
+    error_code: 'SPAWN_FAILED', error_domain: 'client', error_detail: 'cli_launch_failed',
+  });
+  assert.deepEqual(superAgentErrorAttribution(new Error('Unsupported CLI shim')), {
+    error_code: 'SPAWN_FAILED', error_domain: 'client', error_detail: 'cli_launch_failed',
+  });
+  // Numeric substrings like port 4012 must not falsely trigger AUTH_ERROR
+  assert.deepEqual(superAgentErrorAttribution(new Error('failed on local port 4012')), {
+    error_code: 'TURN_FAILED', error_domain: 'unknown', error_detail: 'unknown',
+  });
+  assert.deepEqual(superAgentErrorAttribution(new Error('unexpected status 502 Bad Gateway: CC Switch local proxy failed')), {
+    error_code: 'NETWORK_ERROR', error_domain: 'external_upstream', error_detail: 'upstream_proxy_error',
+  });
+  assert.deepEqual(superAgentErrorAttribution(new Error('read ECONNRESET')), {
+    error_code: 'NETWORK_ERROR', error_domain: 'external_upstream', error_detail: 'network_transport',
+  });
+  // Fail-Closed: bare 'Agent connection closed' without an explicit cause stays unknown (never blamed on external_upstream)
+  assert.deepEqual(superAgentErrorAttribution(new Error('Agent connection closed')), {
+    error_code: 'PROCESS_EXITED', error_domain: 'unknown', error_detail: 'unknown',
+  });
+  // Fail-Closed: non-user cancellation stays unknown instead of user_cancelled
+  assert.deepEqual(superAgentErrorAttribution(new Error('Agent run was cancelled before finishing'), false), {
+    error_code: 'ABORTED', error_domain: 'unknown', error_detail: 'unknown',
+  });
+  // Fail-Closed: generic 'not found' (e.g. session/thread not found) stays unknown instead of user_env
+  assert.deepEqual(superAgentErrorAttribution(new Error('thread thr-1 not found')), {
+    error_code: 'RUNTIME_UNAVAILABLE', error_domain: 'unknown', error_detail: 'runtime_unavailable',
+  });
+  assert.deepEqual(superAgentErrorAttribution(new Error("We're currently experiencing high demand")), {
+    error_code: 'RATE_LIMITED', error_domain: 'external_upstream', error_detail: 'upstream_overloaded',
+  });
+  assert.deepEqual(superAgentErrorAttribution(new Error('thread 01a2 already has an active writer')), {
+    error_code: 'TURN_FAILED', error_domain: 'client', error_detail: 'thread_lock_conflict',
+  });
+  // Fail-Closed: unverified errors remain unknown
+  assert.deepEqual(superAgentErrorAttribution(new Error('failed to construct executor: plan model not specified')), {
+    error_code: 'TURN_FAILED', error_domain: 'unknown', error_detail: 'unknown',
+  });
+  assert.deepEqual(superAgentErrorAttribution(new Error('unexpected internal state transition')), {
+    error_code: 'TURN_FAILED', error_domain: 'unknown', error_detail: 'unknown',
+  });
+
+  assert.equal(
+    validProperties(omEvents, 'super_agent_turn_result', {
+      runtime_kind: 'local-direct',
+      engine: 'hermes',
+      permission_mode: 'auto',
+      intent: 'game',
+      outcome: 'failed',
+      duration_ms: 1100,
+      tool_call_count: 0,
+      approval_count: 0,
+      artifact_count: 0,
+      error_code: 'RUNTIME_UNAVAILABLE',
+      error_domain: 'user_env',
+      error_detail: 'local_env_broken',
+      thread_lock_recovered: false,
+    }),
+    true,
+  );
 
   assert.equal(
     validProperties(omEvents, 'super_agent_turn_result', {
@@ -1959,6 +2032,12 @@ test('review regressions: custom spatial model redaction, cleanup failure with c
     // Private spatial model and tampered receipt model NEVER leaked anywhere in any event
     assert.doesNotMatch(JSON.stringify(sent), /private-tenant-secret-3d-v9|private-custom-3d-model|tampered-secret-3d/);
 
+    // Cross-process active script receipt maps to REQUEST_IN_PROGRESS (distinct from IDEMPOTENCY_CONFLICT)
+    const inProgressRej = sent.filter(e => e.event === 'media_generation_rejected' && e.properties.rejection_reason === 'REQUEST_IN_PROGRESS');
+    assert.equal(inProgressRej.length, 1);
+    assert.equal(inProgressRej[0].properties.rejection_category, 'client_validation');
+    assert.equal(trackingError(new Error('REQUEST_IN_PROGRESS: pending in another process')), 'REQUEST_IN_PROGRESS');
+
     // Entry-level retry_rejected fired for all 3 entry validations
     const retryRej = sent.filter(e => e.event === 'media_generation_retry_rejected' && e.properties.job_id === failJob.id);
     assert.equal(retryRej.length, 3);
@@ -2398,4 +2477,361 @@ test('Multimodal failure attribution blind spots: AMR upstream codes, CONTENT_BL
 
   await gateway.close();
   tracking.close();
+}, false));
+
+test('Fix C + Fix E: capability_run option validation tags OPTIONS_INVALID and compatible audio enforces voice pre-queue with typed adapter backstop', () => fixture(async store => {
+  const { compatibleProvider } = await import('../gateway/compatible.ts');
+  const events: PendingEvent[] = [];
+  const tracking = createTracker({
+    registry: omEvents,
+    entrypoint: 'mcp',
+    enabled: true,
+    flushIntervalMs: 0,
+    send: async batch => { events.push(...batch); return 'accepted'; },
+  });
+  let providerCalls = 0;
+  const gateway = gatewayFor(store, tracking);
+  gateway.options.detect = async () => [];
+  gateway.options.fetcher = (async (input: string | URL) => {
+    providerCalls += 1;
+    const url = typeof input === 'string' ? input : input.toString();
+    if (url.endsWith('/audio/speech')) {
+      return new Response(Buffer.from('ID3mockmp3'), { status: 200, headers: { 'Content-Type': 'audio/mpeg' } });
+    }
+    throw new Error(`Unexpected fetch: ${url}`);
+  }) as typeof fetch;
+
+  const providerId = await gateway.connections.configure(null, {
+    label: 'Custom TTS',
+    protocol: 'openai',
+    baseUrl: 'https://tts.example.test/v1',
+    apiKey: 'sk-test-tts',
+    enabled: true,
+  });
+  await gateway.connections.saveModel(providerId, {
+    modelId: 'tts-1',
+    label: 'Custom TTS 1',
+    kind: 'audio',
+  });
+  await gateway.connections.saveModel(providerId, {
+    modelId: 'tts-default',
+    label: 'Custom TTS Default',
+    kind: 'audio',
+    defaults: { voice: 'alloy' },
+  });
+  const ttsModelKey = `${providerId}:tts-1`;
+  const ttsDefaultKey = `${providerId}:tts-default`;
+
+  try {
+    // 1) Missing voice via ModelGateway.submit rejects pre-queue as OPTIONS_INVALID with 0 jobs and 0 provider calls
+    await assert.rejects(() => gateway.submit({
+      modality: 'audio',
+      model: ttsModelKey,
+      mode: 'text-to-speech',
+      prompt: 'Hello world',
+      idempotencyKey: 'compat-audio-no-voice',
+      library: {},
+    }, undefined, { entrySurface: 'studio' }), /Voice ID is required/);
+    assert.equal((await gateway.listJobs()).length, 0);
+    assert.equal(providerCalls, 0);
+
+    // 2) Missing voice via capabilityRun (dryRun + live) throws error.code = 'OPTIONS_INVALID'; dryRun emits 0 telemetry, live records OPTIONS_INVALID
+    while (tracking.pending() > 0) await tracking.flush();
+    const countBeforeDryRun = events.length;
+    await assert.rejects(() => capabilityRun(store, {
+      action: 'run',
+      capabilityId: 'speech',
+      model: ttsModelKey,
+      requestId: 'compat-cap-dryrun',
+      prompt: 'Dry run speech',
+      dryRun: true,
+    }, tracking, 'mcp'), (err: any) => err?.code === 'OPTIONS_INVALID' && /Voice ID is required/.test(String(err?.message)));
+    while (tracking.pending() > 0) await tracking.flush();
+    assert.equal(events.length, countBeforeDryRun, 'dryRun must emit zero telemetry');
+
+    await assert.rejects(() => capabilityRun(store, {
+      action: 'run',
+      capabilityId: 'speech',
+      model: ttsModelKey,
+      requestId: 'compat-cap-live',
+      prompt: 'Live speech without voice',
+    }, tracking, 'mcp'), (err: any) => err?.code === 'OPTIONS_INVALID' && trackingError(err) === 'OPTIONS_INVALID' && /Voice ID is required/.test(String(err?.message)));
+    assert.equal((await gateway.listJobs()).length, 0);
+    assert.equal(providerCalls, 0);
+
+    // 2b) Live raw-model capabilityRun (no capabilityId) ALSO preserves error.code = 'OPTIONS_INVALID'
+    await assert.rejects(() => capabilityRun(store, {
+      action: 'run',
+      model: ttsModelKey,
+      modality: 'audio',
+      mode: 'text-to-speech',
+      requestId: 'compat-raw-live',
+      prompt: 'Raw model speech without voice',
+    }, tracking, 'mcp'), (err: any) => err?.code === 'OPTIONS_INVALID' && trackingError(err) === 'OPTIONS_INVALID' && /Voice ID is required/.test(String(err?.message)));
+    assert.equal((await gateway.listJobs()).length, 0);
+    assert.equal(providerCalls, 0);
+
+    // 3) Blank override over saved default rejects pre-queue as OPTIONS_INVALID
+    await assert.rejects(() => gateway.submit({
+      modality: 'audio',
+      model: ttsDefaultKey,
+      mode: 'text-to-speech',
+      prompt: 'Blank override',
+      parameters: { voice: '   ' },
+      idempotencyKey: 'compat-blank-override',
+      library: {},
+    }, undefined, { entrySurface: 'studio' }), (err: any) => err?.code === 'OPTIONS_INVALID' && /Invalid Voice ID: voice/.test(String(err?.message)));
+    assert.equal((await gateway.listJobs()).length, 0);
+
+    // 4) Named capability exact replay survives later removal of the model's saved default voice (Codex #2)
+    const capFirst = await capabilityRun(store, {
+      action: 'run',
+      capabilityId: 'speech',
+      model: ttsDefaultKey,
+      requestId: 'compat-cap-replay-default',
+      prompt: 'Speech with default voice',
+    }, tracking, 'mcp') as { job: { id: string; state: string } };
+    assert.equal(capFirst.job.state, 'queued');
+    // Remove saved default voice from tts-default, then resend the exact same capabilityRun request
+    await gateway.connections.saveModel(providerId, {
+      modelId: 'tts-default',
+      label: 'Custom TTS Default',
+      kind: 'audio',
+    });
+    const capReplay = await capabilityRun(store, {
+      action: 'run',
+      capabilityId: 'speech',
+      model: ttsDefaultKey,
+      requestId: 'compat-cap-replay-default',
+      prompt: 'Speech with default voice',
+    }, tracking, 'mcp') as { job: { id: string } };
+    assert.equal(capReplay.job.id, capFirst.job.id);
+    // Restore saved default voice for subsequent check
+    await gateway.connections.saveModel(providerId, {
+      modelId: 'tts-default',
+      label: 'Custom TTS Default',
+      kind: 'audio',
+      defaults: { voice: 'alloy' },
+    });
+
+    // 4b) Saved default voice & explicit voice both pass admission cleanly
+    const jobWithDefault = await gateway.submit({
+      modality: 'audio',
+      model: ttsDefaultKey,
+      mode: 'text-to-speech',
+      prompt: 'Uses saved default',
+      idempotencyKey: 'compat-saved-default',
+      library: {},
+    }, undefined, { entrySurface: 'studio' });
+    assert.equal(jobWithDefault.state, 'queued');
+
+    const jobWithExplicit = await gateway.submit({
+      modality: 'audio',
+      model: ttsModelKey,
+      mode: 'text-to-speech',
+      prompt: 'Uses explicit voice',
+      parameters: { voice: 'nova' },
+      idempotencyKey: 'compat-explicit-voice',
+      library: {},
+    }, undefined, { entrySurface: 'studio' });
+    assert.equal(jobWithExplicit.state, 'queued');
+
+    // 5) Legacy persisted job backstop runs in worker precheck BEFORE submitting/remote timing (Codex #5)
+    const progressPhases: string[] = [];
+    let legacyErr: unknown;
+    try {
+      await compatibleProvider.generate({
+        id: 'legacy-audio-job',
+        modality: 'audio',
+        prompt: 'Legacy queued audio',
+        model: { id: ttsModelKey, provider: providerId, modelId: 'tts-1', label: 'Custom TTS 1', modality: 'audio', mode: 'text-to-speech', source: 'custom' },
+        parameters: {},
+      } as any, {
+        key: 'sk-test-tts',
+        baseUrl: 'https://tts.example.test/v1',
+        fetcher: gateway.options.fetcher!,
+        signal: new AbortController().signal,
+        progress: async phase => { progressPhases.push(phase); },
+      });
+    } catch (err) {
+      legacyErr = err;
+    }
+    assert.ok(legacyErr instanceof Error);
+    assert.match(legacyErr.message, /Choose a voice in parameters\.voice/);
+    assert.deepEqual(progressPhases, [], 'voice check must run before progress("submitting")');
+    assert.equal(mediaGenerationError(legacyErr, 'precheck'), 'INVALID_REQUEST');
+    assert.equal(mediaGenerationErrorCategory('INVALID_REQUEST', 'byok_custom', legacyErr), 'client_validation');
+
+    // Full worker-level verification of legacy persisted job without voice: failure_phase='precheck', remote_ms=undefined, 0 provider calls
+    const legacyWorkerJobId = randomUUID();
+    const providerRevision = await gateway.connections.identity(providerId);
+    const providerOrigin = await gateway.connections.baseUrl(providerId);
+    const createdAt = Date.now();
+    await mkdir(path.join(gateway.root, 'jobs'), { recursive: true });
+    // Cancel earlier queued jobs so tick() only executes our legacy job fixture
+    await gateway.cancel(capFirst.job.id);
+    await gateway.cancel(jobWithDefault.id);
+    await gateway.cancel(jobWithExplicit.id);
+    await writeFile(path.join(gateway.root, 'jobs', `${legacyWorkerJobId}.json`), JSON.stringify({
+      id: legacyWorkerJobId,
+      saveToLibrary: true,
+      library: { createNew: true, assetId: randomUUID() },
+      state: 'queued',
+      phase: 'queued',
+      modality: 'audio',
+      prompt: 'Legacy queued speech without voice',
+      model: { id: ttsModelKey, provider: providerId, modelId: 'tts-1', label: 'Custom TTS 1', modality: 'audio', mode: 'text-to-speech', source: 'custom' },
+      providerOrigin,
+      providerRevision,
+      parameters: {},
+      requestHash: 'legacy-audio-hash',
+      createdAt,
+      updatedAt: createdAt,
+      attemptCreatedAt: createdAt,
+      attemptId: randomUUID(),
+      attemptNumber: 1,
+      attemptCount: 1,
+      attemptKind: 'initial',
+      telemetryRequestId: randomUUID(),
+      entrySurface: 'studio',
+      assets: [],
+    }));
+    await gateway.tick();
+    await Promise.all([...gateway.active.values()].map(task => task.done));
+    const finishedLegacy = await gateway.getJob(legacyWorkerJobId);
+    assert.equal(finishedLegacy.state, 'failed');
+    assert.equal(providerCalls, 0);
+
+    // 6) Route-level HTTP tests: /motion-api/generations (409) & /motion-api/phase1/call (409 conflicts + 400 OPTIONS_INVALID)
+    const httpServer = createServer((req, res) => {
+      void serverHandler(req, res, store, {
+        tracking,
+        runtimeRoot: store.directory,
+        studio: { alive: () => true } as any,
+      });
+    });
+    await new Promise<void>(resolve => httpServer.listen(0, '127.0.0.1', resolve));
+    const httpAddr = httpServer.address();
+    const httpPort = typeof httpAddr === 'object' && httpAddr ? httpAddr.port : 0;
+    const httpBase = `http://127.0.0.1:${httpPort}`;
+    const foreignProc = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], { stdio: 'ignore' });
+    const httpScriptId = 'opendesign-3d';
+    registerCapabilityScriptExecutor(httpScriptId, async () => {
+      throw new Error('Should not invoke script while foreign PID holds receipt');
+    });
+    try {
+      // 6a) /motion-api/generations conflicting requestId -> HTTP 409
+      const genConflict = await fetch(`${httpBase}/motion-api/generations`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: httpBase },
+        body: JSON.stringify({
+          modality: 'audio',
+          model: ttsModelKey,
+          mode: 'text-to-speech',
+          prompt: 'Different prompt on existing key',
+          parameters: { voice: 'nova' },
+          idempotencyKey: 'compat-explicit-voice',
+          library: {},
+        }),
+      });
+      assert.equal(genConflict.status, 409);
+      const genConflictBody = await genConflict.json() as { error: string };
+      assert.match(genConflictBody.error, /^REQUEST_ID_CONFLICT:/);
+
+      // 6b) /motion-api/phase1/call REQUEST_ID_CONFLICT -> HTTP 409 + code + applied:false
+      const p1Conflict = await fetch(`${httpBase}/motion-api/phase1/call`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: httpBase },
+        body: JSON.stringify({
+          name: 'openmotion_capability_run',
+          arguments: {
+            capabilityId: 'speech',
+            model: ttsModelKey,
+            requestId: 'compat-explicit-voice',
+            prompt: 'Different prompt via phase1',
+            parameters: { voice: 'nova' },
+          },
+        }),
+      });
+      assert.equal(p1Conflict.status, 409);
+      const p1ConflictBody = await p1Conflict.json() as { error: string; code?: string; applied?: unknown };
+      assert.equal(p1ConflictBody.code, 'REQUEST_ID_CONFLICT');
+      assert.equal(p1ConflictBody.applied, false);
+
+      // 6c) /motion-api/phase1/call REQUEST_IN_PROGRESS -> HTTP 409 + code
+      const library = new AssetLibrary(store);
+      const inProgReqId = 'req-http-in-progress';
+      const inProgHash = assetHash({
+        capabilityId: '3d-asset',
+        prompt: 'HTTP cross process',
+        options: { operation: 'auto', quality: 'hero-balanced', rigPreset: 'none' },
+        parameters: {},
+        assetId: null,
+        parentVersionId: null,
+        references: [],
+      });
+      const inProgPath = path.join(library.root, 'requests', `${assetHash(`script:${inProgReqId}`)}.json`);
+      await mkdir(path.dirname(inProgPath), { recursive: true });
+      await writeFile(inProgPath, JSON.stringify({
+        inputHash: inProgHash,
+        assetId: randomUUID(),
+        jobId: randomUUID(),
+        workerPid: foreignProc.pid,
+        status: 'pending',
+      }));
+      const p1InProg = await fetch(`${httpBase}/motion-api/phase1/call`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: httpBase },
+        body: JSON.stringify({
+          name: 'openmotion_capability_run',
+          arguments: {
+            capabilityId: '3d-asset',
+            requestId: inProgReqId,
+            prompt: 'HTTP cross process',
+          },
+        }),
+      });
+      assert.equal(p1InProg.status, 409);
+      const p1InProgBody = await p1InProg.json() as { code?: string; applied?: unknown };
+      assert.equal(p1InProgBody.code, 'REQUEST_IN_PROGRESS');
+      assert.equal(p1InProgBody.applied, false);
+
+      // 6d) /motion-api/phase1/call OPTIONS_INVALID (named capability AND raw model) -> HTTP 400 + code='OPTIONS_INVALID' + applied:false
+      for (const reqArgs of [
+        { capabilityId: 'speech', model: ttsModelKey, requestId: 'p1-opt-named', prompt: 'Named missing voice' },
+        { model: ttsModelKey, modality: 'audio', mode: 'text-to-speech', requestId: 'p1-opt-raw', prompt: 'Raw missing voice' },
+      ]) {
+        const p1Opt = await fetch(`${httpBase}/motion-api/phase1/call`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Origin: httpBase },
+          body: JSON.stringify({ name: 'openmotion_capability_run', arguments: reqArgs }),
+        });
+        assert.equal(p1Opt.status, 400);
+        const p1OptBody = await p1Opt.json() as { code?: string; applied?: unknown };
+        assert.equal(p1OptBody.code, 'OPTIONS_INVALID');
+        assert.equal(p1OptBody.applied, false);
+      }
+    } finally {
+      unregisterCapabilityScriptExecutor(httpScriptId);
+      foreignProc.kill('SIGKILL');
+      await new Promise<void>(resolve => httpServer.close(() => resolve()));
+    }
+
+    while (tracking.pending() > 0) await tracking.flush();
+    const legacyResult = events.find(e => e.event === 'media_generation_result' && e.properties.job_id === legacyWorkerJobId);
+    assert.ok(legacyResult, 'expected media_generation_result for legacy worker job');
+    assert.equal(legacyResult.properties.failure_phase, 'precheck');
+    assert.equal(legacyResult.properties.error_code, 'INVALID_REQUEST');
+    assert.equal(legacyResult.properties.error_category, 'client_validation');
+    assert.equal(legacyResult.properties.remote_ms, undefined);
+
+    const optRejected = events.filter(e => e.event === 'media_generation_rejected' && e.properties.rejection_reason === 'OPTIONS_INVALID');
+    assert.equal(optRejected.length, 6); // 1 submit + 1 cap live + 1 raw live + 1 blank override + 2 phase1 HTTP
+    assert.ok(optRejected.every(e => e.properties.rejection_category === 'client_validation'));
+    assert.equal(events.filter(e => e.event === 'media_generation_replayed').length, 1);
+    assert.equal(events.filter(e => e.event === 'media_generation_submitted').length, 3);
+  } finally {
+    await gateway.close();
+    tracking.close();
+  }
 }, false));

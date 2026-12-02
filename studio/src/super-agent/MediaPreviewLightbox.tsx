@@ -7,7 +7,6 @@ import {
   useMemo,
   useRef,
   useState,
-  type KeyboardEvent,
   type RefObject,
   type SyntheticEvent,
 } from 'react';
@@ -334,34 +333,39 @@ export function MediaPreviewLightbox({
     setZoom(prev => Math.min(LIGHTBOX_ZOOM_MAX, Number((prev + LIGHTBOX_ZOOM_STEP).toFixed(2))));
   }, []);
 
-  const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    const target = event.target as HTMLElement | null;
-    if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) {
-      return;
-    }
-    if (hasGalleryNav && event.key === 'ArrowLeft') {
-      event.preventDefault();
-      stepIndex(-1);
-      return;
-    }
-    if (hasGalleryNav && event.key === 'ArrowRight') {
-      event.preventDefault();
-      stepIndex(1);
-      return;
-    }
-    if (isImage && !failed) {
-      if (event.key === '+' || event.key === '=') {
-        event.preventDefault();
-        zoomIn();
-      } else if (event.key === '-') {
-        event.preventDefault();
-        zoomOut();
-      } else if (event.key === '0') {
-        event.preventDefault();
-        setZoom(1);
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) {
+        return;
       }
-    }
-  };
+      if (hasGalleryNav && event.key === 'ArrowLeft') {
+        event.preventDefault();
+        stepIndex(-1);
+        return;
+      }
+      if (hasGalleryNav && event.key === 'ArrowRight') {
+        event.preventDefault();
+        stepIndex(1);
+        return;
+      }
+      if (isImage && !failed) {
+        if (event.key === '+' || event.key === '=') {
+          event.preventDefault();
+          zoomIn();
+        } else if (event.key === '-') {
+          event.preventDefault();
+          zoomOut();
+        } else if (event.key === '0') {
+          event.preventDefault();
+          setZoom(1);
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, { capture: true });
+    return () => window.removeEventListener('keydown', onKeyDown, { capture: true });
+  }, [failed, hasGalleryNav, isImage, open, stepIndex, zoomIn, zoomOut]);
 
   const zoomedImgStyle = isImage && zoom !== 1
     ? baseSize
@@ -377,20 +381,21 @@ export function MediaPreviewLightbox({
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
-        <Dialog.Backdrop className="om-sa-lightbox-backdrop" />
+        <Dialog.Backdrop forceRender className="om-sa-lightbox-backdrop" />
         <Dialog.Popup
           data-feedback-modal
+          initialFocus={false}
           className="om-sa-lightbox-popup"
           aria-label={activeItem.title}
-          onKeyDown={handleKeyDown}
         >
           <div className="om-sa-lightbox-head">
             <div className="om-sa-lightbox-title">
               <Dialog.Title className="om-sa-lightbox-heading">{activeItem.title}</Dialog.Title>
-              <span className="om-sa-lightbox-sub">
-                {subtitle}
-                {hasGalleryNav ? ` · ${safeIndex + 1} / ${items.length}` : ''}
-              </span>
+              {subtitle && (
+                <span className="om-sa-lightbox-sub">
+                  {subtitle}
+                </span>
+              )}
             </div>
 
             <div className="om-sa-lightbox-actions">

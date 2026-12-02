@@ -7,15 +7,45 @@ import { fileURLToPath } from 'node:url';
 import { checkTransport } from '../scripts/check-installed-mcp.mjs';
 import { installedTool } from '../scripts/mcp-client.mjs';
 import { VERSION } from '../preview.ts';
+import { OPENDESIGN_KERNEL_TOOLS } from '../shared/opendesign-kernel-tools.ts';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
-test('packaged relative cwd launches exactly as the Codex host resolves it, without placeholder substitution', async () => {
-  const config = JSON.parse(await readFile(new URL('../.mcp.json', import.meta.url), 'utf8')).mcpServers.openmotion;
-  assert.equal(config.cwd, '.'); assert.ok(!JSON.stringify(config).includes('${'));
-  const resolved = { enabled: true, transport: { ...config, cwd: path.resolve(root, config.cwd) } };
-  const checked = checkTransport(resolved, VERSION);
-  for (const name of ['openmotion_create_project', 'openmotion_open_preview', 'openmotion_edit_project', 'openmotion_import_assets', 'openmotion_list_versions', 'openmotion_restore_version', 'openmotion_export_request', 'openmotion_export_cancel']) assert.ok(checked.tools.includes(name));
+function cleanKernelEnv() {
+  const env = { ...process.env };
+  delete env.OPENDESIGN_MCP_KERNEL;
+  return env;
+}
 
+test('packaged relative cwd launches Kernel v2 by default as resolved by hosts, without placeholder substitution', async () => {
+  const config = JSON.parse(await readFile(new URL('../.mcp.json', import.meta.url), 'utf8')).mcpServers.openmotion;
+  assert.equal(config.cwd, '.');
+  assert.equal(config.env?.OPENDESIGN_MCP_KERNEL, 'v2');
+  assert.ok(Array.isArray(config.env_vars) && !config.env_vars.includes('OPENDESIGN_MCP_KERNEL'),
+    '.mcp.json must not duplicate OPENDESIGN_MCP_KERNEL in both env and env_vars');
+  assert.ok(!JSON.stringify(config).includes('${'));
+  const resolved = { enabled: true, transport: { ...config, cwd: path.resolve(root, config.cwd) } };
+  const checked = checkTransport(resolved, VERSION, { env: cleanKernelEnv() });
+  assert.deepEqual(checked.tools, OPENDESIGN_KERNEL_TOOLS.map(tool => tool.name));
+  assert.ok(checked.tools.every((name: string) => name.startsWith('opendesign_')));
+});
+
+test('.mcp.json keeps explicit env authoritative over shell overrides and supports legacy rollback via explicit transport env', async () => {
+  const config = JSON.parse(await readFile(new URL('../.mcp.json', import.meta.url), 'utf8')).mcpServers.openmotion;
+  const resolved = { enabled: true, transport: { ...config, cwd: path.resolve(root, config.cwd) } };
+  // Preflight must match hosts where explicit transport.env wins over outer shell values.
+  const withShellLegacy = checkTransport(resolved, VERSION, { env: { ...cleanKernelEnv(), OPENDESIGN_MCP_KERNEL: 'legacy' } });
+  assert.deepEqual(withShellLegacy.tools, OPENDESIGN_KERNEL_TOOLS.map(tool => tool.name));
+
+  // Switching a .mcp.json host to legacy sets env.OPENDESIGN_MCP_KERNEL explicitly.
+  const viaTransportEnv = checkTransport(
+    { enabled: true, transport: { ...config, cwd: path.resolve(root, config.cwd), env: { ...config.env, OPENDESIGN_MCP_KERNEL: 'legacy' } } },
+    VERSION,
+    { env: cleanKernelEnv() },
+  );
+  for (const name of ['openmotion_create_project', 'openmotion_open_preview', 'openmotion_edit_project', 'openmotion_import_assets', 'openmotion_list_versions', 'openmotion_restore_version', 'openmotion_export_request', 'openmotion_export_cancel']) {
+    assert.ok(viaTransportEnv.tools.includes(name), `missing legacy tool ${name}`);
+  }
+  assert.ok(!viaTransportEnv.tools.includes('opendesign_discover'));
 });
 test('installation check catches the exact installed placeholder bug before reporting success', () => {
   assert.throws(() => checkTransport({ enabled: true, transport: { type: 'stdio', command: 'node',

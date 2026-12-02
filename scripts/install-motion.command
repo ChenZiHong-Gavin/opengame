@@ -1,6 +1,7 @@
 #!/bin/bash
 # Run from a normal user terminal. Only registers OpenMotion; does not restart Codex.
 set -euo pipefail
+export OPENDESIGN_MCP_KERNEL="${OPENDESIGN_MCP_KERNEL:-v2}"
 
 openmotion_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 openmotion_logs="$openmotion_root/.artifacts/install"
@@ -75,7 +76,9 @@ openmotion_stage mcp-preflight node "$openmotion_root/scripts/check-installed-mc
 
 # The primary Skill is a separate official Skills CLI installation. Failure must
 # not invalidate the runtime/plugin or prevent the maintained onboarding.
-openmotion_skill_ref="$(git -C "$openmotion_root" rev-parse HEAD 2>/dev/null || printf main)"
+# Pin HEAD only when this checkout's origin targets nexu-io/openmotion; cross-repo
+# checkouts (such as nexu-io/opengame) default to main so the ref exists upstream.
+openmotion_skill_ref="$(node --experimental-strip-types "$openmotion_root/scripts/install-public-skill.ts" --resolve-ref "$openmotion_root" 2>/dev/null || printf main)"
 openmotion_stage public-skill node --experimental-strip-types "$openmotion_root/scripts/install-public-skill.ts" codex "$openmotion_skill_ref" || true
 
 openmotion_stage onboarding node --experimental-strip-types "$openmotion_root/scripts/install-onboarding.mjs" "$openmotion_root" --summary

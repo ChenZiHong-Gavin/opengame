@@ -7,7 +7,7 @@ import { studioEvents } from '../../../tracking/events.ts';
 import { validProperties } from '../../../tracking/core.ts';
 import { attributedEntryId, currentProductId } from '../../../shared/product-identity';
 import { BlackFridayTopBanner, resetBlackFridayImpression } from './BlackFridayTopBanner';
-import { ExploreBlackFridayHero } from './ExploreBlackFridayHero';
+import { ExploreBlackFridayHero, resolveExploreHeroCopy } from './ExploreBlackFridayHero';
 import campaignUi from '../i18n/campaign-ui.json';
 import { BLACK_FRIDAY_ENDS_AT, BLACK_FRIDAY_HERO_ENDS_AT, BLACK_FRIDAY_HERO_STARTS_AT, BLACK_FRIDAY_STARTS_AT, bannerDismissedToday, blackFridayActive, blackFridayHeroActive, campaignPricingUrl, dismissBannerToday, readBlackFridayCountdown, resetBannerDismissal } from './campaignAttribution';
 import { PricingEntry } from './PricingEntry';
@@ -260,13 +260,41 @@ it('localizes the Explore Black Friday hero across all 10 non-English locales wi
     const messages = campaignUi[locale];
     act(() => root.render(<I18nProvider key={locale} initialLocale={locale}><ExploreBlackFridayHero /></I18nProvider>));
     const section = container.querySelector('section[data-bf-hero]')!;
-    expect(section.getAttribute('aria-label')).toBe(messages['Black Friday flagship image 7 days unlimited hero']);
+    expect(section.getAttribute('aria-label')).toBe(messages[currentProductId() === 'opengame' ? 'Black Friday game assets 7 days unlimited hero' : 'Black Friday flagship image 7 days unlimited hero']);
     expect(section.getAttribute('data-script')).toBe(locale === 'zh-CN' ? 'zh' : (locale === 'ja' || locale === 'ko') ? 'cjk' : 'latin');
-    expect(container.textContent).toContain(messages['Flagship Image · 7 Days Unlimited']);
+    expect(container.textContent).toContain(currentProductId() === 'opengame' ? 'GamesUnlimited' : '7 DaysUnlimited');
+    expect(container.textContent).toContain(messages['Unlimited GPT Image 2.0, Nano Banana 2 & Seedream 5.5']);
     expect(container.textContent).toContain(messages['Claim 50% Off']);
-    expect(container.textContent).toContain(messages['Annual Pro & Max']);
-    expect(container.textContent).toContain(messages['API Supported']);
-    expect(container.textContent).toContain(messages['Up to 50% off annual']);
+    if (currentProductId() === 'opengame') {
+      expect(container.textContent).toContain(messages['Unlimited game characters, scenes & props for 7 days']);
+      expect(container.textContent).toContain(messages['Unlimited DeepSeek V4.1 Flash']);
+      expect(container.textContent).not.toContain(messages['Go Pro & Go Max only · images need annual']);
+    } else {
+      expect(container.textContent).toContain(messages['Unlimited DeepSeek V4.1 Flash']);
+      expect(container.textContent).toContain(messages['Go Pro & Go Max only · images need annual']);
+      expect(container.textContent).toContain(messages['Up to 50% off annual']);
+    }
+  }
+});
+
+it('frames the Explore hero around game making in OpenGame and keeps the model-led copy in OpenMotion', () => {
+  const t = ((key: string) => key) as Parameters<typeof resolveExploreHeroCopy>[0];
+  const game = resolveExploreHeroCopy(t, 'opengame');
+  expect(`${game.serifLead} ${game.serifItalic}`).toBe('Games Unlimited');
+  expect(game.sectionLabel).toBe('Black Friday game assets 7 days unlimited hero');
+  expect(game.cnHeadline).toBe('Unlimited game characters, scenes & props for 7 days');
+  expect(game.modalities).toEqual([
+    'Unlimited GPT Image 2.0, Nano Banana 2 & Seedream 5.5',
+    'Unlimited DeepSeek V4.1 Flash',
+  ]);
+  expect(game.offerNote).toBe('');
+  const motion = resolveExploreHeroCopy(t, 'openmotion');
+  expect(motion.cnHeadline).toBe('Unlimited GPT Image 2.0, Nano Banana 2 & Seedream 5.5');
+  expect(motion.modalities).toEqual(['Unlimited DeepSeek V4.1 Flash', 'Go Pro & Go Max only · images need annual']);
+  expect(motion.offerNote).toBe('Up to 50% off annual');
+  expect(`${motion.serifLead} ${motion.serifItalic}`).toBe('7 Days Unlimited');
+  for (const copy of [game, motion]) {
+    expect(JSON.stringify(copy)).not.toMatch(/MAGI|Pro & Max\b/);
   }
 });
 

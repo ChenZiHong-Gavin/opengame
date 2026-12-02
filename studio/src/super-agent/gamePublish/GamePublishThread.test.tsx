@@ -6,6 +6,16 @@ import { I18nProvider } from '../../i18n/I18n';
 import { GamePublishPanel } from './GamePublishPanel';
 import { gamePublishActions, gamePublishSessionFor, resetGamePublishStore } from './gamePublishStore';
 
+const sentEvents = vi.hoisted(() => [] as Array<{ event: string; properties: Record<string, unknown> }>);
+vi.mock('../../motion/reporting', async importOriginal => {
+  const actual = await importOriginal<typeof import('../../motion/reporting')>();
+  return {
+    ...actual,
+    send: vi.fn((event: string, properties: Record<string, unknown>) => {
+      sentEvents.push({ event, properties });
+    }),
+  };
+});
 const handoff = vi.fn();
 vi.mock('../../motion/superAgentHandoff', () => ({ queueSuperAgentHandoff: (payload: unknown) => handoff(payload) }));
 const startBgTask = vi.fn();
@@ -37,16 +47,20 @@ vi.mock('./wechatClient', async importOriginal => ({
   ...(await importOriginal<typeof import('./wechatClient')>()),
   wechatClient: wx,
 }));
+const authMock = vi.hoisted(() => ({
+  state: 'signed-out' as 'signed-in' | 'signed-out',
+  startSignIn: vi.fn(),
+}));
 vi.mock('../../motion/AccountSettings', () => ({
-  useAccountSummary: () => ({ account: { state: 'signed-out' }, error: null }),
+  useAccountSummary: () => ({ account: { state: authMock.state }, error: null }),
 }));
 vi.mock('./useOpenDesignPublishSignIn', () => ({
   useOpenDesignPublishSignIn: () => ({
-    account: { state: 'signed-out' },
-    signedIn: false,
+    account: { state: authMock.state },
+    signedIn: authMock.state === 'signed-in',
     authorizing: false,
     signingIn: false,
-    startSignIn: vi.fn(),
+    startSignIn: authMock.startSignIn,
   }),
 }));
 
@@ -62,6 +76,7 @@ describe('GamePublish right-panel consolidation', () => {
   let root: ReturnType<typeof createRoot>;
 
   beforeEach(() => {
+    sentEvents.length = 0;
     resetGamePublishStore();
     handoff.mockReset();
     startBgTask.mockReset();
@@ -73,6 +88,8 @@ describe('GamePublish right-panel consolidation', () => {
     deleteChat.mockResolvedValue({ ok: true });
     for (const fn of Object.values(wx)) fn.mockReset();
     wx.listCredentials.mockResolvedValue({ saved: [] });
+    authMock.state = 'signed-out';
+    authMock.startSignIn.mockReset();
     host = document.createElement('div');
     document.body.append(host);
     root = createRoot(host);
@@ -519,7 +536,11 @@ describe('GamePublish right-panel consolidation', () => {
     expect(host.textContent).toContain('Est. 1–5 min');
     expect(startBgTask).toHaveBeenCalledWith(expect.objectContaining({
       title: '__opengame_publish_bg__:wechat-port:wx-big',
+      hiddenInstructions: expect.stringContaining('## Port a web game to a WeChat Mini Game'),
     }));
+    const firstPortPrompt = String(startBgTask.mock.calls[0]?.[0]?.hiddenInstructions ?? '');
+    expect(firstPortPrompt).not.toContain('One step per message');
+    expect(firstPortPrompt).not.toContain('Choose the .key file');
 
     // Round 1 ends still oversized: automatically starts round 2 without user clicking Retry.
     await act(async () => {
@@ -574,5 +595,294 @@ describe('GamePublish right-panel consolidation', () => {
     expect(stopChat).toHaveBeenCalledWith('temp-port-cancel');
     expect(deleteChat).toHaveBeenCalledWith('temp-port-cancel');
     expect(gamePublishSessionFor('game:wx-big')?.wechat?.busyAction).toBeUndefined();
+  });
+
+  it('renders a single live play-stats surface and routes share CTA cleanly for stopped and signed-out states', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (url.includes('/web-publish/game/') && method === 'GET') {
+        return new Response(JSON.stringify({
+          targetKind: 'game',
+          targetId: 'stats-game',
+          projectId: 'stats-game',
+          title: 'Neon Runner',
+          accountSignedIn: true,
+          accountState: 'signed-in',
+          freshness: 'fresh',
+          fileCount: 2,
+          totalBytes: 1024,
+          bundledAssetCount: 0,
+          entryPath: 'index.html',
+          publications: [],
+          deployments: [],
+          active: {
+            schemaVersion: 1,
+            targetKind: 'game',
+            targetId: 'stats-game',
+            cloudProjectId: 'cp-1',
+            projectId: 'stats-game',
+            filePath: 'index.html',
+            entryPath: 'index.html',
+            name: 'Neon Runner',
+            workspaceId: 'ws-1',
+            ownerMemberId: 'm-1',
+            resourceId: 'res-1',
+            sourceFileId: 'sf-1',
+            sourceKey: 'sk-1',
+            slug: 'slug-1',
+            version: 1,
+            versionId: 'v-1',
+            status: 'published',
+            url: 'https://open-design.app/artifact/cp-1/slug-1?kind=game',
+            publishedAt: Date.now(),
+            updatedAt: Date.now(),
+            fileCount: 2,
+            totalBytes: 1024,
+            contentFingerprint: 'fp-1',
+            sourceRevision: '1',
+            stats: {
+              plays: 42,
+              uniquePlayers: 19,
+              last7dPlays: 12,
+              last7dUniquePlayers: 8,
+              avgDurationSec: 95,
+              mobileRatio: 0.5,
+              errorCount: 0,
+              lastPlayedAt: Date.now(),
+              updatedAt: Date.now(),
+            },
+            statsFetchedAt: Date.now(),
+          },
+        }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      if (url.includes('/web-publish/game/') && method === 'POST') {
+        return new Response(JSON.stringify({
+          ok: true,
+          updated: true,
+          url: 'https://open-design.app/artifact/cp-1/slug-1?kind=game',
+          publication: { status: 'published', url: 'https://open-design.app/artifact/cp-1/slug-1?kind=game' },
+        }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      return new Response('missing', { status: 404, statusText: method });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    // 1. Live published state: GameShareStatsCard is the single stats surface (no duplicate WebPublishStatsStrip).
+    authMock.state = 'signed-in';
+    gamePublishActions.open({
+      artifactId: 'game:stats-game',
+      chatId: 'chat-1',
+      gameId: 'stats-game',
+      gameTitle: 'Neon Runner',
+      link: { targetId: 'stats-game', title: 'Neon Runner' },
+    });
+    await act(async () => {
+      root.render(
+        <I18nProvider initialLocale="en">
+          <GamePublishPanel artifactId="game:stats-game" />
+        </I18nProvider>,
+      );
+      await settle();
+    });
+    expect(host.querySelectorAll('[data-testid="game-share-stats-card"]')).toHaveLength(1);
+    expect(host.querySelector('[data-testid="web-publish-stats"]')).toBeNull();
+    expect(host.querySelector('[data-testid="web-publish-stats-empty"]')).toBeNull();
+    expect(host.querySelector('[data-testid="game-share-kpi-plays"]')?.textContent).toContain('42');
+    // Opening the panel performs a single status read for the card rather than duplicate reads in OpenDesignChoice.
+    expect(fetchMock.mock.calls.filter(([u, init]) => String(u).includes('/web-publish/game/') && (init?.method ?? 'GET').toUpperCase() === 'GET')).toHaveLength(1);
+    expect(host.textContent).toContain('Live on OpenDesign');
+
+    // 2. Stopped share with onOpenShare provided: clicking CTA delegates to onOpenShare (Share popover) instead of firing publish.
+    const onOpenShare = vi.fn();
+    const stoppedStatus = {
+      targetKind: 'game' as const,
+      targetId: 'stats-game',
+      projectId: 'stats-game',
+      title: 'Neon Runner',
+      accountSignedIn: true,
+      accountState: 'signed-in' as const,
+      freshness: 'fresh' as const,
+      fileCount: 2,
+      totalBytes: 1024,
+      bundledAssetCount: 0,
+      entryPath: 'index.html',
+      publications: [],
+      deployments: [],
+      active: {
+        schemaVersion: 1 as const,
+        targetKind: 'game' as const,
+        targetId: 'stats-game',
+        cloudProjectId: 'cp-1',
+        projectId: 'stats-game',
+        filePath: 'index.html',
+        entryPath: 'index.html',
+        name: 'Neon Runner',
+        workspaceId: 'ws-1',
+        ownerMemberId: 'm-1',
+        resourceId: 'res-1',
+        sourceFileId: 'sf-1',
+        sourceKey: 'sk-1',
+        slug: 'slug-1',
+        version: 1,
+        versionId: 'v-1',
+        status: 'stopped' as const,
+        url: 'https://open-design.app/artifact/cp-1/slug-1?kind=game',
+        publishedAt: Date.now(),
+        updatedAt: Date.now(),
+        fileCount: 2,
+        totalBytes: 1024,
+        contentFingerprint: 'fp-1',
+        sourceRevision: '1',
+      },
+    };
+    fetchMock.mockClear();
+    await act(async () => {
+      root.render(
+        <I18nProvider initialLocale="en">
+          <GamePublishPanel
+            artifactId="game:stats-game"
+            shareStatus={stoppedStatus}
+            onShareStatusChange={vi.fn()}
+            onOpenShare={onOpenShare}
+          />
+        </I18nProvider>,
+      );
+      await settle();
+    });
+    const stoppedCard = host.querySelector('[data-testid="game-share-stats-card"]') as HTMLElement;
+    expect(stoppedCard?.getAttribute('data-state')).toBe('stopped');
+    expect(stoppedCard?.textContent).toContain('Resume existing link');
+    // Stopped shares must not be labeled as live in OpenDesignChoice.
+    expect(host.textContent).not.toContain('Live on OpenDesign');
+    const openShareCta = stoppedCard.querySelector('button.om-game-share-card-cta') as HTMLButtonElement;
+    expect(openShareCta).toBeTruthy();
+    await act(async () => openShareCta.click());
+    expect(onOpenShare).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls.some(([u, init]) => String(u).includes('/web-publish/game/') && (init?.method ?? 'GET').toUpperCase() === 'POST')).toBe(false);
+
+    // 3. Standalone stopped share without onOpenShare: resumes with deployMode: 'resume' rather than 'publish'.
+    await act(async () => {
+      root.render(
+        <I18nProvider initialLocale="en">
+          <GamePublishPanel
+            artifactId="game:stats-game"
+            shareStatus={stoppedStatus}
+            onShareStatusChange={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+      await settle();
+    });
+    const resumeCta = host.querySelector('[data-testid="game-share-stats-card"] button.om-game-share-card-cta') as HTMLButtonElement;
+    await act(async () => {
+      resumeCta.click();
+      await settle();
+    });
+    const publishCall = fetchMock.mock.calls.find(([u, init]) => String(u).includes('/web-publish/game/') && (init?.method ?? 'GET').toUpperCase() === 'POST');
+    expect(publishCall).toBeTruthy();
+    expect(JSON.parse(String(publishCall?.[1]?.body))).toMatchObject({ deployMode: 'resume' });
+
+    // 4. Standalone signed-out state without onOpenShare: triggers sign-in flow instead of failing publish.
+    authMock.state = 'signed-out';
+    authMock.startSignIn.mockClear();
+    fetchMock.mockClear();
+    await act(async () => {
+      root.render(
+        <I18nProvider initialLocale="en">
+          <GamePublishPanel
+            artifactId="game:stats-game"
+            shareStatus={{ ...stoppedStatus, accountSignedIn: false, accountState: 'signed-out', active: null }}
+            onShareStatusChange={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+      await settle();
+    });
+    const signInCta = host.querySelector('[data-testid="game-share-stats-card"] button.om-game-share-card-cta') as HTMLButtonElement;
+    await act(async () => signInCta.click());
+    expect(authMock.startSignIn).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls.some(([u, init]) => String(u).includes('/web-publish/game/') && (init?.method ?? 'GET').toUpperCase() === 'POST')).toBe(false);
+  });
+
+  it('passes resolved accountState to copy_link events from PlatformStepControls and CompactLink', async () => {
+    const shareUrl = 'https://open-design.app/artifact/p1/tg-slug?kind=game';
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      if (String(url).includes('/web-publish/game/') && (init?.method ?? 'GET').toUpperCase() === 'POST') {
+        return new Response(JSON.stringify({ url: shareUrl, updated: true, publication: { status: 'published', url: shareUrl } }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify({
+        targetKind: 'game',
+        targetId: 'tg-game',
+        projectId: 'tg-game',
+        accountSignedIn: true,
+        accountState: 'signed-in',
+        freshness: 'fresh',
+        fileCount: 2,
+        totalBytes: 1024,
+        bundledAssetCount: 0,
+        publications: [],
+        deployments: [],
+        active: null,
+      }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }));
+
+    authMock.state = 'signed-in';
+    gamePublishActions.open({
+      artifactId: 'game:tg',
+      chatId: 'chat-1',
+      gameId: 'tg-game',
+      gameTitle: 'TG Runner',
+      link: { targetId: 'tg-game', filePath: 'index.html', title: 'TG Runner' },
+    });
+    gamePublishActions.choose('game:tg', 'telegram', { signedIn: true });
+    await settle();
+
+    await act(async () => {
+      root.render(
+        <I18nProvider initialLocale="en">
+          <GamePublishPanel artifactId="game:tg" />
+        </I18nProvider>,
+      );
+      await settle();
+    });
+
+    // Step 1 renders CompactLink inside LinkStepBody.
+    const step1Copy = [...host.querySelectorAll('button')].find(btn => btn.textContent?.includes('Copy link')) as HTMLButtonElement | undefined;
+    expect(step1Copy).toBeTruthy();
+    await act(async () => {
+      step1Copy!.click();
+      await settle();
+    });
+
+    // Advance to Step 2 where ActiveStepCard renders the reusable Telegram Copy link button.
+    await act(async () => {
+      gamePublishActions.completeStep('game:tg');
+      await settle();
+    });
+    const step2Copy = host.querySelector('button.om-gp-help-btn') as HTMLButtonElement | null;
+    expect(step2Copy?.textContent).toContain('Copy link');
+    await act(async () => {
+      step2Copy!.click();
+      await settle();
+    });
+
+    const copyEvents = sentEvents.filter(entry => entry.event === 'web_publish_result' && entry.properties.action === 'copy_link');
+    expect(copyEvents).toHaveLength(2);
+    for (const entry of copyEvents) {
+      expect(entry.properties).toMatchObject({
+        publish_target: 'game',
+        action: 'copy_link',
+        outcome: 'success',
+        copied: true,
+        account_state: 'signed_in',
+        is_guest: false,
+      });
+    }
   });
 });

@@ -4,7 +4,6 @@ import { createRoot } from 'react-dom/client';
 import { describe, expect, it, vi } from 'vitest';
 import { CURATED_TOP_EARNING_ORDER, type GameCard, type GameGenre } from '../../../../shared/game-contract';
 import {
-  buildCuratedSurpriseCoverUrls,
   buildRoundFeedSeed,
   computeSeededLikeBaseline,
   formatFeedLikeCount,
@@ -50,7 +49,7 @@ function makeGame(
 }
 
 describe('gameFeedEngine', () => {
-  it('merges live catalog cleanly, filters non-embeddable external & unready drafts, and builds covers', () => {
+  it('merges the live catalog and filters non-embeddable games and unready drafts', () => {
     const live = [
       makeGame('zuma-marble', { tags: ['TOP赚钱'], cover: '/api/games/zuma-marble/play/cover.png' }),
       makeGame('draft-game', { source: 'mine', status: 'draft' }),
@@ -96,7 +95,6 @@ describe('gameFeedEngine', () => {
     expect(pool.totalCount).toBe(4);
     expect(pool.byId.get('zuma-marble')?.isTopEarning).toBe(true);
     expect(pool.byId.get('zuma-marble')?.featured).toBe(true);
-    expect(buildCuratedSurpriseCoverUrls(pool, 3)).toHaveLength(3);
   });
 
   it('produces deterministic sequences for the same seed and distinct sequences across rounds/salts', () => {

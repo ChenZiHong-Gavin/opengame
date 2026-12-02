@@ -1045,8 +1045,9 @@ export function SupportingAssetLightbox({
   return (
     <Dialog.Root open onOpenChange={open => { if (!open) onClose(); }}>
       <Dialog.Portal>
-        <Dialog.Backdrop className="om-sa-lightbox-backdrop" />
+        <Dialog.Backdrop forceRender className="om-sa-lightbox-backdrop" />
         <Dialog.Popup
+          data-feedback-modal
           initialFocus={false}
           className={`om-sa-lightbox-popup${artifact.kind === 'asset-3d' ? ' om-sa-lightbox-popup--3d' : artifact.kind === 'asset-audio' ? ' om-sa-lightbox-popup--audio' : ''}`}
           aria-label={artifact.title}

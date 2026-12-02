@@ -14,6 +14,7 @@ import { OpenDesignLoadingMark } from '../../components/ui/OpenDesignLoadingMark
 import { useI18n } from '../../i18n/I18n';
 import { RemixIcon } from '../../icons/RemixIcons';
 import { useDeferredIframeSource } from '../../utils/useDeferredIframeSource';
+import { warmExternalGameOrigins } from './externalPlayableGames';
 import { postGameAudioState, type GameAudioPref } from './gameAudioPref';
 import {
   coverUrl,
@@ -29,7 +30,7 @@ import type { FeedTransitionDirection } from './gameFeedEngine';
 
 const POSTER_PROGRESS_DELAY_MS = 220;
 const QUICK_SKIP_DELAY_MS = 3000;
-const EXTERNAL_REVEAL_TIMEOUT_MS = 3500;
+const EXTERNAL_REVEAL_TIMEOUT_MS = 800;
 const LOCAL_SLOW_HINT_MS = 5000;
 const STALLED_ESCALATION_MS = 8000;
 const DOWNLOAD_STALL_GAP_MS = 6000;
@@ -337,7 +338,10 @@ function GameFeedWarmSlot({
       : (loadedIdentity === frameIdentity && effectiveStalled && !isFailed));
   const frameReady = posterDismissed && !isFailed;
   const backgroundLoading = isActive && posterDismissed && !frameLoaded && !isFailed;
-  const showSlowBar = backgroundLoading && dismissedSlowBarAttempt !== attemptIdentity;
+  const showSlowBar =
+    backgroundLoading
+    && (!game.external || quickSkipReady)
+    && dismissedSlowBarAttempt !== attemptIdentity;
   const isDownloadingBundle =
     isActive
     && isLocalServiceGame
@@ -781,6 +785,14 @@ export function GameFeedFramePool({
     onActiveBackgroundLoadingChange?.(false);
     onActiveLoadedChange?.(false);
   }, [onActiveBackgroundLoadingChange, onActiveLoadedChange]);
+
+  // Preconnect upcoming external H5 hosts so swiping skips DNS + TLS handshake latency.
+  useEffect(() => {
+    const upcoming = [activeGame, nextGame, ...(nextGames ?? [])];
+    for (const candidate of upcoming) {
+      if (candidate?.external?.embeddable) warmExternalGameOrigins(candidate.external.url);
+    }
+  }, [activeGame, nextGame, nextGames]);
 
   const [warmState, setWarmState] = useState<{ activeId: string; stage: 0 | 1 | 2 }>(() => ({
     activeId: activeGame.id,

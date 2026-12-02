@@ -1,14 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import path from 'node:path';
-import { mkdir, writeFile, readFile, symlink, stat } from 'node:fs/promises';
+import { chmod, mkdir, writeFile, readFile, rm, symlink, stat } from 'node:fs/promises';
 import { fixture } from './fixtures.ts';
 import { transport } from './http.ts';
 import { execute, pluginRoot } from '../hyperframes.ts';
 import { verificationBinaries } from '../scripts/verify-export.ts';
 import { AssetLibrary, assetHash } from '../gateway/asset-library.ts';
 import { audioAssetTitle, classifyAudioKind } from '../shared/audio-kind.ts';
-import { probeLibraryMedia } from '../gateway/asset-probe.ts';
+import { probeLibraryMedia, resetMediaRuntimeCacheForTest } from '../gateway/asset-probe.ts';
+import { clearLearnedOpenDesignUploadLimits } from '../gateway/reference-upload.ts';
+import { OPEN_DESIGN_LEGACY_UPLOAD_LIMIT_BYTES } from '../shared/asset-limits.ts';
 import { ModelGateway, gatewayFor } from '../gateway/service.ts';
 import { assetOperation } from '../gateway/asset-operations.ts';
 import { AssetConversations, type AssetAgentRpc } from '../gateway/asset-chat.ts';
@@ -35,6 +38,7 @@ test('media download names preserve Unicode and keep version suffixes within por
 
 test('missing media tools reject library generation before invoking the model and preserve idempotency', () => fixture(async store => {
   const original = process.env.HYPERFRAMES_FFPROBE_PATH;
+  resetMediaRuntimeCacheForTest();
   process.env.HYPERFRAMES_FFPROBE_PATH = path.join(store.directory, 'missing-ffprobe');
   let calls = 0;
   const gateway = new ModelGateway(store, { detect: agents, codex: async () => { calls++; return Buffer.alloc(0); } });
@@ -50,6 +54,468 @@ test('missing media tools reject library generation before invoking the model an
   } finally {
     await gateway.close();
     if (original === undefined) delete process.env.HYPERFRAMES_FFPROBE_PATH; else process.env.HYPERFRAMES_FFPROBE_PATH = original;
+    resetMediaRuntimeCacheForTest();
+  }
+}, false));
+
+async function setupCompatibleAudio(store: any, baseUrl = 'https://tts-origin.example.test/v1', apiKey = 'sk-initial-key') {
+  const sentRequests: Array<{ url: string; auth: string | null; body: any }> = [];
+  const gateway = new ModelGateway(store, {
+    detect: async () => [],
+    fetcher: (async (input: string | URL, init: RequestInit = {}) => {
+      const url = String(input);
+      const auth = new Headers(init.headers).get('authorization');
+      const body = init.body ? JSON.parse(String(init.body)) : undefined;
+      sentRequests.push({ url, auth, body });
+      if (url.endsWith('/models')) {
+        return Response.json({ data: [{ id: 'tts-swap', architecture: { output_modalities: ['audio'] } }] });
+      }
+      return new Response(Buffer.from('ID3mock'), { status: 200, headers: { 'Content-Type': 'audio/mpeg' } });
+    }) as typeof fetch,
+  });
+  const providerId = await gateway.connections.configure(null, {
+    label: 'Swap TTS',
+    protocol: 'openai',
+    baseUrl,
+    apiKey,
+    enabled: true,
+  });
+  await gateway.connections.saveModel(providerId, {
+    modelId: 'tts-swap',
+    label: 'Swap TTS',
+    kind: 'audio',
+    defaults: { voice: 'old-voice' },
+  });
+  return {
+    gateway,
+    providerId,
+    modelId: `${providerId}:tts-swap`,
+    sentRequests,
+    secretsFile: path.join(gateway.root, 'connection-secrets.json'),
+    connectionsFile: path.join(gateway.root, 'connections.json'),
+  };
+}
+
+test('compatible provider edits during submit reject stale defaults or modality flips and never store key hashes on jobs', () => fixture(async store => {
+  const { gateway, providerId, modelId } = await setupCompatibleAudio(store);
+  try {
+    const queued = await gateway.submit({
+      modality: 'audio',
+      model: modelId,
+      mode: 'text-to-speech',
+      prompt: 'Speak cleanly',
+      idempotencyKey: 'compatible-clean-submit',
+      library: {},
+    });
+    assert.equal(queued.providerOrigin, 'https://tts-origin.example.test/v1');
+    assert.equal(queued.parameters.voice, 'old-voice');
+    assert.equal('providerKeyHash' in queued, false, 'GenerationJob must never expose API key fingerprints');
+    assert.equal('providerKeyHash' in (await gateway.getJob(queued.id)), false);
+
+    // Mid-submit provider swap between model resolution and admission lock MUST reject.
+    const origResolve = gateway.resolveSubmitModel.bind(gateway);
+    let mutatedOnce = false;
+    gateway.resolveSubmitModel = async (...args) => {
+      const resolved = await origResolve(...args);
+      if (!mutatedOnce) {
+        mutatedOnce = true;
+        await gateway.connections.configure(providerId, {
+          baseUrl: 'https://second-tts.example.test/v1',
+          apiKey: 'sk-second-key',
+          enabled: true,
+        });
+      }
+      return resolved;
+    };
+    await assert.rejects(() => gateway.submit({
+      modality: 'audio',
+      model: modelId,
+      mode: 'text-to-speech',
+      prompt: 'Must reject mid-flight provider swap',
+      idempotencyKey: 'mid-flight-config-changed',
+      library: {},
+    }), /Provider or model configuration changed/);
+
+    // Modality flip (audio -> image) with same ID, defaults, and provider revision MUST reject at admission.
+    let flippedOnce = false;
+    gateway.resolveSubmitModel = async (...args) => {
+      const resolved = await origResolve(...args);
+      if (!flippedOnce) {
+        flippedOnce = true;
+        await gateway.connections.saveModel(providerId, {
+          modelId: 'tts-swap',
+          label: 'Swap TTS',
+          kind: 'image',
+          defaults: { voice: 'old-voice' },
+        });
+      }
+      return resolved;
+    };
+    await assert.rejects(() => gateway.submit({
+      modality: 'audio',
+      model: modelId,
+      mode: 'text-to-speech',
+      prompt: 'Must reject modality flip during submit',
+      idempotencyKey: 'mid-flight-modality-flip',
+      library: {},
+    }), /Provider or model configuration changed/);
+  } finally {
+    await gateway.close();
+  }
+}, false));
+
+test('worker blocks on concurrent settings writes and rejects changed compatible origin without dispatching', () => fixture(async store => {
+  const { gateway, providerId, modelId, sentRequests, secretsFile, connectionsFile } = await setupCompatibleAudio(store);
+  try {
+    const queued = await gateway.submit({
+      modality: 'audio',
+      model: modelId,
+      mode: 'text-to-speech',
+      prompt: 'Worker must wait for atomic settings write',
+      idempotencyKey: 'worker-atomic-swap',
+      library: {},
+    });
+    let enteredMidWrite!: () => void;
+    let failMidWrite!: (error: unknown) => void;
+    const midWriteReached = new Promise<void>((resolve, reject) => { enteredMidWrite = resolve; failMidWrite = reject; });
+    let releaseMidWrite!: () => void;
+    const midWriteGate = new Promise<void>(resolve => { releaseMidWrite = resolve; });
+    let concurrentUpdate: Promise<void> | undefined;
+    const origStatus = gateway.status.bind(gateway);
+    let interceptedStatus = false;
+    gateway.status = async (...args) => {
+      const result = await origStatus(...args);
+      if (!interceptedStatus) {
+        interceptedStatus = true;
+        concurrentUpdate = store.lock(async () => {
+          const cfg = JSON.parse(await readFile(connectionsFile, 'utf8'));
+          cfg.providers[providerId] = {
+            ...cfg.providers[providerId],
+            baseUrl: 'https://rotated-tts.example.test/v1',
+            revision: 'rev-rotated',
+            keyHash: createHash('sha256').update('sk-rotated-secret').digest('hex'),
+          };
+          await writeFile(connectionsFile, JSON.stringify(cfg));
+          enteredMidWrite();
+          await midWriteGate;
+          const keys = JSON.parse(await readFile(secretsFile, 'utf8'));
+          keys[providerId] = 'sk-rotated-secret';
+          await writeFile(secretsFile, JSON.stringify(keys));
+        }).catch(err => { failMidWrite(err); throw err; });
+        await midWriteReached;
+      }
+      return result;
+    };
+    await gateway.tick();
+    await midWriteReached;
+    await new Promise(resolve => setTimeout(resolve, 60));
+    assert.equal(sentRequests.length, 0);
+    releaseMidWrite();
+    await concurrentUpdate;
+    await Promise.all([...gateway.active.values()].map(task => task.done));
+    const failed = await gateway.getJob(queued.id);
+    assert.equal(failed.state, 'failed');
+    assert.match(failed.error!, /Provider API origin changed|Provider or model configuration changed|Provider is no longer available/);
+    assert.equal(sentRequests.length, 0);
+  } finally {
+    await gateway.close();
+  }
+}, false));
+
+test('crash-interrupted compatible settings updates fail closed for post-patch and legacy records', () => fixture(async store => {
+  const { gateway, providerId, modelId, sentRequests, secretsFile, connectionsFile } = await setupCompatibleAudio(store);
+  try {
+    // 1) Post-patch record: only connection-secrets.json overwritten while connections.json keeps prior keyHash.
+    const queuedForCrash = await gateway.submit({
+      modality: 'audio',
+      model: modelId,
+      mode: 'text-to-speech',
+      prompt: 'Crash interrupted secrets update',
+      idempotencyKey: 'worker-crash-interrupted',
+      library: {},
+    });
+    const crashKeys = JSON.parse(await readFile(secretsFile, 'utf8'));
+    crashKeys[providerId] = 'sk-uncommitted-replacement';
+    await writeFile(secretsFile, JSON.stringify(crashKeys));
+    await gateway.tick();
+    await Promise.all([...gateway.active.values()].map(task => task.done));
+    const failedCrash = await gateway.getJob(queuedForCrash.id);
+    assert.equal(failedCrash.state, 'failed');
+    assert.match(failedCrash.error!, /Provider is no longer available|Provider or model configuration changed/);
+    assert.equal(sentRequests.length, 0);
+
+    // 2) Legacy record (no saved keyHash): configure() commits connections.json (with new URL/revision/keyHash)
+    // BEFORE connection-secrets.json. Exiting between writes MUST fail closed across credential(), sync(), submit(), and tick().
+    await gateway.connections.configure(providerId, {
+      baseUrl: 'https://legacy-tts.example.test/v1',
+      apiKey: 'sk-legacy-key',
+      enabled: true,
+    });
+    const legacyCfg = JSON.parse(await readFile(connectionsFile, 'utf8'));
+    delete legacyCfg.providers[providerId].keyHash;
+    await writeFile(connectionsFile, JSON.stringify(legacyCfg));
+    const legacyQueued = await gateway.submit({
+      modality: 'audio',
+      model: modelId,
+      mode: 'text-to-speech',
+      prompt: 'Legacy queued job',
+      idempotencyKey: 'worker-legacy-crash-interrupted',
+      library: {},
+    });
+    const tornCfg = JSON.parse(await readFile(connectionsFile, 'utf8'));
+    tornCfg.providers[providerId] = {
+      ...tornCfg.providers[providerId],
+      baseUrl: 'https://next-tts.example.test/v1',
+      revision: 'rev-next',
+      keyHash: createHash('sha256').update('sk-next-secret').digest('hex'),
+    };
+    await writeFile(connectionsFile, JSON.stringify(tornCfg));
+    assert.equal(await gateway.connections.credential(providerId), '');
+    await assert.rejects(() => gateway.connections.sync(providerId), /Configure a compatible provider/);
+    await assert.rejects(() => gateway.submit({
+      modality: 'audio',
+      model: modelId,
+      mode: 'text-to-speech',
+      prompt: 'Fresh submit must fail closed on torn legacy update',
+      idempotencyKey: 'fresh-submit-torn-legacy',
+      library: {},
+    }), /unavailable|configuration changed/);
+    await gateway.tick();
+    await Promise.all([...gateway.active.values()].map(task => task.done));
+    const failedLegacy = await gateway.getJob(legacyQueued.id);
+    assert.equal(failedLegacy.state, 'failed');
+    assert.match(failedLegacy.error!, /Provider is no longer available|Provider API origin changed|Provider or model configuration changed/);
+    assert.equal(sentRequests.length, 0);
+
+    // Re-saving via configure() repairs the torn state cleanly.
+    await gateway.connections.configure(providerId, {
+      baseUrl: 'https://next-tts.example.test/v1',
+      apiKey: 'sk-next-secret',
+      enabled: true,
+    });
+    assert.equal(await gateway.connections.credential(providerId), 'sk-next-secret');
+  } finally {
+    await gateway.close();
+  }
+}, false));
+
+test('disabling a compatible provider after status, during runtime probe, or before submitting aborts with zero requests', () => fixture(async store => {
+  if (process.platform === 'win32') return;
+  const original = process.env.HYPERFRAMES_FFPROBE_PATH;
+  const realFfprobe = verificationBinaries().ffprobe;
+  const marker = path.join(store.directory, 'probe-started');
+  const gate = path.join(store.directory, 'probe-release');
+  const pausedProbe = path.join(store.directory, 'paused-ffprobe.sh');
+  await writeFile(pausedProbe, `#!/bin/sh
+touch ${JSON.stringify(marker)}
+while [ ! -f ${JSON.stringify(gate)} ]; do sleep 0.02; done
+exec ${JSON.stringify(realFfprobe)} "$@"
+`, { mode: 0o755 });
+  await chmod(pausedProbe, 0o755);
+
+  const { gateway, providerId, modelId, sentRequests } = await setupCompatibleAudio(store);
+  try {
+    // 1) Disable immediately after initial status() check.
+    const queuedAfterStatus = await gateway.submit({
+      modality: 'audio',
+      model: modelId,
+      mode: 'text-to-speech',
+      prompt: 'Disabled right after status check',
+      idempotencyKey: 'worker-disabled-after-status',
+      library: {},
+    });
+    const origStatus = gateway.status.bind(gateway);
+    let disabledAfterStatus = false;
+    gateway.status = async (...args) => {
+      const result = await origStatus(...args);
+      if (!disabledAfterStatus) {
+        disabledAfterStatus = true;
+        await gateway.connections.configure(providerId, { enabled: false });
+      }
+      return result;
+    };
+    await gateway.tick();
+    await Promise.all([...gateway.active.values()].map(task => task.done));
+    assert.match((await gateway.getJob(queuedAfterStatus.id)).error!, /Provider is no longer available/);
+    assert.equal(sentRequests.length, 0);
+
+    // 2) Disable while worker is paused inside requireLibraryMediaRuntime() (ffprobe).
+    gateway.status = origStatus;
+    await gateway.connections.configure(providerId, { enabled: true });
+    const queuedDuringProbe = await gateway.submit({
+      modality: 'audio',
+      model: modelId,
+      mode: 'text-to-speech',
+      prompt: 'Disabled while worker waits on ffprobe',
+      idempotencyKey: 'worker-disabled-during-probe',
+      library: {},
+    });
+    await rm(marker, { force: true });
+    await rm(gate, { force: true });
+    resetMediaRuntimeCacheForTest();
+    process.env.HYPERFRAMES_FFPROBE_PATH = pausedProbe;
+    await gateway.tick();
+    await until(() => stat(marker).then(() => true, () => false));
+    await gateway.connections.configure(providerId, { enabled: false });
+    await writeFile(gate, 'go');
+    await Promise.all([...gateway.active.values()].map(task => task.done));
+    assert.match((await gateway.getJob(queuedDuringProbe.id)).error!, /Provider is no longer available/);
+    assert.equal(sentRequests.length, 0);
+
+    // 3) Disable after run()'s dispatch-boundary lock and before compatibleProvider's progress('submitting').
+    if (original === undefined) delete process.env.HYPERFRAMES_FFPROBE_PATH; else process.env.HYPERFRAMES_FFPROBE_PATH = original;
+    resetMediaRuntimeCacheForTest();
+    await gateway.connections.configure(providerId, { enabled: true });
+    const queuedBeforeSubmitting = await gateway.submit({
+      modality: 'audio',
+      model: modelId,
+      mode: 'text-to-speech',
+      prompt: 'Disabled right before compatible progress(submitting)',
+      idempotencyKey: 'worker-disabled-before-submitting',
+      library: {},
+    });
+    let sawDispatchCheck = false;
+    let disabledBeforeSubmitting = false;
+    const origMediaModels = gateway.connections.mediaModels.bind(gateway.connections);
+    const origLock = store.lock.bind(store);
+    gateway.connections.mediaModels = async () => {
+      sawDispatchCheck = true;
+      return origMediaModels();
+    };
+    store.lock = (async <T>(fn: () => Promise<T>): Promise<T> => {
+      const prev = sawDispatchCheck;
+      sawDispatchCheck = false;
+      const result = await origLock(fn);
+      if (sawDispatchCheck && !disabledBeforeSubmitting) {
+        disabledBeforeSubmitting = true;
+        gateway.connections.mediaModels = origMediaModels;
+        store.lock = origLock;
+        await gateway.connections.configure(providerId, { enabled: false });
+      }
+      sawDispatchCheck ||= prev;
+      return result;
+    }) as typeof store.lock;
+    try {
+      await gateway.tick();
+      await Promise.all([...gateway.active.values()].map(task => task.done));
+    } finally {
+      gateway.connections.mediaModels = origMediaModels;
+      store.lock = origLock;
+    }
+    assert.equal(disabledBeforeSubmitting, true);
+    assert.match((await gateway.getJob(queuedBeforeSubmitting.id)).error!, /Provider is no longer available/);
+    assert.equal(sentRequests.length, 0);
+  } finally {
+    await writeFile(gate, 'go').catch(() => {});
+    await gateway.close();
+    if (original === undefined) delete process.env.HYPERFRAMES_FFPROBE_PATH; else process.env.HYPERFRAMES_FFPROBE_PATH = original;
+    resetMediaRuntimeCacheForTest();
+  }
+}, false));
+
+test('compatible catalogue sync locks its endpoint and credential snapshot during concurrent rotation', () => fixture(async store => {
+  const { gateway, providerId, sentRequests, secretsFile, connectionsFile } = await setupCompatibleAudio(store);
+  try {
+    let enteredSyncRotation!: () => void;
+    let failSyncRotation!: (error: unknown) => void;
+    const syncRotationReached = new Promise<void>((resolve, reject) => { enteredSyncRotation = resolve; failSyncRotation = reject; });
+    let releaseSyncRotation!: () => void;
+    const syncRotationGate = new Promise<void>(resolve => { releaseSyncRotation = resolve; });
+    const syncRotation = store.lock(async () => {
+      const cfg = JSON.parse(await readFile(connectionsFile, 'utf8'));
+      cfg.providers[providerId] = {
+        ...cfg.providers[providerId],
+        baseUrl: 'https://rotated-sync.example.test/v1',
+        revision: 'rev-sync',
+        keyHash: createHash('sha256').update('sk-sync-rotated').digest('hex'),
+      };
+      await writeFile(connectionsFile, JSON.stringify(cfg));
+      enteredSyncRotation();
+      await syncRotationGate;
+      const keys = JSON.parse(await readFile(secretsFile, 'utf8'));
+      keys[providerId] = 'sk-sync-rotated';
+      await writeFile(secretsFile, JSON.stringify(keys));
+    }).catch(err => { failSyncRotation(err); throw err; });
+    await syncRotationReached;
+    const syncPromise = gateway.connections.sync(providerId);
+    await new Promise(resolve => setTimeout(resolve, 50));
+    assert.equal(sentRequests.length, 0);
+    releaseSyncRotation();
+    await Promise.all([syncRotation, syncPromise]);
+    assert.equal(sentRequests.length, 1);
+    assert.equal(sentRequests[0].url, 'https://rotated-sync.example.test/v1/models');
+    assert.equal(sentRequests[0].auth, 'Bearer sk-sync-rotated');
+  } finally {
+    await gateway.close();
+  }
+}, false));
+
+test('opendesign key rotation during a 413 reference upload retry aborts before retry POST', () => fixture(async store => {
+  clearLearnedOpenDesignUploadLimits();
+  let cloudUploadCalls = 0;
+  let cloudSubmitCalls = 0;
+  let cloudGateway!: ModelGateway;
+  cloudGateway = new ModelGateway(store, {
+    detect: async () => [],
+    fetcher: (async (input: string | URL) => {
+      const url = String(input);
+      if (/\/api\/v1\/media\/models(?:\?|$)/.test(url)) {
+        return Response.json({
+          models: [{
+            model: 'cloud-edit',
+            kind: 'image',
+            capabilities: { edits: true, max_input_images: 1 },
+          }],
+        });
+      }
+      if (url.endsWith('/api/v1/media/uploads')) {
+        cloudUploadCalls++;
+        if (cloudUploadCalls === 1) {
+          await cloudGateway.configureProvider('opendesign', { apiKey: 'sk-cloud-rotated' });
+          return Response.json({ error: 'asset_too_large' }, { status: 413 });
+        }
+        return Response.json({ error: 'must not send retry POST /uploads after key rotation' }, { status: 500 });
+      }
+      if (url.includes('/api/v1/media/images')) {
+        cloudSubmitCalls++;
+      }
+      return Response.json({ error: 'must not reach submit' }, { status: 500 });
+    }) as typeof fetch,
+  });
+  try {
+    await cloudGateway.configureProvider('opendesign', {
+      baseUrl: 'https://cloud-upload-guard.example.test',
+      apiKey: 'sk-cloud-before',
+      enabled: true,
+    });
+    await cloudGateway.ensureCloudCatalogFresh(true);
+    const bigRefPath = path.join(store.directory, 'cloud-ref-big.png');
+    const genBig = await execute(
+      verificationBinaries().ffmpeg,
+      ['-v', 'error', '-f', 'lavfi', '-i', "nullsrc=s=1300x1300,format=rgb24,geq=r='random(1)*255':g='random(2)*255':b='random(3)*255'", '-frames:v', '1', '-y', bigRefPath],
+      store.directory,
+      30_000,
+    );
+    assert.equal(genBig.code, 0, genBig.stderr);
+    assert.ok((await stat(bigRefPath)).size > OPEN_DESIGN_LEGACY_UPLOAD_LIMIT_BYTES);
+    const refAsset = await new AssetLibrary(store).importFile(bigRefPath, { requestId: 'cloud-ref-upload', name: 'Big Ref' });
+    const cloudJob = await cloudGateway.submit({
+      modality: 'image',
+      model: 'opendesign:cloud-edit',
+      prompt: 'Edit with >2 MiB reference',
+      idempotencyKey: 'cloud-upload-413-rotate-guard',
+      library: { references: [{ assetId: refAsset.id, versionId: refAsset.currentVersionId }] },
+    });
+    await cloudGateway.tick();
+    await Promise.all([...cloudGateway.active.values()].map(task => task.done));
+    const failedCloud = await cloudGateway.getJob(cloudJob.id);
+    assert.equal(failedCloud.state, 'failed');
+    assert.match(failedCloud.error!, /Provider or model configuration changed/);
+    assert.equal(cloudUploadCalls, 1);
+    assert.equal(cloudSubmitCalls, 0);
+  } finally {
+    clearLearnedOpenDesignUploadLimits();
+    await cloudGateway.close();
   }
 }, false));
 

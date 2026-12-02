@@ -10,8 +10,22 @@ import type { LocalAgent } from '../../../shared/local-agents';
 import { gatewayRequest } from './gatewayClient';
 
 let pendingRuntimesView = false;
+let inflightRuntimes: Promise<AgentRuntimeDirectory | null> | null = null;
+
+function loadAgentRuntimes(): Promise<AgentRuntimeDirectory | null> {
+  if (inflightRuntimes) return inflightRuntimes;
+  const run = gatewayRequest<AgentRuntimeDirectory>('agent-runtimes').then(value => {
+    if (!value || !Array.isArray(value.runtimes)) return null;
+    return value;
+  });
+  inflightRuntimes = run;
+  return run.finally(() => {
+    if (inflightRuntimes === run) inflightRuntimes = null;
+  });
+}
 
 export const notifyRuntimesChanged = () => {
+  inflightRuntimes = null;
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new Event('motion:runtimes-changed'));
   }
@@ -40,16 +54,11 @@ export function useAgentRuntimes() {
   useEffect(() => {
     let active = true;
     setError(false);
-    void gatewayRequest<AgentRuntimeDirectory>('agent-runtimes')
+    void loadAgentRuntimes()
       .then(value => {
         if (!active) return;
-        if (!value || !Array.isArray(value.runtimes)) {
-          // Synthetic test fetch mocks without /agent-runtimes fall back gracefully.
-          setData(null);
-          setError(false);
-          return;
-        }
         setData(value);
+        if (!value) setError(false);
       })
       .catch(() => {
         if (active) setError(true);

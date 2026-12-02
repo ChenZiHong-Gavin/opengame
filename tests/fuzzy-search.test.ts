@@ -111,3 +111,17 @@ test('collectWorkspaceResources returns full motion templates without hitting pa
     const enLogo = await collectWorkspaceResources(store, { kind: 'motion-template', query: 'logo', limit: 20, locale: 'zh-CN' });
     assert.ok(enLogo.items.length > 0, 'Expected motion-template matches for logo in zh-CN');
   }, false));
+
+test('game search synonyms fold Traditional Chinese and recall related game genres', () => {
+  const docs = [
+    { id: 'subway-runner', title: '地铁酷跑', description: '城市铁道无尽跑酷', tags: ['platformer', 'runner'] },
+    { id: 'pvz', title: '植物大战僵尸', description: '经典塔防策略游戏', tags: ['strategy', 'tower-defense'] },
+    { id: 'mini-block', title: '休闲方块小游戏', description: '轻松上手的迷你解压消除', tags: ['casual', 'match'] },
+    { id: 'drift-3d', title: '极速狂飙', description: '3D 赛车漂移竞速', tags: ['racing', '3d'] },
+  ];
+
+  assert.equal(rankSearchResults(docs, '鐵路', d => d)[0]?.item.id, 'subway-runner');
+  assert.equal(rankSearchResults(docs, '策略塔防', d => d)[0]?.item.id, 'pvz');
+  assert.equal(rankSearchResults(docs, '迷你', d => d)[0]?.item.id, 'mini-block');
+  assert.equal(rankSearchResults(docs, '飆車', d => d)[0]?.item.id, 'drift-3d');
+});

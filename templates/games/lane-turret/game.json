@@ -2,7 +2,7 @@
   "id": "lane-turret",
   "title": "Lane Turret",
   "description": "Aim an automatic turret, collect upgrade cards and survive ten waves.",
-  "genre": "shooter",
+  "genre": "strategy",
   "style": "pixel",
   "setting": "space",
   "multiplayer": false,

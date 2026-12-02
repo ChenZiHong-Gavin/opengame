@@ -55,6 +55,8 @@ beforeEach(() => {
   request.mockReset().mockImplementation(async path => {
     if (path === 'settings/account/login') { account = loginResult; return account; }
     if (path === 'settings/account/cancel') { account = { state: 'signed-out', consoleUrl: '' }; return account; }
+    // A signed-in plans click opens the console plans dialog through the local service.
+    if (path === 'settings/account/subscription') return { url: 'https://open-design.ai/dashboard?billing=plan', opened: true };
     return account;
   });
   container = document.createElement('div');
@@ -114,7 +116,9 @@ describe('AccountHandoffCard', () => {
     expect(entryIdOf(href)).toContain(loginEntry);
     expect(request.mock.calls.some(call => call[0] === 'settings/account/subscription')).toBe(false);
     await openPlansLink('Upgrade to Plus');
-    expect(reportEntitlementGateClick).toHaveBeenLastCalledWith('creative_studio', 'open_pricing', 'studio_generate', { studio_id: 'game', entry_id: loginEntry });
+    expect(reportEntitlementGateClick).toHaveBeenLastCalledWith('creative_studio', 'open_pricing', 'studio_generate', { studio_id: 'game', entry_id: loginEntry, destination: 'amr_plans' });
+    // Signed in: the plans dialog opens through the local service with the link's attribution, not public Pricing.
+    expect(request).toHaveBeenCalledWith('settings/account/subscription', 'POST', { hookId: 'studio_free_gate', entryId: loginEntry, studioId: 'game', modality: 'all' });
     expect(status()).toBe('awaiting_upgrade');
     expect(onResume).not.toHaveBeenCalled();
     account = { ...account, plan: 'plus' };
@@ -133,7 +137,7 @@ describe('AccountHandoffCard', () => {
     await openPlansLink('Upgrade to Plus');
     expect(status()).toBe('awaiting_upgrade');
     expect(request).not.toHaveBeenCalledWith('settings/account/login', expect.anything(), expect.anything());
-    expect(request.mock.calls.some(call => call[0] === 'settings/account/subscription')).toBe(false);
+    expect(request.mock.calls.some(call => call[0] === 'settings/account/subscription')).toBe(true);
     account = { ...account, state: 'signed-in', plan: 'plus' };
     await tick(5_000);
     expect(onResume).toHaveBeenCalledTimes(1);
@@ -143,8 +147,15 @@ describe('AccountHandoffCard', () => {
     account = { state: 'signed-in', plan: 'free', consoleUrl: '' };
     await render({ ...card, kind: 'upgrade_free' });
     await openPlansLink('Upgrade · 50% OFF');
-    expect(reportEntitlementGateClick).toHaveBeenLastCalledWith('creative_studio', 'open_pricing', 'studio_free_gate', { studio_id: 'game', entry_id: expect.any(String), campaign_id: 'black_friday_2026' });
+    expect(reportEntitlementGateClick).toHaveBeenLastCalledWith('creative_studio', 'open_pricing', 'studio_free_gate', { studio_id: 'game', entry_id: expect.any(String), destination: 'amr_plans', campaign_id: 'black_friday_2026' });
     expect(status()).toBe('awaiting_upgrade');
+    // "Continue in browser" reopens the plans dialog through the local service with the same entry, not Pricing.
+    const opened = request.mock.calls.filter(call => call[0] === 'settings/account/subscription');
+    await openPlansLink('Continue in browser');
+    const reopened = request.mock.calls.filter(call => call[0] === 'settings/account/subscription');
+    expect(reopened).toHaveLength(opened.length + 1);
+    expect(reopened.at(-1)![2]).toEqual(opened.at(-1)![2]);
+    expect(reportEntitlementGateClick).toHaveBeenLastCalledWith('creative_studio', 'open_pricing', 'studio_free_gate', { studio_id: 'game', entry_id: (opened.at(-1)![2] as { entryId: string }).entryId, destination: 'amr_plans', campaign_id: 'black_friday_2026' });
   });
   it('signs a signed-out upgrade card in locally before offering plans', async () => {
     await render({ ...card, kind: 'upgrade_free' });

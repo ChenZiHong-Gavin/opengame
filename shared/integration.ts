@@ -25,6 +25,8 @@ export type IntegrationInfo = {
   deployment?: { type: 'docker'; containerName: string };
   templateSource?: 'repository' | 'hosted' | 'cms';
   templateEnvironment?: 'dev' | 'prod';
+  kernelMode?: 'v2' | 'legacy';
+  mcpProfile?: 'opendesign' | 'phase1' | 'legacy';
   name: string; version: string; previewUrl: string; dataDirectory: string;
   transport: { type: 'stdio'; command: string; args: string[]; cwd?: string; env: Record<string, string> };
   httpTransport?: { type: 'streamable-http'; url: string; authScheme: 'bearer'; authRequired: boolean };
@@ -157,7 +159,14 @@ export function templatePrompt(_info: IntegrationInfo, _host: IntegrationHost, t
 }
 
 export function agentGuide(info: IntegrationInfo, host: IntegrationHost) {
+  const isV2 = info.kernelMode === 'v2' || info.mcpProfile === 'opendesign';
   if (host === 'chatgpt') return `# OpenMotion · ChatGPT 接入\n\n${manualConnection(info, host)}\n\n本地工作区：${info.previewUrl}\n请从 MCP 接入页面选择可用的本机客户端。\n`;
+  const verifyCall = isV2
+    ? 'opendesign_discover(target="workspace")'
+    : 'openmotion_get_project';
+  const deepseekVerifyTool = isV2
+    ? 'mcp__openmotion__opendesign_discover（传 target="workspace"）'
+    : 'mcp__openmotion__openmotion_get_project';
   return `# OpenMotion · ${hostNames[host]} 接入指引
 
 OpenMotion — Agent 会话、动效模板与可编辑产物。
@@ -187,10 +196,10 @@ ${manualConnection(info, host)}
 ${integrationConfig(info, host).text}\`\`\`
 
 配置中的绝对路径、MOTION_DATA_DIR 和 PORT 来自正在运行的服务，不要换成其他副本。必要时新建会话加载工具。
-通过 initialize 和 tools/list 确认工具加载，再调用 openmotion_get_project，核对返回的 dataDirectory。
+通过 initialize 和 tools/list 确认工具加载，再调用 ${verifyCall}，核对返回的 dataDirectory。
 网页可达或复制配置不代表 MCP 已连接。只验证接入时不要修改工程。
 If tools are missing, inspect this host's server status and startup output before authoring. Follow the connection diagnosis and recovery section in the shared production guide. A separate command-line probe cannot reconnect or verify this chat; after the host reconnects, read the expected data directory and original project/version through its actual MCP connection.
-${host === 'deepseek' ? '\n将上方条目合并到 Harness 当前配置，保留其他插件。配置模型后重新加载会话，验证工具 mcp__openmotion__openmotion_get_project；以工具列表中的实际名称为准。MCP 启动不需要 DeepSeek 模型 API Key，模型凭据由 Harness 自身管理。官方配置：https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/mcp/mcp-client/README.md\n' : ''}
+${host === 'deepseek' ? `\n将上方条目合并到 Harness 当前配置，保留其他插件。配置模型后重新加载会话，验证工具 ${deepseekVerifyTool}；以工具列表中的实际名称为准。MCP 启动不需要 DeepSeek 模型 API Key，模型凭据由 Harness 自身管理。官方配置：https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/mcp/mcp-client/README.md\n` : ''}
 
 ## 工具
 
@@ -202,7 +211,9 @@ ${info.tools.map(tool => `- ${tool.name}: ${tool.description}`).join('\n')}
 \`\`\`sh
 ${apiDiscoveryCommand(info)}
 \`\`\`
-Use the public OpenMotion Tools returned by tools/list; the current registry determines the available set. 按本轮意图选择已安装的专业/通用工程入口，已有任务直接续用。安装的 Skill 文档或 resources/list、resources/read 读取相同指引；专业短 ID 为 director/template/recreate/video-to-template，production/start 保留工程入口与兼容导航。固定引擎指南为 openmotion://engine/SKILL.md。
+${isV2
+    ? 'Use the public OpenDesign Kernel v2 Tools returned by tools/list; the current registry determines the available set. Before authoring in any studio, read opendesign://workflow/<domain>/start (game|design|motion|media) via resources/read or opendesign_catalog(kind="workflows", action="get", id="<domain>/start").'
+    : 'Use the public OpenMotion Tools returned by tools/list; the current registry determines the available set. 按本轮意图选择已安装的专业/通用工程入口，已有任务直接续用。安装的 Skill 文档或 resources/list、resources/read 读取相同指引；专业短 ID 为 director/template/recreate/video-to-template，production/start 保留工程入口与兼容导航。固定引擎指南为 openmotion://engine/SKILL.md。'}
 
 ${workflowEntryGuide}
 

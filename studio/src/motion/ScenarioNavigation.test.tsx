@@ -2,18 +2,43 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { scenarioCategories, scenarioDefinitions, type ScenarioId } from '../../../shared/scenarios';
+import { scenarioDefinitions, type ScenarioId } from '../../../shared/scenarios';
 import { I18nProvider } from '../i18n/I18n';
-import { CreativeNavigation, type CreativeNavigationProps } from './CreativeNavigation';
+import { AppSidebar, type AppNavigationProps } from './AppSidebar';
 import { selectMegaMenuRecentRuns } from './ScenarioMegaMenu';
+import { WorkspaceChromeContext, type WorkspaceChrome } from './WorkspaceChromeContext';
 
 vi.mock('./tracking', () => ({ trackMotion: vi.fn() }));
+vi.mock('./AccountSettings', () => ({ useAccountSummary: () => ({ account: null, refresh: vi.fn() }) }));
+vi.mock('./githubRepository', async importOriginal => ({
+  ...await importOriginal<typeof import('./githubRepository')>(),
+  readRepositoryStars: vi.fn(async () => 4100),
+}));
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
 let root: Root | undefined;
 let container: HTMLDivElement;
 
+const noop = () => {};
+const chromeValue: WorkspaceChrome = {
+  openLibrary: noop,
+  openSkills: noop,
+  openSettings: noop,
+  openAssets: noop,
+  openHome: noop,
+  registerEditor: noop,
+  assetsOpen: false,
+  hasProject: false,
+  narrow: false,
+  navigationCollapsed: false,
+  projectNavigation: null,
+  settingsOpen: false,
+  workspace: { projects: [] } as unknown as WorkspaceChrome['workspace'],
+};
+
 beforeEach(() => {
+  localStorage.clear();
+  localStorage.setItem('openmotion.app-sidebar.studios-expanded', '1');
   container = document.createElement('div');
   document.body.append(container);
   root = createRoot(container);
@@ -56,41 +81,57 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-function baseProps(overrides: Partial<CreativeNavigationProps> = {}): CreativeNavigationProps {
+function baseProps(overrides: Partial<AppNavigationProps> = {}): AppNavigationProps {
   return {
-    onChooseStudio: vi.fn(),
-    specialty: null,
-    destination: null,
-    motionActive: false,
-    onNavigate: vi.fn(),
     currentPage: 'explore',
-    onOpenPage: vi.fn(),
-    onOpenAgentStart: vi.fn(),
+    activeChatId: null,
+    destination: null,
+    specialty: null,
+    motionActive: false,
+    settings: null,
     trackingPage: 'explore',
     scenarioActive: null,
+    onNewTask: vi.fn(),
+    onOpenAgentStart: vi.fn(),
+    onSelectChat: vi.fn(),
+    onOpenPage: vi.fn(),
+    onNavigate: vi.fn(),
+    onChooseStudio: vi.fn(),
     onOpenScenario: vi.fn(),
     onOpenScenarioHub: vi.fn(),
+    openSettings: vi.fn(),
+    openAsset: vi.fn(),
+    onCommunity: vi.fn(),
+    onSkill: vi.fn(),
     ...overrides,
   };
 }
 
-async function renderNav(overrides: Partial<CreativeNavigationProps> = {}) {
+async function renderNav(overrides: Partial<AppNavigationProps> = {}) {
   const props = baseProps(overrides);
   await act(async () => {
     root!.render(
       <I18nProvider initialLocale="en">
-        <div data-motion-studio="">
-          <CreativeNavigation {...props} />
-        </div>
+        <WorkspaceChromeContext.Provider value={chromeValue}>
+          <div data-motion-studio="">
+            <AppSidebar {...props} onCollapse={noop} />
+          </div>
+        </WorkspaceChromeContext.Provider>
       </I18nProvider>,
     );
   });
   return props;
 }
 
+function sidebarButton(label: string) {
+  return [...container.querySelectorAll<HTMLButtonElement>('button')].find(
+    btn => btn.querySelector('.om-app-sidebar-item-label')?.textContent?.trim() === label,
+  )!;
+}
+
 it('opens Super Agent creation modes and launches game creation from the navigation spotlight', async () => {
   const props = await renderNav();
-  const trigger = container.querySelector<HTMLButtonElement>('button[aria-label="Super Agent · Features"]')!;
+  const trigger = container.querySelector<HTMLButtonElement>('button[aria-label="New task · Features"]')!;
   await act(async () => trigger.click());
   const menu = document.querySelector('.om-creative-menu-agent')!;
   const cards = [...menu.querySelectorAll<HTMLButtonElement>('.om-scene-tile')];
@@ -114,22 +155,15 @@ it('opens Super Agent creation modes and launches game creation from the navigat
   expect(trigger.getAttribute('aria-expanded')).toBe('false');
 });
 
-it('places Workflows right after Super Agent without a badge, opens scene tabs over all 5 workflow cards and recent runs', async () => {
+it('renders Workflows inside the Studios list without a badge, opens scene tabs over all workflow cards and recent runs', async () => {
   const props = await renderNav();
-  const slots = [...container.querySelectorAll<HTMLElement>('.om-creative-strip > [data-nav-slot]')];
-  const labels = slots.map(slot => {
-    const btn = slot.querySelector<HTMLButtonElement>('button:not([aria-expanded])');
-    return btn?.getAttribute('aria-label') ?? btn?.textContent?.trim();
-  });
-  expect(labels.slice(0, 7)).toEqual(['Explore', 'Image', 'Video', 'Audio', 'MCP', 'Super Agent', 'Workflows']);
-  const workflowsSlot = slots[labels.indexOf('Workflows')];
-
-  const workflowsBtn = workflowsSlot.querySelector<HTMLButtonElement>('button[aria-label="Workflows"]')!;
+  const workflowsBtn = sidebarButton('Workflows');
+  expect(workflowsBtn).toBeTruthy();
   expect(workflowsBtn.querySelector('[data-nav-badge]')).toBeNull();
   expect(workflowsBtn.getAttribute('aria-current')).toBeNull();
 
   // Open mega menu via trigger button.
-  const trigger = workflowsSlot.querySelector<HTMLButtonElement>('button[aria-label="Workflows · Topics, campaigns and roles"]')!;
+  const trigger = container.querySelector<HTMLButtonElement>('button[aria-label="Workflows · Topics, campaigns and roles"]')!;
   await act(async () => {
     trigger.click();
     await new Promise(resolve => setTimeout(resolve, 0));
@@ -172,57 +206,26 @@ it('places Workflows right after Super Agent without a badge, opens scene tabs o
 
 it('sets aria-current="page" on Workflows for hub and active scenario routes, and highlights the active tile', async () => {
   await renderNav({ currentPage: null, scenarioActive: 'hub' });
-  const workflowsBtn = container.querySelector<HTMLButtonElement>('button[aria-label="Workflows"]')!;
-  expect(workflowsBtn.getAttribute('aria-current')).toBe('page');
+  expect(sidebarButton('Workflows').getAttribute('aria-current')).toBe('page');
 
   await renderNav({ currentPage: null, scenarioActive: 'ai-influencer' as ScenarioId });
-  expect(container.querySelector<HTMLButtonElement>('button[aria-label="Workflows"]')?.getAttribute('aria-current')).toBe('page');
+  expect(sidebarButton('Workflows').getAttribute('aria-current')).toBe('page');
   const trigger = container.querySelector<HTMLButtonElement>('button[aria-label="Workflows · Topics, campaigns and roles"]')!;
   await act(async () => trigger.click());
   expect(document.querySelector('[data-scenario-tile="ai-influencer"]')?.getAttribute('aria-current')).toBe('page');
   expect(document.querySelector('[data-scenario-tile="black-friday"]')?.getAttribute('aria-current')).toBeNull();
 });
 
-it('moves Workflows into the More Studio overflow panel on narrow widths and keeps hub navigation working', async () => {
-  const resizeCallbacks: ResizeObserverCallback[] = [];
-  vi.stubGlobal(
-    'ResizeObserver',
-    class {
-      constructor(cb: ResizeObserverCallback) {
-        resizeCallbacks.push(cb);
-      }
-      observe() {}
-      disconnect() {}
-    },
-  );
-  const originalRect = HTMLElement.prototype.getBoundingClientRect;
-  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
-    if (this.hasAttribute('data-nav-slot') || this.querySelector?.('button')?.textContent === 'More Studio') {
-      return { width: 120, height: 32, top: 0, left: 0, right: 120, bottom: 32, x: 0, y: 0, toJSON: () => ({}) } as DOMRect;
-    }
-    return originalRect.call(this);
-  });
-  Object.defineProperty(HTMLElement.prototype, 'clientWidth', {
-    configurable: true,
-    get() {
-      if (this.classList?.contains('om-creative-navigation')) return 245;
-      return 0;
-    },
-  });
-
+it('opens Workflows from the collapsed Studios flyout and keeps hub navigation working', async () => {
+  localStorage.setItem('openmotion.app-sidebar.studios-expanded', '0');
   const props = await renderNav();
-  const slots = [...container.querySelectorAll<HTMLElement>('.om-creative-strip > [data-nav-slot]')];
-  // With 245px available and 120px per slot + 120px More trigger, only slot 0 (Explore) stays visible; slot 1 (Workflows) overflows.
-  expect(slots[0].hasAttribute('data-stowed')).toBe(false);
-  expect(slots[1].hasAttribute('data-stowed')).toBe(true);
-
-  const moreBtn = [...container.querySelectorAll<HTMLButtonElement>('button')].find(btn => btn.textContent?.trim() === 'More Studio')!;
-  await act(async () => moreBtn.click());
-  const overflowTools = document.querySelector<HTMLElement>('.om-nav-more-tools')!;
-  expect(overflowTools).not.toBeNull();
-  const overflowWorkflows = overflowTools.querySelector<HTMLButtonElement>('button[aria-label="Workflows"]')!;
-  expect(overflowWorkflows).not.toBeNull();
-  await act(async () => overflowWorkflows.click());
+  const trigger = container.querySelector<HTMLButtonElement>('button[aria-label="Studios · More Studio"]')!;
+  await act(async () => trigger.click());
+  const flyout = document.querySelector<HTMLElement>('.om-sidebar-studios-flyout')!;
+  expect(flyout).not.toBeNull();
+  const flyoutWorkflows = [...flyout.querySelectorAll<HTMLButtonElement>('button')].find(btn => btn.textContent?.includes('Workflows'))!;
+  expect(flyoutWorkflows).toBeTruthy();
+  await act(async () => flyoutWorkflows.click());
   expect(props.onOpenScenarioHub).toHaveBeenCalledOnce();
 });
 
@@ -254,16 +257,35 @@ it('deduplicates recent runs per sub-workflow and caps the mega-menu recent stri
   expect(hiddenCount).toBe(2);
 });
 
-function studioSlotLabels() {
-  const slots = [...container.querySelectorAll<HTMLElement>('.om-creative-strip > [data-nav-slot]')];
-  const start = slots.findIndex(slot => slot.hasAttribute('data-studio-start'));
-  return slots.slice(start).map(slot => slot.querySelector<HTMLButtonElement>('button')?.getAttribute('aria-label'));
-}
-
 it('leads the studio group with Game Studio then Motion Studio and keeps every other studio after them', async () => {
   await renderNav();
-  const labels = studioSlotLabels();
+  const labels = [...container.querySelectorAll<HTMLElement>('.om-app-sidebar-sublist .om-app-sidebar-item-label')].map(el => el.textContent?.trim());
   expect(labels.slice(0, 3)).toEqual(['Game Studio', 'Motion Studio', 'Design Studio']);
   expect(labels.filter(label => label === 'Game Studio' || label === 'Motion Studio')).toHaveLength(2);
   expect(labels).toContain('Cinema Studio');
+});
+
+it('announces controlled flyout panels and moves/restores keyboard focus on open and Escape', async () => {
+  await renderNav();
+  const trigger = container.querySelector<HTMLButtonElement>('button[aria-label="Workflows · Topics, campaigns and roles"]')!;
+  expect(trigger.getAttribute('aria-controls')).toBeNull();
+  trigger.focus();
+
+  // detail === 0 models keyboard activation (Enter/Space) on a native button.
+  await act(async () => {
+    trigger.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 0 }));
+    await new Promise(resolve => setTimeout(resolve, 0));
+  });
+
+  const panel = document.getElementById('om-sidebar-flyout-workflows')!;
+  expect(panel).not.toBeNull();
+  expect(trigger.getAttribute('aria-controls')).toBe('om-sidebar-flyout-workflows');
+  expect(panel.contains(document.activeElement)).toBe(true);
+
+  await act(async () => {
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  });
+
+  expect(document.getElementById('om-sidebar-flyout-workflows')).toBeNull();
+  expect(document.activeElement).toBe(trigger);
 });

@@ -184,6 +184,20 @@ export function campaignPricingUrl(
 }
 
 /**
+ * The attribution a signed-in upgrade click sends to the local `settings/account/subscription` service, which opens the
+ * console plans dialog (`/dashboard?billing=plan`) with the same `od_entry_source`, `od_entry_id` (product-prefixed) and
+ * `od_placement_id` this entry's Pricing link carries.
+ */
+export function campaignPlansAttribution(source: CampaignEntrySource, entryId: string, context?: Pick<CampaignPricingContext, 'studioId' | 'modality'>) {
+  return {
+    hookId: entrySourceHookId[source],
+    entryId,
+    studioId: context?.studioId ?? defaultStudioForSource[source],
+    modality: context?.modality ?? 'all',
+  };
+}
+
+/**
  * In a top-level browser tab, navigate to Pricing in the same tab so the browser Back button returns straight to
  * OpenMotion. In the Electron desktop app or an embedded iframe, open externally in a new window/tab so the app
  * shell stays intact and X-Frame-Options never blocks the Pricing page.

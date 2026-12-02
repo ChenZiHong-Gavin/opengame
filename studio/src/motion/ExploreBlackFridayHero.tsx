@@ -11,7 +11,8 @@ import {
   type MutableRefObject,
   type PointerEvent,
 } from 'react';
-import { useI18n } from '../i18n/I18n';
+import { currentProductId, type ProductId } from '../../../shared/product-identity';
+import { useI18n, type Translate } from '../i18n/I18n';
 import styles from './ExploreBlackFridayHero.module.css';
 import { MODEL_LOGO_ASSETS, type ModelLogoAsset } from './exploreModelLogos';
 import { BLACK_FRIDAY_CORRIDOR_ARTWORKS } from './blackFridayCorridorArtworks';
@@ -30,6 +31,7 @@ import {
   shouldSkipExploreHeroIntro,
 } from './magi2LaunchModalConfig';
 import { trackMotion } from './tracking';
+import { routeUpgradeClick } from './upgradeRouting';
 
 const RING_COUNT = 6;
 const FOREGROUND_RING_INDEX = RING_COUNT - 2;
@@ -37,6 +39,54 @@ const EAGER_RING_THRESHOLD = RING_COUNT - 3;
 const SIDE_ROWS = 3;
 const BASE_CRUISE_SPEED = 56; // px/sec forward glide along +Z
 const AUTO_COLLAPSE_DELAY_MS = 3200; // hold full-screen opening briefly, then glide to reveal Explore cards
+
+// Model names stay identical across locales; keep each one on a single line inside the widely tracked hero copy
+const HERO_MODEL_NAMES = ['DeepSeek V4.1 Flash', 'GPT Image 2.0', 'Nano Banana 2', 'Seedream 5.5'] as const;
+const HERO_MODEL_NAME_PATTERN = new RegExp(`(${HERO_MODEL_NAMES.map(name => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})`);
+
+/**
+ * OpenGame and OpenMotion share this hero. OpenGame leads with games ("Games Unlimited", unlimited game
+ * characters, scenes and props) and intentionally omits eligibility, which the pricing page and checkout state.
+ * OpenMotion keeps the model-led copy, and only its meta line carries "Go Pro / Go Max only · images need annual".
+ */
+export function resolveExploreHeroCopy(t: Translate, productId: ProductId = currentProductId()) {
+  const shared = {
+    sectionLabel: t('Black Friday flagship image 7 days unlimited hero'),
+    campaign: 'Black Friday',
+    serifLead: '7 Days',
+    serifItalic: 'Unlimited',
+    offerNote: t('Up to 50% off annual'),
+    primaryCta: t('Claim 50% Off'),
+    scrollHintAria: t('Collapse hero to explore'),
+  };
+  if (productId === 'opengame') {
+    return {
+      ...shared,
+      sectionLabel: t('Black Friday game assets 7 days unlimited hero'),
+      serifLead: 'Games',
+      cnHeadline: t('Unlimited game characters, scenes & props for 7 days'),
+      modalities: [
+        t('Unlimited GPT Image 2.0, Nano Banana 2 & Seedream 5.5'),
+        t('Unlimited DeepSeek V4.1 Flash'),
+      ] as readonly string[],
+      // OpenGame drops the fine-print line (PM decision 2026-12-01); the CTA still carries the 50% off claim
+      offerNote: '',
+    };
+  }
+  return {
+    ...shared,
+    cnHeadline: t('Unlimited GPT Image 2.0, Nano Banana 2 & Seedream 5.5'),
+    modalities: [t('Unlimited DeepSeek V4.1 Flash'), t('Go Pro & Go Max only · images need annual')] as readonly string[],
+  };
+}
+
+function keepModelNamesTogether(text: string) {
+  return text.split(HERO_MODEL_NAME_PATTERN).map((part, idx) =>
+    (HERO_MODEL_NAMES as readonly string[]).includes(part)
+      ? <span key={idx} className={styles.modelName}>{part}</span>
+      : part,
+  );
+}
 
 type TileSpec = {
   id: string;
@@ -843,30 +893,22 @@ export function ExploreBlackFridayHero({ active = true, onExpire }: { active?: b
   const claimOffer = (event: MouseEvent<HTMLAnchorElement>) => {
     const clickedId = entryId;
     markHeroCheckoutReturn(clickedId);
-    void trackMotion('ui_click', {
+    const interactionMethod = event.detail === 0 ? 'keyboard' as const : 'pointer' as const;
+    event.currentTarget.href = campaignPricingUrl(locale, 'opengame_explore_bf_hero', clickedId);
+    routeUpgradeClick(event, 'opengame_explore_bf_hero', clickedId, { report: destination => void trackMotion('ui_click', {
       page_name: 'explore',
       area: 'campaign_banner',
       element: 'claim_offer',
       hook_id: 'explore_bf_hero',
       campaign_id: BLACK_FRIDAY_CAMPAIGN,
       entry_id: clickedId,
-      interaction_method: event.detail === 0 ? 'keyboard' : 'pointer',
-    });
-    event.currentTarget.href = campaignPricingUrl(locale, 'opengame_explore_bf_hero', clickedId);
+      destination,
+      interaction_method: interactionMethod,
+    }) });
     window.setTimeout(() => setEntryId(newCampaignEntryId()), 0);
   };
 
-  const copy = {
-    sectionLabel: t('Black Friday flagship image 7 days unlimited hero'),
-    campaign: 'Black Friday',
-    serifLead: 'Create',
-    serifItalic: 'Unlimited',
-    cnHeadline: t('Flagship Image · 7 Days Unlimited'),
-    modalities: [t('Annual Pro & Max'), t('API Supported')] as const,
-    offerNote: t('Up to 50% off annual'),
-    primaryCta: t('Claim 50% Off'),
-    scrollHintAria: t('Collapse hero to explore'),
-  };
+  const copy = resolveExploreHeroCopy(t);
 
   const collapsedEditorialScale = collapsedHeight !== null
     ? Math.min(0.96, Math.max(0.78, (collapsedHeight - 36) / 480))
@@ -922,7 +964,7 @@ export function ExploreBlackFridayHero({ active = true, onExpire }: { active?: b
             <span className={styles.serifRoman}>{copy.serifLead}</span>
             <em className={styles.serifItalic}>{copy.serifItalic}</em>
           </span>
-          <span className={styles.cnHeadline}>{copy.cnHeadline}</span>
+          <span className={styles.cnHeadline}>{keepModelNamesTogether(copy.cnHeadline)}</span>
         </h2>
 
         <BlackFridayCountdown playing={playing} skipIntro={startedCollapsed || collapsed} onExpire={onExpire} />
@@ -932,11 +974,11 @@ export function ExploreBlackFridayHero({ active = true, onExpire }: { active?: b
             {copy.modalities.map((item, idx) => (
               <span key={item} className={styles.metaItem}>
                 {idx > 0 && <span className={styles.metaBar} aria-hidden="true" />}
-                <span>{item}</span>
+                <span>{keepModelNamesTogether(item)}</span>
               </span>
             ))}
           </span>
-          <span>{copy.offerNote}</span>
+          {copy.offerNote && <span>{copy.offerNote}</span>}
         </p>
 
         <div className={styles.actions}>

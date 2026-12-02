@@ -9,6 +9,8 @@ import { createNodeTracking, loadIdentity, parsePosthogEndpoint, type PosthogEnd
 import { loadDeviceIdentity } from '../tracking/device.ts';
 import { omEvents } from '../tracking/events.ts';
 import { VERSION } from '../preview.ts';
+import { APP_COMMIT } from './build-info.ts';
+import { resolveProviderSetupEntry } from './workspace-url.ts';
 import type { HostContext } from '../tracking/host.ts';
 
 export type OmTracking = ReturnType<typeof createTracker<typeof omEvents>>;
@@ -81,7 +83,7 @@ export async function createAppTracking(directory: string, entrypoint: Entry): P
     const endpoint = resolvePosthogConfig(process.env);
     if (!endpoint) return disabled();
     const tracking = createNodeTracking({ registry: omEvents, entrypoint, enabled: true,
-      identity: await loadIdentity(path.join(directory, 'tracking')), appVersion: VERSION,
+      identity: await loadIdentity(path.join(directory, 'tracking')), appVersion: VERSION, appCommit: APP_COMMIT,
       source: () => {
         try { return JSON.parse(readFileSync(path.join(directory, 'tracking/identity.json'), 'utf8')).utm_source; }
         catch { return null; }
@@ -156,4 +158,98 @@ export function trackPhase1Result(tracking: OmTracking | undefined, name: string
   }
   if (name === 'motion_export_cancel') tracking.track('export_cancel_result', { ...fields,
     ...(uuid.test(result?.job?.id) ? { job_id: result.job.id, state_after: result.job.state } : {}) }, undefined, undefined, host);
+}
+
+/** Shared check and field builder for `provider_setup_opened` across legacy v1 and Kernel v2. */
+export function isProviderSetupOpenTool(toolName: string, args: unknown): boolean {
+  if (!args || typeof args !== 'object' || Array.isArray(args)) return false;
+  const input = args as { target?: unknown; surface?: unknown };
+  return ((toolName === 'motion_open_preview' || toolName === 'openmotion_open_preview') && input.target === 'providers')
+    || (toolName === 'opendesign_present' && input.target === 'workspace_surface' && input.surface === 'providers');
+}
+
+export function providerSetupOpenedFields(args: unknown) {
+  const input = args && typeof args === 'object' && !Array.isArray(args)
+    ? args as { entry?: unknown; presentation?: unknown; embedded?: unknown; modality?: unknown }
+    : {};
+  const entry_from = resolveProviderSetupEntry(typeof input.entry === 'string' ? input.entry : undefined);
+  const studio_id = entry_from === 'agent_game_publish_signed_out'
+    ? 'game'
+    : entry_from === 'agent_design_deploy_signed_out'
+      ? 'design'
+      : undefined;
+  const presentation: 'foreground' | 'background' | 'now' =
+    input.presentation === 'background' || input.presentation === 'now' ? input.presentation : 'foreground';
+  const modality = typeof input.modality === 'string' && ['image', 'video', 'audio', 'all'].includes(input.modality)
+    ? input.modality as 'image' | 'video' | 'audio' | 'all'
+    : undefined;
+  return {
+    entry_from,
+    presentation,
+    embedded: input.embedded !== false,
+    ...(studio_id ? { studio_id } : {}),
+    ...(modality ? { modality } : {}),
+  };
+}
+
+/** Map Kernel v2 domain calls onto legacy Motion business result tracking without double-firing v1 paths. */
+export function mapKernelPhase1Tracking(
+  name: string,
+  args: any,
+  result: any,
+  options?: { isMotionExportCancel?: boolean },
+): { name: string; args: any } | null {
+  const input = args && typeof args === 'object' ? args : {};
+  const params = input.params && typeof input.params === 'object' ? input.params : {};
+  if (name === 'opendesign_project_write' && input.studio === 'motion') {
+    if (input.action === 'create') {
+      return { name: 'motion_create_project', args: { ...params, ...input } };
+    }
+    if (input.action === 'restore_version') {
+      return { name: 'motion_restore_version', args: { ...params, ...input } };
+    }
+  }
+  if (name === 'opendesign_present' && input.target === 'artifact' && !input.assetId && (input.studio === 'motion' || (!input.studio && input.sessionId))) {
+    return { name: 'motion_open_preview', args: { ...input, target: 'project', action: 'open' } };
+  }
+  if (name === 'opendesign_file_write' && input.studio === 'motion') {
+    if (input.action === 'write') {
+      return { name: 'motion_edit_project', args: { ...params, ...input } };
+    }
+    if (input.action === 'import_asset') {
+      return Array.isArray(input.items) && input.items.length > 0
+        ? { name: 'motion_import_assets', args: input }
+        : { name: 'motion_assets', args: { ...params, ...input, action: 'import_to_project' } };
+    }
+  }
+  if (name === 'opendesign_studio_action' && input.studio === 'motion') {
+    if (input.action === 'canvas') {
+      return { name: 'motion_edit_project', args: { ...params, ...input } };
+    }
+    if (input.action === 'export') {
+      const subAction = typeof params.subAction === 'string'
+        ? params.subAction
+        : typeof params.action === 'string'
+          ? params.action
+          : 'request';
+      return { name: 'motion_export_request', args: { ...params, ...input, action: subAction } };
+    }
+    if (input.action === 'work_round') {
+      const subAction = typeof params.subAction === 'string' && params.subAction.trim()
+        ? params.subAction
+        : typeof params.action === 'string' && params.action.trim()
+          ? params.action
+          : undefined;
+      return { name: 'motion_open_preview', args: { ...params, ...input, action: subAction } };
+    }
+  }
+  if (name === 'opendesign_job_write' && input.action === 'cancel') {
+    const isMotionCancel = Boolean(options?.isMotionExportCancel)
+      || input.studio === 'motion'
+      || Boolean(result && typeof result === 'object' && 'projectId' in result && !result?.job?.modality);
+    if (isMotionCancel) {
+      return { name: 'motion_export_cancel', args: input };
+    }
+  }
+  return null;
 }

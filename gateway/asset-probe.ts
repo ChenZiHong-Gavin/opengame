@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
-import { open, readFile, stat } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { access, open, readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { crc32, inflate } from 'node:zlib';
@@ -76,18 +77,173 @@ async function extractAudioWaveform(ffmpeg: string, file: string, streamIndex: n
   }
 }
 
-/** Check local saving prerequisites before a generation can incur model usage. */
-export async function requireLibraryMediaRuntime() {
-  await requireNativeRuntime(pluginRoot, 'media');
-  const binaries = verificationBinaries();
-  for (const [name, binary] of Object.entries(binaries)) {
-    try {
-      const result = await execute(binary, ['-version'], pluginRoot, 5000);
-      if (result.code) throw new Error('Media tool failed to start');
-    } catch {
-      throw new Error(`ASSET_MEDIA_RUNTIME_NOT_READY: ${name} is unavailable. Prepare this installation's media components, or configure HYPERFRAMES_FFMPEG_PATH and HYPERFRAMES_FFPROBE_PATH for a source checkout, then restart the service. No model request was made by this check.`);
+const MEDIA_RUNTIME_PROBE_TIMEOUT_MS = 15_000;
+const MEDIA_RUNTIME_CACHE_TTL_MS = 5 * 60_000;
+const TRANSIENT_PROBE_ERRNO = new Set(['EBUSY', 'ETXTBSY']);
+
+const verifiedMediaRuntimeCache = new Map<string, number>();
+const inFlightMediaRuntimeProbes = new Map<string, Promise<void>>();
+
+export function resetMediaRuntimeCacheForTest() {
+  verifiedMediaRuntimeCache.clear();
+  inFlightMediaRuntimeProbes.clear();
+}
+
+function signalAbortError(signal: AbortSignal): Error {
+  if (signal.reason instanceof Error) return signal.reason;
+  const err = new Error(typeof signal.reason === 'string' && signal.reason ? signal.reason : 'Operation aborted');
+  err.name = 'AbortError';
+  return err;
+}
+
+function raceWithSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return promise;
+  if (signal.aborted) return Promise.reject(signalAbortError(signal));
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(signalAbortError(signal));
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      value => { signal.removeEventListener('abort', onAbort); resolve(value); },
+      error => { signal.removeEventListener('abort', onAbort); reject(error); },
+    );
+  });
+}
+
+async function isExecutableFile(candidate: string): Promise<boolean> {
+  try {
+    const info = await stat(candidate);
+    if (!info.isFile()) return false;
+    if (process.platform !== 'win32') await access(candidate, constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function resolveExecutablePath(binary: string): Promise<string | null> {
+  if (!binary) return null;
+  if (path.isAbsolute(binary) || binary.includes('/') || binary.includes('\\')) {
+    const resolved = path.resolve(pluginRoot, binary);
+    return (await isExecutableFile(resolved)) ? resolved : null;
+  }
+  const dirs = (process.env.PATH ?? '').split(path.delimiter).filter(Boolean);
+  const exts = process.platform === 'win32' && !path.extname(binary)
+    ? [...(process.env.PATHEXT ?? '.COM;.EXE;.BAT;.CMD').split(';').filter(Boolean), '']
+    : [''];
+  for (const dir of dirs) {
+    const resolvedDir = path.isAbsolute(dir) ? dir : path.resolve(pluginRoot, dir);
+    for (const ext of exts) {
+      const candidate = path.join(resolvedDir, binary + ext);
+      if (await isExecutableFile(candidate)) return candidate;
     }
   }
+  return null;
+}
+
+async function resolveAndFingerprint(binary: string): Promise<{ resolvedPath: string | null; fingerprint: string | null }> {
+  const resolved = await resolveExecutablePath(binary);
+  if (!resolved) return { resolvedPath: null, fingerprint: null };
+  try {
+    const info = await stat(resolved);
+    if (!info.isFile()) return { resolvedPath: null, fingerprint: null };
+    return { resolvedPath: resolved, fingerprint: `${resolved}\0${info.size}\0${info.mtimeMs}` };
+  } catch {
+    return { resolvedPath: null, fingerprint: null };
+  }
+}
+
+async function probeSingleBinary(name: string, binary: string): Promise<Error | null> {
+  let lastError: unknown;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const result = await execute(binary, ['-version'], pluginRoot, MEDIA_RUNTIME_PROBE_TIMEOUT_MS);
+      if (result.code) throw new Error('Media tool failed to start');
+      return null;
+    } catch (error) {
+      lastError = error;
+      const code = (error as NodeJS.ErrnoException | undefined)?.code;
+      if (attempt === 0 && typeof code === 'string' && TRANSIENT_PROBE_ERRNO.has(code)) {
+        await new Promise<void>(resolve => {
+          const timer = setTimeout(resolve, 250);
+          timer.unref?.();
+        });
+        continue;
+      }
+      break;
+    }
+  }
+  return lastError !== undefined
+    ? new Error(`ASSET_MEDIA_RUNTIME_NOT_READY: ${name} is unavailable. Prepare this installation's media components, or configure HYPERFRAMES_FFMPEG_PATH and HYPERFRAMES_FFPROBE_PATH for a source checkout, then restart the service and retry with a new requestId. No model request was made by this check.`)
+    : null;
+}
+
+async function probeMediaBinaries(binaries: { ffmpeg: string; ffprobe: string }): Promise<void> {
+  // Probe ffmpeg and ffprobe in parallel so cold-start latency stays bounded to one probe budget.
+  const errors = await Promise.all(Object.entries(binaries).map(([name, binary]) => probeSingleBinary(name, binary)));
+  const firstError = errors.find((err): err is Error => err !== null);
+  if (firstError) throw firstError;
+}
+
+async function resolveMediaBinaries(): Promise<{
+  binaries: { ffmpeg: string; ffprobe: string };
+  cacheKey: string | null;
+}> {
+  const raw = verificationBinaries();
+  const [ffmpegResolved, ffprobeResolved] = await Promise.all([
+    resolveAndFingerprint(raw.ffmpeg),
+    resolveAndFingerprint(raw.ffprobe),
+  ]);
+  const binaries = {
+    ffmpeg: ffmpegResolved.resolvedPath ?? raw.ffmpeg,
+    ffprobe: ffprobeResolved.resolvedPath ?? raw.ffprobe,
+  };
+  const cacheKey = ffmpegResolved.fingerprint && ffprobeResolved.fingerprint
+    ? `${ffmpegResolved.fingerprint}\0${ffprobeResolved.fingerprint}`
+    : null;
+  return { binaries, cacheKey };
+}
+
+/** Default bounded wait for background managed media runtime preparation before a paid generation. */
+export const DEFAULT_MEDIA_RUNTIME_WAIT_MS = 30_000;
+
+/** Check local saving prerequisites before a generation can incur model usage. */
+export async function requireLibraryMediaRuntime(options: { signal?: AbortSignal; waitForPreparationMs?: number } = {}) {
+  if (options.signal?.aborted) throw signalAbortError(options.signal);
+  await requireNativeRuntime(pluginRoot, 'media', {
+    waitMs: options.waitForPreparationMs ?? 0,
+    signal: options.signal,
+  });
+  if (options.signal?.aborted) throw signalAbortError(options.signal);
+  const { binaries, cacheKey } = await resolveMediaBinaries();
+  if (options.signal?.aborted) throw signalAbortError(options.signal);
+  if (cacheKey) {
+    const cachedUntil = verifiedMediaRuntimeCache.get(cacheKey);
+    if (cachedUntil !== undefined && cachedUntil > Date.now()) {
+      return binaries;
+    }
+    let probe = inFlightMediaRuntimeProbes.get(cacheKey);
+    if (!probe) {
+      probe = probeMediaBinaries(binaries)
+        .then(() => {
+          if (verifiedMediaRuntimeCache.size >= 16) verifiedMediaRuntimeCache.clear();
+          verifiedMediaRuntimeCache.set(cacheKey, Date.now() + MEDIA_RUNTIME_CACHE_TTL_MS);
+        })
+        .finally(() => {
+          if (inFlightMediaRuntimeProbes.get(cacheKey) === probe) {
+            inFlightMediaRuntimeProbes.delete(cacheKey);
+          }
+        });
+      // Prevent unhandledRejection when every waiting caller aborts before a failing shared probe settles.
+      probe.catch(() => {});
+      inFlightMediaRuntimeProbes.set(cacheKey, probe);
+    }
+    await raceWithSignal(probe, options.signal);
+    return binaries;
+  }
+  // Never positively cache unresolved executables; still honor caller abort cleanly.
+  const directProbe = probeMediaBinaries(binaries);
+  directProbe.catch(() => {});
+  await raceWithSignal(directProbe, options.signal);
   return binaries;
 }
 
@@ -263,7 +419,7 @@ export async function probeLibraryMedia(file: string): Promise<{
     if (staticImage) return staticImage;
   }
   await requireNativeRuntime(pluginRoot, 'media');
-  const binaries = verificationBinaries();
+  const { binaries } = await resolveMediaBinaries();
   const result = await execute(binaries.ffprobe, ['-v', 'error', '-show_streams', '-show_format', '-of', 'json', file], path.dirname(file), 60_000);
   if (result.code) throw new Error('This file is not readable image, video, audio or GLB 3D media');
   const media = JSON.parse(result.stdout);

@@ -108,11 +108,13 @@ export async function setup(options) {
     assert(!plan.metadata.configFile || !['apps', 'cache', 'hosts'].some(name => contains(path.join(home, name), plan.metadata.configFile)), 'Keep host configuration outside managed application/cache/host directories');
     if (plan.layout !== 'deepseek') assert(!contains(dataDirectory, plan.skillsDirectory) && !contains(plan.skillsDirectory, dataDirectory)
       && !contains(plan.skillsDirectory, home) && !contains(home, plan.skillsDirectory), 'Keep user data, installed Skills and application/cache directories separate');
-    if (plan.layout === 'bundle') await checkSkillOwner(path.join(plan.skillsDirectory, 'openmotion-workflows'), home, plan.skillOwner || plan.host, plan.layout);
+    if (plan.layout === 'flat') {
+      await checkSkillOwner(path.join(plan.skillsDirectory, 'opendesign'), home, plan.skillOwner || plan.host, 'flat');
+    }
     const appRoot = path.join(home, 'apps', manifest.version + '-' + manifest.application.sha256.slice(0, 16));
     if (!await readJSON(path.join(appRoot, '.npm-install.json'))) {
       const archive = path.join(home, 'cache/downloads', manifest.application.sha256 + '.tar.gz');
-      console.error('OpenMotion: preparing application ' + manifest.version);
+      console.error('OpenDesign: preparing application ' + manifest.version);
       await obtainAsset(manifest.application, archive, true);
       await mkdir(path.dirname(appRoot), { recursive: true });
       const temporary = await mkdtemp(path.join(home, 'apps', '.install-'));
@@ -121,7 +123,7 @@ export async function setup(options) {
         const pkg = await readJSON(path.join(temporary, 'package.json'));
         assert.equal(pkg?.version, manifest.version, 'Application version does not match manifest');
         if (manifest.templateEnvironment) assert.equal((await readJSON(path.join(temporary, 'shared/template-config.json')))?.environment, templateEnvironment, 'Application template environment does not match manifest');
-        for (const file of ['mcp.ts', 'scripts/npm-runtime.mjs', 'studio/build/index.html', 'skills/openmotion-video/SKILL.md']) await readFile(path.join(temporary, file));
+        for (const file of ['mcp.ts', 'scripts/npm-runtime.mjs', 'studio/build/index.html', 'skills/opendesign/SKILL.md']) await readFile(path.join(temporary, file));
         assert(!contains(temporary, process.execPath), 'Node must remain external to the lightweight application');
         const npm = process.env.npm_execpath || path.join(path.dirname(process.execPath), process.platform === 'win32' ? 'node_modules/npm/bin/npm-cli.js' : '../lib/node_modules/npm/bin/npm-cli.js');
         if (manifest.bundledDependencies) {
@@ -149,6 +151,7 @@ export async function setup(options) {
     for (const target of targets) directories.push({ target, existed: await checkSkillOwner(target, home, plan.skillOwner || plan.host, plan.layout), movedOld: false, movedNew: false });
     for (const target of await obsoleteSkills(plan, home, targets)) directories.push({ target, existed: true, removeOnly: true, movedOld: false, movedNew: false });
     let wroteState = false, wroteLauncher = false, state;
+    const previousLauncher = previous ? await readFile(launcher, 'utf8').catch(() => null) : null;
     try {
       for (const item of directories) {
         await mkdir(path.dirname(item.target), { recursive: true });
@@ -160,7 +163,7 @@ export async function setup(options) {
         if (item.existed) { await rename(item.target, item.backup); item.movedOld = true; }
         if (!item.removeOnly) { await rename(item.stage, item.target); item.movedNew = true; }
       }
-      await writeAtomic(launcher, `import { readFile } from 'node:fs/promises';\nimport { spawn } from 'node:child_process';\nimport { pathToFileURL } from 'node:url';\nconst state = JSON.parse(await readFile(new URL('./install.json', import.meta.url), 'utf8'));\nawait (await import(pathToFileURL(state.appRoot + '/scripts/npm-runtime.mjs'))).configureNativeEnvironment(state.appRoot);\nconst child = spawn(process.execPath, ['--experimental-strip-types', state.appRoot + '/mcp.ts'], { cwd: state.appRoot, env: { ...process.env, MOTION_DATA_DIR: state.dataDirectory }, stdio: 'inherit', windowsHide: true });\nfor (const signal of ['SIGTERM', 'SIGINT']) process.on(signal, () => child.kill(signal));\nchild.once('error', error => { console.error(error.message); process.exitCode = 1; });\nchild.once('exit', code => { process.exitCode = code ?? 1; });\n`);
+      await writeAtomic(launcher, `import { readFile } from 'node:fs/promises';\nimport { spawn } from 'node:child_process';\nimport { pathToFileURL } from 'node:url';\nconst state = JSON.parse(await readFile(new URL('./install.json', import.meta.url), 'utf8'));\nawait (await import(pathToFileURL(state.appRoot + '/scripts/npm-runtime.mjs'))).configureNativeEnvironment(state.appRoot);\nconst child = spawn(process.execPath, ['--experimental-strip-types', state.appRoot + '/mcp.ts'], { cwd: state.appRoot, env: { ...process.env, MOTION_DATA_DIR: state.dataDirectory, OPENDESIGN_MCP_KERNEL: process.env.OPENDESIGN_MCP_KERNEL || 'v2' }, stdio: 'inherit', windowsHide: true });\nfor (const signal of ['SIGTERM', 'SIGINT']) process.on(signal, () => child.kill(signal));\nchild.once('error', error => { console.error(error.message); process.exitCode = 1; });\nchild.once('exit', code => { process.exitCode = code ?? 1; });\n`);
       wroteLauncher = true;
       const registered = previous?.hosts || (previous?.skillsDirectory ? { codex: { skillsDirectory: previous.skillsDirectory } } : {});
       state = { ...previous, managedBy, version: manifest.version, templateEnvironment, appRoot, dataDirectory, launcher,
@@ -171,6 +174,9 @@ export async function setup(options) {
       // Before registration, so a host starting the service right away does not run a second npm into the same directory.
       await prepareAccountConnector(appRoot, dataDirectory);
       await plan.register();
+      if (previous) {
+        await retireIdleBackendOnUpgrade(appRoot, dataDirectory);
+      }
       if (plan.host === 'deepseek' && previous?.hosts?.deepseek?.bundleDirectory) {
         console.error('OpenMotion: previous Harness bundle retained at ' + previous.hosts.deepseek.bundleDirectory + '. Refresh host Tools/Skills; remove this old bundle only after the host has stopped.');
       }
@@ -182,7 +188,7 @@ export async function setup(options) {
       if (plan.host === 'codex') onboarding = await persistInstallationOnboarding(onboarding, path.join(home, 'onboarding'));
       let publicSkill = { status: 'skipped', reason: 'custom Skills directory' };
       if (!options.skillsDirectory) {
-        publicSkill = await installPublicSkill({ host: plan.host, ref: manifest.commit }).catch(error => {
+        publicSkill = await installPublicSkill({ host: plan.host, ref: manifest.publicSkillRef }).catch(error => {
           console.error('OpenMotion: public Skill installation failed; runtime remains installed. ' + error.message);
           return { status: 'failed', reason: error.message };
         });
@@ -191,6 +197,7 @@ export async function setup(options) {
         await attribution.recordInstallation(dataDirectory, plan.host, options.utmSource);
       } catch (error) { console.error('OpenMotion: installation attribution unavailable: ' + error.message); }
       return { ...state, publicSkill, host: plan.host, hostInstallation: plan.metadata, nativeDependencies: 'background-preparation; status and retry available in Studio',
+        ...(plan.warnings?.length ? { warnings: plan.warnings } : {}),
         ...(plan.agentRegistration ? { agentRegistration: { ...plan.agentRegistration, instructions: agentRegistrationInstructions } } : {}), onboarding };
     } catch (error) {
       if (plan.host === 'deepseek') {
@@ -202,7 +209,10 @@ export async function setup(options) {
           throw error;
         }
       }
-      if (wroteLauncher && !previous) await rm(launcher, { force: true });
+      if (wroteLauncher) {
+        if (previousLauncher !== null) await writeAtomic(launcher, previousLauncher).catch(() => {});
+        else if (!previous) await rm(launcher, { force: true });
+      }
       if (wroteState) { if (previous) await writeJSON(stateFile, previous); else await rm(stateFile, { force: true }); }
       for (const item of [...directories].reverse()) {
         if (item.movedNew) await rm(item.target, { recursive: true, force: true });
@@ -212,6 +222,18 @@ export async function setup(options) {
     } finally { for (const item of directories) if (item.stage) await rm(item.stage, { recursive: true, force: true }); }
 
   });
+}
+
+async function retireIdleBackendOnUpgrade(appRoot, dataDirectory) {
+  try {
+    const updater = await import(pathToFileURL(path.join(appRoot, 'shared/source-update.ts')).href);
+    const outcome = await updater.defaultShutdownIdleBackend(dataDirectory);
+    if (outcome?.deferred) {
+      console.error('OpenDesign: an older local backend is currently busy with active work and was left running; the upgraded backend will take effect once active work finishes.');
+    }
+  } catch {
+    // Best-effort only; active jobs or minimal test fixtures never block setup completion.
+  }
 }
 
 /**
@@ -230,7 +252,7 @@ async function prepareAccountConnector(appRoot, dataDirectory) {
 }
 
 // Hosts without an adapter: the Agent applies its own documented MCP format, so the installer never guesses a config file.
-const agentRegistrationInstructions = 'No registration adapter exists for this host, so its configuration was not changed. Add a local stdio MCP server named serverName with exactly transport.command and transport.args (no shell, no extra environment; the launcher sets the workspace and native tools) using this host\'s documented MCP configuration, and make sure the host reads Skills from skillsDirectory. Preserve unrelated settings. Then refresh or reconnect MCP and verify with an actual openmotion_get_project call. Until native tools load, use onboarding.directAccess in this same chat. Report the exact step if the host cannot add a local stdio MCP server.';
+const agentRegistrationInstructions = 'No registration adapter exists for this host, so its configuration was not changed. Add a local stdio MCP server named serverName with exactly transport.command and transport.args (no shell, no extra environment; the launcher sets the workspace, OpenDesign Kernel v2 and native tools) using this host\'s documented MCP configuration, and make sure the host reads Skills from skillsDirectory. Preserve unrelated settings. Then refresh or reconnect MCP and verify with an actual opendesign_discover(target="workspace") call. Until native tools load, use onboarding.directAccess in this same chat. Report the exact step if the host cannot add a local stdio MCP server.';
 
 export function checkBundledDependencyTarget(info) {
   if (!info) return;
@@ -287,15 +309,27 @@ export async function diagnose(options) {
   let stage = 'installation';
   const host = options.host || 'codex';
   const recovery = host === 'claude'
-    ? 'After correcting the reported cause, open /mcp in the current Claude Code session and select Reconnect for openmotion.'
-    : `After correcting the reported cause, refresh or reconnect openmotion in the current ${host} host${options.profile ? ' profile ' + options.profile : ''}.`;
+    ? 'After correcting the reported cause, open /mcp in the current Claude Code session and select Reconnect for opendesign.'
+    : `After correcting the reported cause, refresh or reconnect opendesign in the current ${host} host${options.profile ? ' profile ' + options.profile : ''}.`;
   try {
     const { state, connection, home } = await installedConnection(options);
     stage = 'mcp_probe';
-    const expectedTools = (await readJSON(path.join(state.appRoot, 'shared/mcp-profiles.json'))).phase1.tools;
-    const checked = checkTransport(connection, state.version, { expectedTools, dataDirectory: state.dataDirectory });
+    const profiles = await readJSON(path.join(state.appRoot, 'shared/mcp-profiles.json'));
+    const explicitMode = process.env.OPENDESIGN_MCP_KERNEL?.trim().toLowerCase();
+    let useLegacy = explicitMode === 'legacy' || explicitMode === '1' || explicitMode === 'openmotion';
+    if (!explicitMode) {
+      const anyV2Host = Object.values(state.hosts ?? {}).some(entry => entry?.serverName === 'opendesign');
+      if (!anyV2Host) {
+        const launcherSource = await readFile(state.launcher, 'utf8').catch(() => '');
+        if (!launcherSource.includes('OPENDESIGN_MCP_KERNEL')) useLegacy = true;
+      }
+    }
+    const expectedTools = useLegacy ? profiles.phase1.tools : (profiles.opendesign?.tools || profiles.phase1.tools);
+    const checked = checkTransport(connection, state.version, { expectedTools, dataDirectory: state.dataDirectory, kernelMode: useLegacy ? 'legacy' : 'v2' });
     return { status: 'passed', host, ...checked, hostSessionVerified: false, directAccess: directAccess(home, host, state.appRoot, options),
-      nextAction: 'Use working native tools for this installation, otherwise use directAccess in this same chat. Verify openmotion_get_project and the original project/version before continuing. This probe does not refresh native discovery. Request host recovery only if permitted direct access also fails.' };
+      nextAction: useLegacy
+        ? 'Use working native tools for this installation, otherwise use directAccess in this same chat. Verify openmotion_get_project and the original project/version before continuing. This probe does not refresh native discovery. Request host recovery only if permitted direct access also fails.'
+        : 'Use working native tools for this installation, otherwise use directAccess in this same chat. Verify opendesign_discover(target="workspace") and the original project/version before continuing. This probe does not refresh native discovery. Request host recovery only if permitted direct access also fails.' };
   } catch (error) {
     return { status: 'failed', host, stage: error.stage || stage, code: error.code || 'MCP_DIAGNOSIS_FAILED', message: redact(error.message, process.env),
       hostSessionVerified: false, nextAction: recovery + ' Keep existing projects and exports; do not create replacement work or blindly replay a mutation.' };

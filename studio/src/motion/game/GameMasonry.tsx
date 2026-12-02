@@ -1,20 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent, type ReactNode } from 'react';
 import type { GameCard } from '../../../../shared/game-contract';
-import repositoryMedia from '../../../../repository-media.json';
+import { gamePreviewUrl } from './gamePreviewUrl';
 import { findScrollContainer } from '../../utils/scrollActivity';
 import { AssetHoverVideo } from '../AssetHoverVideo';
-
-const previewDirectory = 'library/game-previews/';
-const hostedPreviews = new Map(repositoryMedia.files.filter(file => file.path.startsWith(previewDirectory)).map(file => [file.path, file.url]));
-const draftPreviews = import.meta.env.DEV
-  ? new Set(Object.keys(import.meta.glob('../../../../library/game-previews/*.mp4')))
-  : undefined;
-
-function gamePreviewUrl(id: string) {
-  const filename = `${id}.mp4`;
-  const path = previewDirectory + filename;
-  return hostedPreviews.get(path) ?? (draftPreviews?.has(`../../../../${path}`) ? `/game-preview-drafts/${filename}` : undefined);
-}
 
 function gameCardAt(target: EventTarget | null) {
   return target instanceof Element ? target.closest<HTMLElement>('[data-game-preview-id]') : null;

@@ -8,6 +8,8 @@ import { tools, publicTools, rpc, mcpRegistry } from '../mcp.ts';
 import { fixture } from './fixtures.ts';
 import { workflowEntryGuide, packagedSkills } from '../shared/workflow.ts';
 import { templateDiscoveryGuide, skillDiscoveryGuide } from '../shared/workflow-entry.js';
+import { OPENDESIGN_KERNEL_TOOLS, kernelInstructions } from '../shared/opendesign-kernel-tools.ts';
+import { createMcpClientState } from '../shared/mcp-template-recommendations.ts';
 
 const phase1 = JSON.parse(readFileSync(new URL('../shared/mcp-profiles.json', import.meta.url), 'utf8')).phase1;
 const target: string[] = phase1.tools;
@@ -71,3 +73,38 @@ test('packaged Skills reference only publicly callable Tool names', () => {
     }
   }
 });
+
+test('opendesign profile exposes Kernel v2 tools, instructions, MCP App extensions and legacy escape hatch', () => fixture(async store => {
+  const registry = mcpRegistry('opendesign');
+  assert.equal(registry.profile, 'opendesign');
+  assert.deepEqual(registry.tools.map(tool => tool.name), OPENDESIGN_KERNEL_TOOLS.map(tool => tool.name));
+  assert.equal(registry.instructions, kernelInstructions());
+
+  const clientState = createMcpClientState();
+  const initialized: any = await rpc({
+    jsonrpc: '2.0',
+    id: 1,
+    method: 'initialize',
+    params: {
+      protocolVersion: '2025-11-25',
+      capabilities: { extensions: { 'io.modelcontextprotocol/ui': { mimeTypes: ['text/html;profile=mcp-app'] } } },
+    },
+  }, store, registry, undefined, clientState);
+  assert.equal(initialized.result.serverInfo.name, 'opendesign');
+  assert.equal(initialized.result.instructions, kernelInstructions());
+  assert.deepEqual(initialized.result.capabilities, { tools: {}, resources: {} });
+
+  const listed: any = await rpc({ jsonrpc: '2.0', id: 2, method: 'tools/list' }, store, registry, undefined, clientState);
+  const listedNames = listed.result.tools.map((tool: any) => tool.name);
+  for (const name of [...OPENDESIGN_KERNEL_TOOLS.map(tool => tool.name), 'opendesign_show_templates', 'opendesign_show_video']) {
+    assert.ok(listedNames.includes(name), `missing v2 tool ${name}`);
+  }
+
+  const resources: any = await rpc({ jsonrpc: '2.0', id: 3, method: 'resources/list' }, store, registry, undefined, clientState);
+  assert.ok(resources.result.resources.some((item: any) => item.uri === 'opendesign://workflow/game/start'));
+
+  const legacyInit: any = await rpc({ jsonrpc: '2.0', id: 4, method: 'initialize' }, store, registry, undefined, undefined, { kernelMode: 'legacy' });
+  assert.equal(legacyInit.result.serverInfo.name, 'openmotion');
+  const legacyList: any = await rpc({ jsonrpc: '2.0', id: 5, method: 'tools/list' }, store, registry, undefined, undefined, { kernelMode: 'legacy' });
+  assert.deepEqual(legacyList.result.tools.map((tool: any) => tool.name), target);
+}));

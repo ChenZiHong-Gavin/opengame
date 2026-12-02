@@ -53,6 +53,8 @@ test('present_asset enforces MCP write scope and reuses the HTTP deliverable wit
 
 test('Streamable HTTP /mcp supports initialize, tools/list, tools/call, scoped tokens, SSE GET, and DELETE termination', () =>
   fixture(async store => {
+    const previousKernel = process.env.OPENDESIGN_MCP_KERNEL;
+    delete process.env.OPENDESIGN_MCP_KERNEL;
     const running = await startServer(store, 0, { editor: false });
     const port = (running.server.address() as { port: number }).port;
     const origin = `http://127.0.0.1:${port}`;
@@ -84,7 +86,7 @@ test('Streamable HTTP /mcp supports initialize, tools/list, tools/call, scoped t
       assert.equal(storedRaw.includes(readTokenBundle.token), false);
       assert.equal(storedRaw.includes(writeTokenBundle.token), false);
 
-      // Initialize Streamable HTTP MCP session
+      // Initialize Streamable HTTP MCP session (defaults to OpenDesign Kernel v2)
       const initRes = await fetch(mcpUrl, {
         method: 'POST',
         headers: {
@@ -107,7 +109,7 @@ test('Streamable HTTP /mcp supports initialize, tools/list, tools/call, scoped t
       const sessionId = initRes.headers.get('mcp-session-id');
       assert.ok(sessionId);
       const initPayload = (await initRes.json()) as any;
-      assert.equal(initPayload.result.serverInfo.name, 'openmotion');
+      assert.equal(initPayload.result.serverInfo.name, 'opendesign');
 
       // List tools on session
       const listRes = await fetch(mcpUrl, {
@@ -121,7 +123,8 @@ test('Streamable HTTP /mcp supports initialize, tools/list, tools/call, scoped t
       });
       assert.equal(listRes.status, 200);
       const listPayload = (await listRes.json()) as any;
-      assert.ok(listPayload.result.tools.some((tool: any) => tool.name === 'openmotion_assets_use'));
+      assert.ok(listPayload.result.tools.some((tool: any) => tool.name === 'opendesign_discover'));
+      assert.ok(listPayload.result.tools.every((tool: any) => tool.name.startsWith('opendesign_')));
 
       // Read-only token allows read tool and rejects write tool with -32003
       const readCallRes = await fetch(mcpUrl, {
@@ -135,7 +138,7 @@ test('Streamable HTTP /mcp supports initialize, tools/list, tools/call, scoped t
           jsonrpc: '2.0',
           id: 3,
           method: 'tools/call',
-          params: { name: 'openmotion_get_project', arguments: {} },
+          params: { name: 'opendesign_discover', arguments: { target: 'workspace' } },
         }),
       });
       assert.equal(readCallRes.status, 200);
@@ -154,8 +157,10 @@ test('Streamable HTTP /mcp supports initialize, tools/list, tools/call, scoped t
           id: 4,
           method: 'tools/call',
           params: {
-            name: 'openmotion_create_project',
+            name: 'opendesign_project_write',
             arguments: {
+              action: 'create',
+              studio: 'motion',
               requestId: 'req-mcp-http-forbidden-1',
               projectType: 'natural_language',
               title: 'Blocked Write',
@@ -182,8 +187,10 @@ test('Streamable HTTP /mcp supports initialize, tools/list, tools/call, scoped t
           id: 5,
           method: 'tools/call',
           params: {
-            name: 'openmotion_create_project',
+            name: 'opendesign_project_write',
             arguments: {
+              action: 'create',
+              studio: 'motion',
               requestId: 'req-mcp-http-create-1',
               projectType: 'natural_language',
               title: 'MCP HTTP Project',
@@ -280,12 +287,16 @@ test('Streamable HTTP /mcp supports initialize, tools/list, tools/call, scoped t
         delete process.env.MOTION_MCP_REQUIRE_AUTH;
       }
     } finally {
+      if (previousKernel === undefined) delete process.env.OPENDESIGN_MCP_KERNEL;
+      else process.env.OPENDESIGN_MCP_KERNEL = previousKernel;
       await running.close();
     }
   }));
 
 
 test('strict MCP 2026-07-28 HTTP clients discover, read and call without a session', () => fixture(async store => {
+  const previousKernel = process.env.OPENDESIGN_MCP_KERNEL;
+  delete process.env.OPENDESIGN_MCP_KERNEL;
   const running = await startServer(store, 0, { editor: false });
   const origin = `http://127.0.0.1:${(running.server.address() as { port: number }).port}`;
   const url = origin + MCP_HTTP_PATH;
@@ -329,16 +340,16 @@ test('strict MCP 2026-07-28 HTTP clients discover, read and call without a sessi
     assert.equal(discovery.headers.get('mcp-session-id'), null);
     assert.ok((await discovery.json()).result.supportedVersions.includes(version));
     const listed = (await (await request('tools/list', {}, capabilities)).json()).result.tools;
-    assert.ok(listed.some((tool: { name: string }) => tool.name === 'openmotion_show_template_recommendations'));
+    assert.ok(listed.some((tool: { name: string }) => tool.name === 'opendesign_show_templates'));
     const plain = (await (await request('tools/list')).json()).result.tools;
-    assert.ok(plain.some((tool: { name: string }) => tool.name === 'openmotion_game_get'));
-    assert.ok(!plain.some((tool: { name: string }) => tool.name === 'openmotion_show_template_recommendations'));
-    const workflow = await request('resources/read', { uri: 'openmotion://workflow/game/start' });
-    assert.ok((await workflow.json()).result.contents[0].text.includes('openmotion_game'));
+    assert.ok(plain.some((tool: { name: string }) => tool.name === 'opendesign_project_read'));
+    assert.ok(!plain.some((tool: { name: string }) => tool.name === 'opendesign_show_templates'));
+    const workflow = await request('resources/read', { uri: 'opendesign://workflow/game/start' });
+    assert.ok((await workflow.json()).result.contents[0].text.includes('opendesign_'));
     const { game } = await gameProjectsFor(store.directory).create({
       prompt: 'Preview link integration game', multiplayer: false, genre: 'casual', style: 'minimal', setting: 'modern',
     });
-    const response = await request('tools/call', { name: 'openmotion_game_get', arguments: { id: game.id } });
+    const response = await request('tools/call', { name: 'opendesign_project_read', arguments: { studio: 'game', action: 'get', projectId: game.id } });
     assert.equal(response.status, 200);
     assert.equal(response.headers.get('mcp-session-id'), null);
     const { result } = await response.json();
@@ -346,9 +357,11 @@ test('strict MCP 2026-07-28 HTTP clients discover, read and call without a sessi
     assert.notEqual(result.isError, true, JSON.stringify(result.structuredContent));
     assert.equal(result.structuredContent.playUrl, `${origin}/api/games/${game.id}/play/index.html`);
     assert.equal((await fetch(result.structuredContent.playUrl)).status, 200);
-    const denied = await request('tools/call', { name: 'openmotion_game_create', arguments: { prompt: 'Read scope must deny this' } });
+    const denied = await request('tools/call', { name: 'opendesign_project_write', arguments: { studio: 'game', action: 'create', prompt: 'Read scope must deny this' } });
     assert.equal((await denied.json()).error.code, -32003);
   } finally {
+    if (previousKernel === undefined) delete process.env.OPENDESIGN_MCP_KERNEL;
+    else process.env.OPENDESIGN_MCP_KERNEL = previousKernel;
     await running.close();
   }
 }));

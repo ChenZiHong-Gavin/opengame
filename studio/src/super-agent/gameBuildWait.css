@@ -1,0 +1,226 @@
+/* Play while you wait: building stage and the return banner over the community feed. */
+.om-sa-build-wait-elapsed {
+  font-size: var(--motion-text-sm);
+  font-variant-numeric: tabular-nums;
+  color: var(--motion-muted);
+}
+
+.om-sa-build-wait-track {
+  position: relative;
+  width: min(240px, 70%);
+  height: 3px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--motion-text) 12%, transparent);
+}
+
+.om-sa-build-wait-track > span {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 35%;
+  border-radius: inherit;
+  background: var(--motion-accent);
+  animation: om-sa-build-wait-slide 1.6s ease-in-out infinite;
+}
+
+@keyframes om-sa-build-wait-slide {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(300%); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .om-sa-build-wait-track > span {
+    width: 100%;
+    animation: none;
+    opacity: 0.5;
+  }
+}
+
+/* Tap hint on "Play games while you wait": the game boards' pointing hand nudges the button, which pulses. */
+.om-sa-build-wait .om-sa-game-draft-actions {
+  position: relative;
+}
+
+.om-sa-build-wait-hand {
+  position: absolute;
+  inset-inline-end: 4px;
+  top: 46%;
+  z-index: 3;
+  display: inline-flex;
+  width: 46px;
+  height: 60px;
+  pointer-events: none;
+  user-select: none;
+  transform-origin: 20% 10%;
+  /* Like the game boards: four taps, then the hand fades out (about 4.6 s). */
+  animation:
+    om-sa-build-wait-hand-fade 4.6s var(--motion-ease-out, ease-out) forwards,
+    om-sa-build-wait-hand-nudge 1.05s var(--motion-ease-out, ease-out) 4;
+}
+
+.om-sa-build-wait-hand img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.om-sa-build-wait-play.om-button[data-hinted] {
+  animation: om-sa-build-wait-play-pulse 1.05s var(--motion-ease-out, ease-out) 4;
+}
+
+@keyframes om-sa-build-wait-hand-fade {
+  0% { opacity: 0; }
+  8%, 88% { opacity: 1; }
+  100% { opacity: 0; }
+}
+
+@keyframes om-sa-build-wait-hand-nudge {
+  0%, 100% { transform: translate3d(5px, 6px, 0) scale(1); }
+  50% { transform: translate3d(-4px, -4px, 0) scale(0.95); }
+}
+
+@keyframes om-sa-build-wait-play-pulse {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(1.03); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .om-sa-build-wait-play.om-button[data-hinted] {
+    animation: none;
+  }
+
+  .om-sa-build-wait-hand {
+    animation: om-sa-build-wait-hand-fade 4.6s linear forwards;
+  }
+}
+
+.om-sa-build-wait-notify {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--motion-space-4);
+  padding: var(--motion-space-4) var(--motion-space-8);
+  border: 0;
+  border-radius: var(--motion-radius-sm);
+  background: transparent;
+  color: var(--motion-muted);
+  font-size: var(--motion-text-sm);
+  cursor: pointer;
+}
+
+.om-sa-build-wait-notify:hover {
+  color: var(--motion-text);
+}
+
+.om-sa-build-wait-banner {
+  /* An app-wide strip across the top of the main stage on every page. The stage content moves down by the
+     strip's height, so it never covers content (a portrait game's HUD, for one). */
+  position: fixed;
+  top: 46px;
+  right: var(--motion-space-4);
+  left: var(--motion-space-4);
+  z-index: 120;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--motion-space-8);
+  height: 36px;
+  padding: 0 var(--motion-space-8);
+  border: 1px solid var(--motion-border);
+  border-radius: var(--motion-radius-md, 8px);
+  background: var(--motion-panel);
+  color: var(--motion-text);
+  font-size: var(--motion-text-sm);
+}
+
+.om-sa-build-wait-banner-icon {
+  display: inline-flex;
+  flex: none;
+}
+
+.om-sa-build-wait-banner[data-phase="ready"] .om-sa-build-wait-banner-icon {
+  color: var(--motion-success);
+}
+
+.om-sa-build-wait-banner[data-phase="stopped"] .om-sa-build-wait-banner-icon {
+  color: var(--motion-danger);
+}
+
+.om-sa-build-wait-banner-label {
+  min-width: 0;
+  overflow: hidden;
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.om-sa-build-wait-banner-action {
+  flex: none;
+  padding: var(--motion-space-4) var(--motion-space-12);
+  border: 0;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--motion-text) 10%, transparent);
+  color: var(--motion-text);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.om-sa-build-wait-banner[data-phase="ready"] .om-sa-build-wait-banner-action {
+  background: var(--motion-accent);
+  color: var(--motion-on-action);
+}
+
+.om-sa-build-wait-banner-close {
+  display: inline-flex;
+  flex: none;
+  padding: var(--motion-space-4);
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--motion-muted);
+  cursor: pointer;
+}
+
+.om-sa-build-wait-play.om-button {
+  min-width: 200px;
+  justify-content: center;
+  padding: var(--motion-space-10) var(--motion-space-20);
+  border-radius: 999px;
+  background: var(--motion-accent);
+  color: var(--motion-on-action);
+  font-weight: 600;
+}
+
+.om-sa-build-wait-play.om-button:hover {
+  background: var(--motion-accent-hover);
+}
+
+.om-sa-build-wait-banner-spinner {
+  width: 12px;
+  height: 12px;
+  border: 2px solid color-mix(in srgb, var(--motion-text) 20%, transparent);
+  border-top-color: var(--motion-success);
+  border-radius: 50%;
+  animation: om-sa-build-wait-spin 0.9s linear infinite;
+}
+
+@keyframes om-sa-build-wait-spin {
+  to { transform: rotate(360deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .om-sa-build-wait-banner-spinner { animation: none; }
+}
+
+/* The strip keeps its message centred; dismiss sits at the far right edge. */
+.om-sa-build-wait-banner .om-sa-build-wait-banner-close {
+  position: absolute;
+  top: 50%;
+  right: var(--motion-space-8);
+  transform: translateY(-50%);
+}
+
+body:has(> .om-sa-build-wait-banner) .om-app-stage-body {
+  padding-top: calc(36px + 2 * var(--motion-space-4));
+}

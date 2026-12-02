@@ -111,6 +111,106 @@ test('container connection instructions launch Docker on the host, preserving th
   }
 }));
 
+test('/api/integration, /connect/guide, and /mcp consistently serve Kernel v2 by default and legacy when OPENDESIGN_MCP_KERNEL=legacy', () => fixture(async store => {
+  const previousKernel = process.env.OPENDESIGN_MCP_KERNEL;
+  const previousAutomation = process.env.OPENDESIGN_ENABLE_AUTOMATION;
+  const request = transport(store);
+  const mcpRpc = async (body: Record<string, unknown>, sessionId?: string) => {
+    const response = await request('/mcp', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(sessionId ? { 'Mcp-Session-Id': sessionId } : {}),
+      },
+      body: JSON.stringify(body),
+    });
+    assert.equal(response.status, 200);
+    return {
+      payload: await response.json(),
+      sessionId: response.headers.get('mcp-session-id') ?? sessionId,
+    };
+  };
+  try {
+    delete process.env.OPENDESIGN_MCP_KERNEL;
+    delete process.env.OPENDESIGN_ENABLE_AUTOMATION;
+    const v2 = await (await request('/api/integration')).json();
+    assert.equal(v2.name, 'OpenDesign');
+    assert.equal(v2.kernelMode, 'v2');
+    assert.equal(v2.mcpProfile, 'opendesign');
+    assert.equal(v2.transport.env.OPENDESIGN_MCP_KERNEL, 'v2');
+    assert.equal(v2.transport.env.OPENDESIGN_ENABLE_AUTOMATION, undefined);
+    assert.equal(v2.tools.length, 15);
+    assert.ok(v2.tools.every((tool: any) => tool.name.startsWith('opendesign_')));
+
+    const v2Init = await mcpRpc({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'initialize',
+      params: { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'server-test', version: '1.0.0' } },
+    });
+    assert.equal(v2Init.payload.result.serverInfo.name, 'opendesign');
+    const v2List = await mcpRpc({ jsonrpc: '2.0', id: 2, method: 'tools/list' }, v2Init.sessionId);
+    assert.deepEqual(
+      v2List.payload.result.tools.map((tool: any) => tool.name),
+      v2.tools.map((tool: any) => tool.name),
+    );
+
+    const v2CodexGuide = await (await request('/connect/guide?host=codex')).text();
+    assert.match(v2CodexGuide, /再调用 opendesign_discover\(target="workspace"\)/);
+    assert.doesNotMatch(v2CodexGuide, /再调用 openmotion_get_project/);
+    const v2DeepseekGuide = await (await request('/connect/guide?host=deepseek')).text();
+    assert.match(v2DeepseekGuide, /mcp__openmotion__opendesign_discover/);
+    assert.doesNotMatch(v2DeepseekGuide, /mcp__openmotion__openmotion_get_project/);
+
+    // Enabling OPENDESIGN_ENABLE_AUTOMATION exposes opendesign_automation consistently across
+    // /api/integration tools, stdio transport.env, and HTTP /mcp tools/list.
+    process.env.OPENDESIGN_ENABLE_AUTOMATION = '1';
+    const v2Auto = await (await request('/api/integration')).json();
+    assert.equal(v2Auto.transport.env.OPENDESIGN_ENABLE_AUTOMATION, '1');
+    assert.ok(v2Auto.tools.some((tool: any) => tool.name === 'opendesign_automation'));
+    const v2AutoList = await mcpRpc({ jsonrpc: '2.0', id: 3, method: 'tools/list' }, v2Init.sessionId);
+    assert.deepEqual(
+      v2AutoList.payload.result.tools.map((tool: any) => tool.name),
+      v2Auto.tools.map((tool: any) => tool.name),
+    );
+    delete process.env.OPENDESIGN_ENABLE_AUTOMATION;
+
+    process.env.OPENDESIGN_MCP_KERNEL = 'legacy';
+    const legacy = await (await request('/api/integration')).json();
+    assert.equal(legacy.name, 'OpenMotion');
+    assert.equal(legacy.kernelMode, 'legacy');
+    assert.equal(legacy.mcpProfile, 'phase1');
+    assert.equal(legacy.transport.env.OPENDESIGN_MCP_KERNEL, 'legacy');
+    assert.ok(legacy.tools.some((tool: any) => tool.name === 'openmotion_get_project'));
+    assert.ok(!legacy.tools.some((tool: any) => tool.name === 'opendesign_discover'));
+
+    const legacyInit = await mcpRpc({
+      jsonrpc: '2.0',
+      id: 4,
+      method: 'initialize',
+      params: { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'server-test', version: '1.0.0' } },
+    });
+    assert.equal(legacyInit.payload.result.serverInfo.name, 'openmotion');
+    const legacyList = await mcpRpc({ jsonrpc: '2.0', id: 5, method: 'tools/list' }, legacyInit.sessionId);
+    assert.deepEqual(
+      legacyList.payload.result.tools.map((tool: any) => tool.name),
+      legacy.tools.map((tool: any) => tool.name),
+    );
+
+    const legacyCodexGuide = await (await request('/connect/guide?host=codex')).text();
+    assert.match(legacyCodexGuide, /再调用 openmotion_get_project/);
+    assert.doesNotMatch(legacyCodexGuide, /再调用 opendesign_discover/);
+    const legacyDeepseekGuide = await (await request('/connect/guide?host=deepseek')).text();
+    assert.match(legacyDeepseekGuide, /mcp__openmotion__openmotion_get_project/);
+    assert.doesNotMatch(legacyDeepseekGuide, /mcp__openmotion__opendesign_discover/);
+  } finally {
+    if (previousKernel === undefined) delete process.env.OPENDESIGN_MCP_KERNEL;
+    else process.env.OPENDESIGN_MCP_KERNEL = previousKernel;
+    if (previousAutomation === undefined) delete process.env.OPENDESIGN_ENABLE_AUTOMATION;
+    else process.env.OPENDESIGN_ENABLE_AUTOMATION = previousAutomation;
+  }
+}));
+
 test('SPA route allowlist serves Studio HTML while reserved backend and unknown paths never fall back', () => fixture(async store => {
   let ensureCalls = 0;
   const request = transport(store, {

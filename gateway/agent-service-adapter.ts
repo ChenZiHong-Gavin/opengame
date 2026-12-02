@@ -268,9 +268,9 @@ export async function executeRemoteServiceRun(
 
     if (!response.ok || !response.body) {
       const detail = await response.text().catch(() => '');
-      throw new Error(
+      throw Object.assign(new Error(
         sanitizeServiceError(detail || `Remote Agent service failed (${response.status})`),
-      );
+      ), { status: response.status });
     }
 
     const postToolResult = async (callId: string, result: AgentToolCallResponse) => {
@@ -322,13 +322,13 @@ export async function executeRemoteServiceRun(
 
     await Promise.all(pendingToolCalls);
     if (!sawTerminal && !handlers.signal.aborted) {
-      await handlers.onEvent({ type: 'turn.completed' });
+      throw new Error('Remote Agent stream disconnected before completion');
     }
   } catch (error) {
     if (handlers.signal.aborted) {
       throw new Error('Agent conversation stopped');
     }
-    throw new Error(sanitizeServiceError(error));
+    throw new Error(sanitizeServiceError(error), { cause: error });
   } finally {
     handlers.signal.removeEventListener('abort', onAbort);
   }

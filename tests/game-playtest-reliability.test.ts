@@ -2,12 +2,32 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { runInNewContext } from 'node:vm';
+import { deflateSync } from 'node:zlib';
 import { browserExecutable, browserExecutableCandidates } from '../browser.ts';
-import { GameError, GameProjects, dispatchGameTool, gameCoverDimensions, gameHttp, launchGameBrowser, startGameBrowserPage } from '../game-projects.ts';
+import {
+  GameError,
+  GameProjects,
+  analyzePngFrame,
+  assertGameCoverSize,
+  comparePngFrames,
+  decodePngPixels,
+  dispatchGameTool,
+  gameCoverDimensions,
+  gameHttp,
+  gamePlaytestAssertions,
+  gameTrailerComposition,
+  gameViewportFor,
+  hasHookStateChanged,
+  isCriticalGameAssetFailure,
+  launchGameBrowser,
+  readGameHookState,
+  startGameBrowserPage,
+  validateGameScript,
+} from '../game-projects.ts';
 import { pluginRoot } from '../hyperframes.ts';
 import { handler } from '../server.ts';
 import { gameTools } from '../shared/game-tools.ts';
@@ -405,6 +425,9 @@ test('schema-telemetry contract: every gameTools input field path is registered 
     'GAME_BROWSER_BUSY',
     'GAME_ROOT_NOT_FOUND',
     'GAME_START_TIMEOUT',
+    'GAME_BLANK_SCREEN',
+    'GAME_ASSET_LOAD_FAILED',
+    'GAME_NO_VISUAL_RESPONSE',
     'GAME_NO_LOGIC_MODULE',
     'GAME_LOGIC_RUNTIME_ERROR',
     'GAME_SCRIPT_INVALID',
@@ -590,7 +613,7 @@ test('capture skips hidden/zero-size/ancestor-hidden canvases, picks largest vis
           <canvas id="helper-zero" width="0" height="0" style="width:0;height:0"></canvas>
           <div style="opacity:0"><canvas id="helper-ancestor" width="400" height="300"></canvas></div>
           <div id="app" style="width:800px;height:600px;background:#0f172a;color:#f8fafc;padding:24px">
-            <h1>Visible DOM Puzzle</h1><div id="board">Playable Board</div>
+            <h1>Visible DOM Puzzle</h1><div id="board" style="margin-top:16px;width:480px;height:320px;background:#1e293b;border:4px solid #38bdf8;padding:16px">Playable Board</div>
           </div>
         </body></html>`,
       }]);
@@ -608,7 +631,7 @@ test('capture skips hidden/zero-size/ancestor-hidden canvases, picks largest vis
           <canvas id="main-stage" width="800" height="600" style="width:800px;height:600px"></canvas>
           <script>
             const m = document.getElementById('minimap').getContext('2d'); m.fillStyle = '#000'; m.fillRect(0,0,80,80);
-            const g = document.getElementById('main-stage').getContext('2d'); g.fillStyle = '#22c55e'; g.fillRect(0,0,800,600);
+            const g = document.getElementById('main-stage').getContext('2d'); g.fillStyle = '#22c55e'; g.fillRect(0,0,800,600); g.fillStyle = '#0f172a'; g.fillRect(140,120,360,240);
           </script>
         </body></html>`,
       }]);
@@ -632,7 +655,7 @@ test('capture skips hidden/zero-size/ancestor-hidden canvases, picks largest vis
               document.getElementById('start').style.display = 'none';
               const c = document.getElementById('game');
               c.style.display = 'block';
-              const g = c.getContext('2d'); g.fillStyle = '#38bdf8'; g.fillRect(0, 0, 800, 600);
+              const g = c.getContext('2d'); g.fillStyle = '#38bdf8'; g.fillRect(0, 0, 800, 600); g.fillStyle = '#0f172a'; g.fillRect(160, 120, 420, 300);
             };
           </script>
         </body></html>`,
@@ -855,4 +878,457 @@ test('GameProjects.staticFile, loadStatus, and resetLoad pass canonical resolved
   } finally {
     await rm(workspace, { recursive: true, force: true });
   }
+});
+
+/** Pure-Node PNG encoder helper for deterministic pixel-gate unit tests (supports filter types 0..4 and RGB/RGBA/Gray). */
+function makeTestPng(
+  width: number,
+  height: number,
+  paint: (x: number, y: number) => [number, number, number, number],
+  options: { colorType?: 0 | 2 | 6; filterType?: 0 | 1 | 2 | 3 | 4 } = {},
+): Buffer {
+  const colorType = options.colorType ?? 6;
+  const filterType = options.filterType ?? 0;
+  const bpp = colorType === 0 ? 1 : colorType === 2 ? 3 : 4;
+  const crcTable = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+    crcTable[n] = c >>> 0;
+  }
+  const crc32 = (buf: Buffer) => {
+    let c = 0xffffffff;
+    for (let i = 0; i < buf.length; i++) c = crcTable[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
+    return (c ^ 0xffffffff) >>> 0;
+  };
+  const chunk = (type: string, data: Buffer) => {
+    const out = Buffer.alloc(12 + data.length);
+    out.writeUInt32BE(data.length, 0);
+    out.write(type, 4, 'ascii');
+    data.copy(out, 8);
+    out.writeUInt32BE(crc32(out.subarray(4, 8 + data.length)), 8 + data.length);
+    return out;
+  };
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8;
+  ihdr[9] = colorType;
+
+  const stride = width * bpp;
+  const raw = Buffer.alloc(height * (1 + stride));
+  const prev = new Uint8Array(stride);
+  const curr = new Uint8Array(stride);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const [r, g, b, a] = paint(x, y);
+      const off = x * bpp;
+      if (colorType === 0) curr[off] = r;
+      else if (colorType === 2) { curr[off] = r; curr[off + 1] = g; curr[off + 2] = b; }
+      else { curr[off] = r; curr[off + 1] = g; curr[off + 2] = b; curr[off + 3] = a; }
+    }
+    const rowStart = y * (1 + stride);
+    raw[rowStart] = filterType;
+    for (let i = 0; i < stride; i++) {
+      const a = i >= bpp ? curr[i - bpp] : 0;
+      const b = y > 0 ? prev[i] : 0;
+      const c = y > 0 && i >= bpp ? prev[i - bpp] : 0;
+      let pred = 0;
+      if (filterType === 1) pred = a;
+      else if (filterType === 2) pred = b;
+      else if (filterType === 3) pred = (a + b) >>> 1;
+      else if (filterType === 4) {
+        const p = a + b - c;
+        const pa = Math.abs(p - a);
+        const pb = Math.abs(p - b);
+        const pc = Math.abs(p - c);
+        pred = pa <= pb && pa <= pc ? a : pb <= pc ? b : c;
+      }
+      raw[rowStart + 1 + i] = (curr[i] - pred) & 0xff;
+    }
+    prev.set(curr);
+  }
+  return Buffer.concat([
+    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+    chunk('IHDR', ihdr),
+    chunk('IDAT', deflateSync(raw)),
+    chunk('IEND', Buffer.alloc(0)),
+  ]);
+}
+
+test('gameViewportFor adapts portrait (720x1280) vs landscape (1280x720) and validates overrides', () => {
+  assert.deepEqual(gameViewportFor({ orientation: 'portrait' }), { width: 720, height: 1280, deviceScaleFactor: 1 });
+  assert.deepEqual(gameViewportFor({ orientation: 'landscape' }), { width: 1280, height: 720, deviceScaleFactor: 1 });
+  assert.deepEqual(gameViewportFor({}), { width: 1280, height: 720, deviceScaleFactor: 1 });
+  assert.deepEqual(gameViewportFor(null), { width: 1280, height: 720, deviceScaleFactor: 1 });
+  assert.deepEqual(
+    gameViewportFor({ orientation: 'portrait' }, { width: 540, height: 960, deviceScaleFactor: 2 }),
+    { width: 540, height: 960, deviceScaleFactor: 2 },
+  );
+  assert.throws(() => gameViewportFor({ orientation: 'portrait' }, { width: 100 }), /between 240 and 2560/);
+  assert.throws(() => gameViewportFor({ orientation: 'landscape' }, { deviceScaleFactor: 4 }), /between 1 and 3/);
+});
+
+test('validateGameScript, assertGameCoverSize, gameTools schema, and gameTrailerComposition adapt to portrait 9:16', () => {
+  const portraitViewport = gameViewportFor({ orientation: 'portrait' });
+  // Portrait mouse coordinates (360, 1100) are valid in 720x1280, rejected in 1280x720.
+  assert.deepEqual(
+    validateGameScript([{ type: 'mouse', event: 'click', x: 360, y: 1100 }], portraitViewport),
+    [{ type: 'mouse', event: 'click', x: 360, y: 1100 }],
+  );
+  assert.throws(() => validateGameScript([{ type: 'mouse', event: 'click', x: 360, y: 1100 }]), /inside 1280x720/);
+  // Landscape x=900 is invalid in 720x1280 portrait viewport.
+  assert.throws(() => validateGameScript([{ type: 'mouse', event: 'click', x: 900, y: 300 }], portraitViewport), /inside 720x1280/);
+
+  // MCP playtest schema accepts portrait y up to 1280.
+  const playtestTool = gameTools.find(t => t.name === 'openmotion_game_playtest')!;
+  const normPortrait = normalizeToolInput(playtestTool.inputSchema, {
+    id: 'castle-crush',
+    scripts: [{ type: 'mouse', event: 'click', x: 360, y: 1100 }],
+  });
+  validateInput(playtestTool.inputSchema, normPortrait);
+
+  // Portrait covers accept 720x1280, 540x960, 1080x1920 and 16:9 fallback while rejecting undersized/square covers.
+  assertGameCoverSize({ width: 720, height: 1280 }, 'portrait');
+  assertGameCoverSize({ width: 540, height: 960 }, 'portrait');
+  assertGameCoverSize({ width: 1080, height: 1920 }, 'portrait');
+  assertGameCoverSize({ width: 1280, height: 720 }, 'portrait');
+  assert.throws(() => assertGameCoverSize({ width: 400, height: 700 }, 'portrait'), /540x960/);
+  assert.throws(() => assertGameCoverSize({ width: 800, height: 800 }, 'portrait'), /540x960/);
+
+  // Portrait trailer composition emits 720x1280 dimensions, CSS, mounts, and cards.
+  const built = gameTrailerComposition(
+    {
+      title: 'Sky Runner',
+      description: 'Change lanes and collect coins.',
+      controls: 'Drag to steer',
+      genre: 'racing',
+      multiplayer: false,
+      orientation: 'portrait',
+    },
+    ['assets/gameplay-1.mp4', 'assets/gameplay-2.mp4'],
+    'assets/cover.png',
+  );
+  assert.equal(built.composition.width, 720);
+  assert.equal(built.composition.height, 1280);
+  assert.match(built.html, /width:720px;height:1280px/);
+  assert.match(built.html, /data-width="720" data-height="1280"/);
+  const titleCard = built.files.find(f => f.path === 'compositions/title-card.html')!.content;
+  assert.match(titleCard, /data-width="720" data-height="1280"/);
+});
+
+test('pure-Node PNG decoder, blank-screen gate (>99.5% uniform), and pixel diff handle all PNG filters accurately', () => {
+  // All 5 PNG filter types decode identically to exact RGBA pixels.
+  for (const filterType of [0, 1, 2, 3, 4] as const) {
+    const png = makeTestPng(20, 20, (x, y) => [x * 10, y * 10, (x + y) * 5, 255], { colorType: 6, filterType });
+    const decoded = decodePngPixels(png);
+    assert.ok(decoded, `filterType=${filterType} must decode`);
+    assert.equal(decoded.width, 20);
+    assert.equal(decoded.height, 20);
+    const idx = (7 * 20 + 11) * 4;
+    assert.deepEqual([...decoded.rgba.subarray(idx, idx + 4)], [110, 70, 90, 255]);
+  }
+
+  // RGB & Grayscale PNGs also decode cleanly.
+  const whiteRgb = makeTestPng(40, 40, () => [255, 255, 255, 255], { colorType: 2 });
+  const whiteAnalysis = analyzePngFrame(whiteRgb);
+  assert.ok(whiteAnalysis);
+  assert.equal(whiteAnalysis.isBlank, true);
+  assert.equal(whiteAnalysis.dominantRatio, 1);
+  assert.equal(whiteAnalysis.dominantColor, '#ffffff');
+
+  const blackGray = makeTestPng(40, 40, () => [0, 0, 0, 255], { colorType: 0 });
+  const blackAnalysis = analyzePngFrame(blackGray);
+  assert.ok(blackAnalysis);
+  assert.equal(blackAnalysis.isBlank, true);
+  assert.equal(blackAnalysis.dominantColor, '#000000');
+
+  // 99.7% single color (3 stray pixels out of 1000) is still flagged as blank (>99.5%).
+  const almostBlank = makeTestPng(100, 10, (x, y) => (x < 3 && y === 0 ? [255, 0, 0, 255] : [16, 16, 16, 255]));
+  assert.equal(analyzePngFrame(almostBlank)?.isBlank, true);
+
+  // 98% background + 2% visible sprite/HUD (20 pixels out of 1000) passes as non-blank.
+  const colorfulBoard = makeTestPng(100, 10, (x, y) => (x < 20 && y === 0 ? [250, 204, 21, 255] : [16, 24, 48, 255]));
+  const boardAnalysis = analyzePngFrame(colorfulBoard);
+  assert.ok(boardAnalysis);
+  assert.equal(boardAnalysis.isBlank, false);
+  assert.ok(boardAnalysis.dominantRatio <= 0.985);
+
+  // Pixel diff detects static vs changed frames cleanly.
+  const sameDiff = comparePngFrames(colorfulBoard, colorfulBoard);
+  assert.ok(sameDiff);
+  assert.equal(sameDiff.hasVisualChange, false);
+  assert.equal(sameDiff.changedPixels, 0);
+
+  const clickedBoard = makeTestPng(100, 10, (x, y) => (
+    x < 20 && y === 0
+      ? [250, 204, 21, 255]
+      : x >= 40 && x < 60 && y === 5
+        ? [56, 189, 248, 255]
+        : [16, 24, 48, 255]
+  ));
+  const changedDiff = comparePngFrames(colorfulBoard, clickedBoard);
+  assert.ok(changedDiff);
+  assert.equal(changedDiff.hasVisualChange, true);
+  assert.equal(changedDiff.changedPixels, 20);
+  assert.deepEqual(Object.keys(boardAnalysis).sort(), ['dominantColor', 'dominantRatio', 'isBlank']);
+  assert.deepEqual(Object.keys(changedDiff).sort(), ['changedPixels', 'changedRatio', 'hasVisualChange']);
+});
+
+test('isCriticalGameAssetFailure flags same-origin core assets while ignoring favicon.ico and third-party URLs', () => {
+  const origin = 'http://127.0.0.1:44401';
+  for (const rel of [
+    '/api/games/g1/play/app.js',
+    '/api/games/g1/play/mod.mjs',
+    '/api/games/g1/play/style.css',
+    '/api/games/g1/play/assets/hero.png',
+    '/api/games/g1/play/assets/sky.webp',
+    '/api/games/g1/play/assets/bgm.mp3',
+    '/api/games/g1/play/assets/ui.woff2',
+    '/api/games/g1/play/assets/boss.glb',
+    '/api/games/g1/play/assets/scene.gltf',
+    '/api/games/g1/play/assets/level.json',
+    '/api/games/g1/play/assets/physics.wasm',
+  ]) {
+    assert.equal(isCriticalGameAssetFailure(origin + rel, origin, 'fetch'), true, rel);
+  }
+  // Same-origin extensionless asset library URL fails when loaded as image/media, not raw fetch probe.
+  assert.equal(isCriticalGameAssetFailure(`${origin}/motion-api/assets/bad/versions/bad/media`, origin, 'image'), true);
+  assert.equal(isCriticalGameAssetFailure(`${origin}/motion-api/assets/bad/versions/bad/media`, origin, 'fetch'), false);
+
+  // Explicitly ignore client-aborted requests across all resource types, favicon.ico, and cross-origin third-party URLs.
+  assert.equal(isCriticalGameAssetFailure(`${origin}/api/games/g1/play/app.js`, origin, 'script', 'net::ERR_ABORTED'), false);
+  assert.equal(isCriticalGameAssetFailure(`${origin}/api/games/g1/play/assets/hero.png`, origin, 'image', 'net::ERR_ABORTED'), false);
+  assert.equal(isCriticalGameAssetFailure(`${origin}/api/games/g1/play/assets/level.json`, origin, 'fetch', 'net::ERR_ABORTED'), false);
+  assert.equal(isCriticalGameAssetFailure(`${origin}/api/games/g1/play/assets/bgm.mp3`, origin, 'media', 'net::ERR_ABORTED'), false);
+  assert.equal(isCriticalGameAssetFailure(`${origin}/api/games/g1/play/app.js`, origin, 'script', 'net::ERR_FAILED'), true);
+  assert.equal(isCriticalGameAssetFailure(`${origin}/api/games/g1/play/assets/hero.png`, origin, 'image', 'HTTP 404'), true);
+  assert.equal(isCriticalGameAssetFailure(`${origin}/favicon.ico`, origin, 'image'), false);
+  assert.equal(isCriticalGameAssetFailure(`${origin}/api/games/g1/play/favicon.ico`, origin, 'image'), false);
+  assert.equal(isCriticalGameAssetFailure('https://cdn.example.com/analytics.js', origin, 'script'), false);
+  assert.equal(isCriticalGameAssetFailure('https://fonts.googleapis.com/css2', origin, 'stylesheet'), false);
+});
+
+test('__omGame legacy .state() fallback works in readGameHookState, startGameBrowserPage, and join probe without TypeError', async () => {
+  assert.deepEqual(readGameHookState({ getState: () => ({ phase: 'playing', score: 5 }) }), { phase: 'playing', score: 5 });
+  assert.deepEqual(readGameHookState({ state: () => ({ phase: 'ready', shots: 3 }) }), { phase: 'ready', shots: 3 });
+  assert.equal(readGameHookState({}), undefined);
+  assert.equal(readGameHookState(null), undefined);
+
+  assert.equal(hasHookStateChanged({ state: { score: 0 } }, { state: { score: 10 } }), true);
+  assert.equal(hasHookStateChanged({ state: { score: 0 } }, { state: { score: 0 } }), false);
+  assert.equal(hasHookStateChanged(null, null), false);
+
+  // Built-in portrait templates (castle-crush, sky-runner) expose window.__omGame = { state: () => ..., start, restart }.
+  let phase = 'ready';
+  let startedCalls = 0;
+  const legacyWindow = {
+    __omGame: {
+      state: () => ({ phase, score: 0, elapsed: 0.1 }),
+      start: () => { startedCalls++; phase = 'playing'; },
+    },
+  };
+  const legacyPage = {
+    async $$() { return []; },
+    async $() { return null; },
+    async evaluate(fn: Function) {
+      return runInNewContext(`(${fn.toString()})()`, { window: legacyWindow });
+    },
+    async waitForFunction(fn: Function, _opts: unknown, tick: number | null) {
+      assert.equal(runInNewContext(`(${fn.toString()})(${JSON.stringify(tick)})`, { window: legacyWindow }), true);
+    },
+    keyboard: { async press() {} },
+    mouse: { async click() {} },
+  };
+  const startRes = await startGameBrowserPage(legacyPage as any, false, { width: 720, height: 1280 });
+  assert.equal(startedCalls, 1);
+  assert.deepEqual(startRes, { autoStarted: true, autoStartTimedOut: false });
+});
+
+test('gamePlaytestAssertions calibrates static idle turn-based puzzles vs frozen scripted games and trackingError maps new GAME_* codes', () => {
+  const base = {
+    before: { state: { selfId: 'p1', players: { p1: { x: 0, z: 0, connected: true } }, phase: 'playing' } },
+    after: { state: { selfId: 'p1', players: { p1: { x: 0, z: 0, connected: true } }, phase: 'playing' } },
+    clients: 1,
+    script: [],
+    mobile: { width: 390, height: 844, scrollWidth: 390, overflowElements: [] },
+    movementThreshold: 0,
+    criticalAssetFailures: [],
+  };
+
+  // Non-blank static puzzle without scripted inputs: visualActivity passes as skipped observation (zero false positives).
+  const idlePuzzle = gamePlaytestAssertions({
+    ...base,
+    visualCheck: {
+      blankScreen: false,
+      dominantRatio: 0.62,
+      dominantColor: '#101725',
+      hasVisualChange: false,
+      changedPixels: 0,
+      changedRatio: 0,
+      stateChanged: false,
+      explicitInputsRun: false,
+    },
+  });
+  const idleActivity = idlePuzzle.find(a => a.name === 'visualActivity') as any;
+  assert.equal(idleActivity?.passed, true);
+  assert.equal(idleActivity?.skipped, true);
+  assert.equal(idlePuzzle.find(a => a.name === 'nonBlankScreen')?.passed, true);
+  assert.equal(idlePuzzle.find(a => a.name === 'criticalAssetsLoaded')?.passed, true);
+
+  // Frozen game with explicit scripted inputs and zero pixel/state change: visualActivity fails.
+  const frozen = gamePlaytestAssertions({
+    ...base,
+    script: [{ type: 'mouse', event: 'click', x: 360, y: 640 }],
+    visualCheck: {
+      blankScreen: false,
+      dominantRatio: 0.62,
+      dominantColor: '#101725',
+      hasVisualChange: false,
+      changedPixels: 0,
+      changedRatio: 0,
+      stateChanged: false,
+      explicitInputsRun: true,
+    },
+  });
+  assert.equal(frozen.find(a => a.name === 'visualActivity')?.passed, false);
+
+  // Blank screen & critical asset failures each fail their structured assertion.
+  const blankAnd404 = gamePlaytestAssertions({
+    ...base,
+    criticalAssetFailures: [{ url: 'http://127.0.0.1/api/games/g1/play/hero.png', error: 'HTTP 404', resourceType: 'image' }],
+    visualCheck: {
+      blankScreen: true,
+      dominantRatio: 1,
+      dominantColor: '#ffffff',
+      hasVisualChange: false,
+      changedPixels: 0,
+      changedRatio: 0,
+      stateChanged: false,
+      explicitInputsRun: false,
+    },
+  });
+  assert.equal(blankAnd404.find(a => a.name === 'nonBlankScreen')?.passed, false);
+  assert.equal(blankAnd404.find(a => a.name === 'criticalAssetsLoaded')?.passed, false);
+
+  // Daily Dashboard friction telemetry resolves exact GAME_* codes instead of TOOL_FAILED.
+  for (const code of ['GAME_BLANK_SCREEN', 'GAME_ASSET_LOAD_FAILED', 'GAME_NO_VISUAL_RESPONSE'] as const) {
+    assert.equal(trackingError(new GameError('failed', 422, code, false)), code);
+  }
+});
+
+test('captureCover preserves an existing valid assets/cover.png and metadata when a re-capture fails blank or size checks', async t => {
+  if (!await browserExecutable().catch(() => undefined)) { t.skip('Local Chrome is unavailable'); return; }
+  await withWorkspace(async (service, workspace) => {
+    try {
+      const created = (await service.create({ prompt: 'Cover preservation regression game', multiplayer: false })).game;
+      const validHtml = `<!doctype html><html><body style="margin:0"><canvas id="game" width="800" height="600" style="width:800px;height:600px"></canvas><script>
+        const g = document.getElementById('game').getContext('2d');
+        g.fillStyle = '#0f172a'; g.fillRect(0, 0, 800, 600);
+        g.fillStyle = '#38bdf8'; g.fillRect(140, 120, 520, 360);
+        g.fillStyle = '#facc15'; g.fillRect(280, 220, 240, 160);
+      </script></body></html>`;
+      await service.write(created.id, [{ path: 'index.html', content: validHtml }]);
+
+      const initial = await service.captureCover(created.id, { delayMs: 100 });
+      assert.equal(initial.cover, 'assets/cover.png');
+      const gameDir = path.join(workspace, 'games', created.id);
+      const coverFile = path.join(gameDir, 'assets', 'cover.png');
+      const metaFile = path.join(gameDir, 'game.json');
+      const expectedCoverUrl = `/api/games/${created.id}/play/assets/cover.png`;
+      const originalBytes = await readFile(coverFile);
+      assert.deepEqual(gameCoverDimensions(originalBytes, '.png'), { width: 1280, height: 720 });
+      assert.equal((await service.get(created.id)).cover, expectedCoverUrl);
+      assert.equal(JSON.parse(await readFile(metaFile, 'utf8')).cover, 'assets/cover.png');
+
+      // 1. Blank re-capture throws GAME_BLANK_SCREEN while leaving the original valid cover and game.json untouched.
+      await service.write(created.id, [{
+        path: 'index.html',
+        content: `<!doctype html><html><body style="margin:0"><canvas id="game" width="800" height="600" style="width:800px;height:600px"></canvas><script>
+          const g = document.getElementById('game').getContext('2d');
+          g.fillStyle = '#000000'; g.fillRect(0, 0, 800, 600);
+        </script></body></html>`,
+      }]);
+      await assert.rejects(
+        service.captureCover(created.id, { delayMs: 100 }),
+        (error: any) => {
+          assert.ok(error instanceof GameError);
+          assert.equal(error.code, 'GAME_BLANK_SCREEN');
+          assert.equal(error.status, 422);
+          return true;
+        },
+      );
+      assert.equal(Buffer.compare(await readFile(coverFile), originalBytes), 0);
+      assert.equal((await service.get(created.id)).cover, expectedCoverUrl);
+      assert.equal(JSON.parse(await readFile(metaFile, 'utf8')).cover, 'assets/cover.png');
+      const assetsAfterBlank = await readdir(path.dirname(coverFile));
+      assert.deepEqual(assetsAfterBlank.filter(name => name.startsWith('.cover-capture-')), []);
+
+      // 2. Non-blank re-capture with an invalid cover size/aspect override also rejects without overwriting assets/cover.png.
+      await service.write(created.id, [{ path: 'index.html', content: validHtml }]);
+      await assert.rejects(
+        service.captureCover(created.id, { delayMs: 100, viewport: { width: 400, height: 400 } }),
+        (error: any) => {
+          assert.ok(error instanceof GameError);
+          assert.match(error.message, /960x540/);
+          return true;
+        },
+      );
+      assert.equal(Buffer.compare(await readFile(coverFile), originalBytes), 0);
+      assert.equal((await service.get(created.id)).cover, expectedCoverUrl);
+      assert.equal(JSON.parse(await readFile(metaFile, 'utf8')).cover, 'assets/cover.png');
+      const assetsAfterSize = await readdir(path.dirname(coverFile));
+      assert.deepEqual(assetsAfterSize.filter(name => name.startsWith('.cover-capture-')), []);
+    } catch (error) {
+      if (/EPERM|EACCES|Operation not permitted|Failed to launch|sandbox|MachPortRendezvous|bootstrap_check_in/i.test(String(error))) {
+        t.skip('Sandbox blocks local Chrome or loopback: ' + String(error).slice(0, 300));
+        return;
+      }
+      throw error;
+    }
+  });
+});
+
+test('orientation changes in updateMeta and remix clear incompatible stored covers while keeping matching ones', async () => {
+  await withWorkspace(async service => {
+    const { game: portrait } = await service.create({
+      prompt: 'Vertical dodge casual game',
+      genre: 'casual',
+      multiplayer: false,
+      orientation: 'portrait',
+    });
+    const portraitSvg = '<svg xmlns="http://www.w3.org/2000/svg" width="720" height="1280"><rect width="720" height="1280" fill="#1e293b"/></svg>';
+    const landscapeSvg = '<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="720"><rect width="1280" height="720" fill="#1e293b"/></svg>';
+    await service.write(portrait.id, [
+      { path: 'assets/cover-portrait.svg', content: portraitSvg },
+      { path: 'assets/cover-landscape.svg', content: landscapeSvg },
+    ]);
+    await service.updateMeta(portrait.id, { cover: 'assets/cover-portrait.svg' });
+    assert.equal((await service.get(portrait.id)).cover, `/api/games/${portrait.id}/play/assets/cover-portrait.svg`);
+
+    // 1. Remixing with the same orientation preserves the valid portrait cover.
+    const sameOrientationRemix = await service.remix(portrait.id, { orientation: 'portrait' });
+    assert.equal(
+      sameOrientationRemix.game.cover,
+      `/api/games/${sameOrientationRemix.game.id}/play/assets/cover-portrait.svg`,
+    );
+
+    // 2. Remixing a portrait game into landscape clears the incompatible 720x1280 cover.
+    const flippedRemix = await service.remix(portrait.id, { orientation: 'landscape' });
+    assert.equal(flippedRemix.game.orientation, 'landscape');
+    assert.equal(flippedRemix.game.cover, null);
+
+    // 3. Updating orientation without a replacement cover clears the incompatible stored cover.
+    const updatedLandscape = await service.updateMeta(portrait.id, { orientation: 'landscape' });
+    assert.equal(updatedLandscape.orientation, 'landscape');
+    assert.equal(updatedLandscape.cover, null);
+
+    // 4. Updating orientation together with a matching replacement cover preserves the new cover.
+    const updatedWithCover = await service.updateMeta(portrait.id, {
+      orientation: 'portrait',
+      cover: 'assets/cover-portrait.svg',
+    });
+    assert.equal(updatedWithCover.orientation, 'portrait');
+    assert.equal(updatedWithCover.cover, `/api/games/${portrait.id}/play/assets/cover-portrait.svg`);
+  });
 });

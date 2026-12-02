@@ -43,27 +43,27 @@ Image:
 Video:
 
 ```json
-{"action":"generate","requestId":"cloud-video-01","model":"opendesign:doubao-seedance-2-5-260628","modality":"video","mode":"text-to-video","prompt":"Steam rises from a ceramic cup as the camera slowly moves closer","parameters":{"duration":5,"resolution":"720p"}}
+{"action":"generate","requestId":"<new-uuid>","model":"opendesign:doubao-seedance-2-5-260628","modality":"video","mode":"text-to-video","prompt":"Steam rises from a ceramic cup as the camera slowly moves closer","parameters":{"duration":5,"resolution":"720p"}}
 ```
 
 Speech:
 
 ```json
-{"action":"generate","requestId":"cloud-speech-01","model":"opendesign:elevenlabs-v3","modality":"audio","mode":"text-to-speech","prompt":"Welcome to a quiet morning.","parameters":{"voice":"JBFqnCBsd6RMkjVDRZzb"}}
+{"action":"generate","requestId":"<new-uuid>","model":"opendesign:elevenlabs-v3","modality":"audio","mode":"text-to-speech","prompt":"Welcome to a quiet morning.","parameters":{"voice":"JBFqnCBsd6RMkjVDRZzb"}}
 ```
 
 For Chinese, use model `byteplus-tts-2` with voice `zh_female_vv_uranus_bigtts`. For `elevenlabs-v3` and `byteplus-tts-2`, the `models` action lists checked voices and the default voice in `generationOptions`, and another voice ID belonging to that model is passed through unchecked; other speech models require a voice ID belonging to that model. Neither example proves workspace access.
 
-Image edit and image-to-video take workspace library references through `openmotion_assets_use` (`references: [{assetId, versionId}]`), not provider asset IDs; OpenMotion uploads them. Check `supportsImageReference`, `maxInputImages` and `nativeOptions` from discovery first. For example, edit with two references:
+Image edit and image-to-video take workspace library references through `openmotion_assets_use` (`references: [{assetId, versionId}]`), not provider asset IDs; OpenMotion uploads them. Check `supportsImageReference`, `maxInputImages` and `nativeOptions` from discovery first. For example, edit with two references (always generate a fresh unique `requestId` per distinct edit or generation):
 
 ```json
-{"action":"generate","requestId":"cloud-edit-01","model":"opendesign:gpt-image-2.6-flare","modality":"image","prompt":"Keep the banana from the first image; light it like the second","references":[{"assetId":"A","versionId":"A1"},{"assetId":"B","versionId":"B1"}],"parameters":{"quality":"low"}}
+{"action":"generate","requestId":"<new-uuid>","model":"opendesign:gpt-image-2.6-flare","modality":"image","prompt":"Keep the banana from the first image; light it like the second","references":[{"assetId":"A","versionId":"A1"},{"assetId":"B","versionId":"B1"}],"parameters":{"quality":"low"}}
 ```
 
 Image-to-video with one first frame:
 
 ```json
-{"action":"generate","requestId":"cloud-i2v-01","model":"opendesign:wan-2.7","modality":"video","prompt":"The camera slowly moves closer","references":[{"assetId":"A","versionId":"A1"}],"parameters":{"duration":5,"resolution":"720p","ratio":"adaptive"}}
+{"action":"generate","requestId":"<new-uuid>","model":"opendesign:wan-2.7","modality":"video","prompt":"The camera slowly moves closer","references":[{"assetId":"A","versionId":"A1"}],"parameters":{"duration":5,"resolution":"720p","ratio":"adaptive"}}
 ```
 
 For `wan-2.7` and `doubao-seedance-2-5-260628`, a first-frame video follows the input image's aspect ratio. Omit `parameters.ratio` or set it to `"adaptive"`; a fixed value such as `"16:9"` is incompatible with a first frame. The catalogue also lists text-to-video ratios, so its general default does not establish a valid image-to-video combination. If the brief requires a fixed frame, prepare and inspect a reference image at that ratio before submission, keeping the original asset. Do not silently replace an explicitly requested ratio or change the reference image to make a request pass validation.
@@ -73,7 +73,7 @@ Native speech options pass through `parameters` unchanged, such as ElevenLabs `v
 Music:
 
 ```json
-{"action":"generate","requestId":"cloud-music-01","model":"opendesign:elevenlabs-music-v2","modality":"audio","mode":"text-to-audio","prompt":"Gentle instrumental piano, warm and calm, no vocals","parameters":{"music_length_ms":10000}}
+{"action":"generate","requestId":"<new-uuid>","model":"opendesign:elevenlabs-music-v2","modality":"audio","mode":"text-to-audio","prompt":"Gentle instrumental piano, warm and calm, no vocals","parameters":{"music_length_ms":10000}}
 ```
 
 `elevenlabs-music-v2` is a built-in entry: the Cloud catalogue does not list it yet, so discovery shows it with `source: "builtin"`. Like the speech examples, it does not prove workspace access. Music does not require a voice. Pass either whole-second `duration` (which OpenMotion maps to `music_length_ms` on Cloud) or provider-native `music_length_ms`; accepted parameters and duration limits depend on the selected model. OpenMotion passes music options through without rounding the duration to a preset.
@@ -81,7 +81,7 @@ Music:
 Sound effects (when `audio_sound_effects` such as `elevenlabs-sound-v3` is active in live discovery; keep prompt concise, **≤ 400 characters**, hard cap 450):
 
 ```json
-{"tool":"openmotion_capability_run","arguments":{"capabilityId":"sound-effects","requestId":"cloud-sfx-01","prompt":"Crisp retro arcade coin pickup chime, bright metallic ping","parameters":{"duration_seconds":1.5,"loop":false,"prompt_influence":0.5}}}
+{"tool":"openmotion_capability_run","arguments":{"capabilityId":"sound-effects","requestId":"<new-uuid>","prompt":"Crisp retro arcade coin pickup chime, bright metallic ping","parameters":{"duration_seconds":1.5,"loop":false,"prompt_influence":0.5}}}
 ```
 
 3D assets and 3D worlds (only when `openmotion_capability_discover(modality="3d", refresh=true)` reports `3d-asset` or `3d-world` available):

@@ -57,6 +57,16 @@ export function normalizeEngineToHostAgent(engine: unknown): HostContext['host_a
   return 'other';
 }
 
+/** Shared Super Agent host attribution; keeps `mcp_client_name` on the canonical underscore identifier. */
+export function superAgentHostContext(engine: unknown): HostContext {
+  const normalized = normalizeEngineToHostAgent(engine);
+  return {
+    host_agent: normalized === 'unknown' ? 'other' : normalized,
+    host_agent_source: 'mcp_client_info',
+    mcp_client_name: 'openmotion_super_agent',
+  };
+}
+
 function resolveEnvHost(env: Record<string, string | undefined>): HostContext['host_agent'] | undefined {
   const rawExplicit = env.OPENGAME_HOST_AGENT || env.OPENMOTION_HOST_AGENT;
   if (typeof rawExplicit === 'string' && rawExplicit.trim()) {

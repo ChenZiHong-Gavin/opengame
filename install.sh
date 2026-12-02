@@ -78,6 +78,7 @@ main() {
     echo '安装 Git LFS 后即可按需获取游戏模板素材。' >&2
   fi
   export OPENMOTION_SOURCE_DOWNLOAD_SECONDS=$((SECONDS - motion_download_started))
+  export OPENDESIGN_MCP_KERNEL="${OPENDESIGN_MCP_KERNEL:-v2}"
   echo "[OpenMotion] source-download: $OPENMOTION_SOURCE_DOWNLOAD_SECONDS seconds"
   bash "$motion_destination/scripts/install-motion.command"
 }

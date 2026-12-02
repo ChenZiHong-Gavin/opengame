@@ -5,6 +5,11 @@ import { readFileSync } from 'node:fs';
 const profiles: Record<string, { tools: string[] | null; instructions: string | null }> = JSON.parse(readFileSync(new URL('./mcp-profiles.json', import.meta.url), 'utf8'));
 export const releaseProfile: string = JSON.parse(readFileSync(new URL('./mcp-release.json', import.meta.url), 'utf8')).profile;
 
+const allowedExtensionsByProfile: Record<string, readonly string[]> = {
+  phase1: ['openmotion_show_template_recommendations', 'openmotion_show_video'],
+  opendesign: ['opendesign_show_templates', 'opendesign_show_video', 'opendesign_automation'],
+};
+
 /** The packaged profile controls discovery and dispatch, not the internal business handlers. */
 export function createToolRegistry<T extends { name: string }, E extends { name: string } = never>(implementations: readonly T[], profile = releaseProfile, extensions: readonly E[] = []) {
   assert(typeof profile === 'string' && Object.hasOwn(profiles, profile), `Unknown MCP release profile: ${profile}`);
@@ -17,9 +22,10 @@ export function createToolRegistry<T extends { name: string }, E extends { name:
   const missing = names.filter(name => !byName.has(name));
   assert.equal(missing.length, 0, `MCP_PROFILE_INCOMPLETE (${profile}): missing registrations: ${missing.join(', ')}. Existing names are not equivalent adapters; no partial phase-one package was produced.`);
   const extensionNames = extensions.map(tool => tool.name);
-  assert(extensions.length === 0 || profile === 'phase1', 'MCP extensions require the phase-one profile');
-  assert(extensionNames.every(name => ['openmotion_show_template_recommendations', 'openmotion_show_video'].includes(name)), 'Unknown MCP optional extension');
+  const allowedExtensions = allowedExtensionsByProfile[profile] ?? [];
+  assert(extensions.length === 0 || allowedExtensions.length > 0, 'MCP extensions require the phase-one or opendesign profile');
+  assert(extensionNames.every(name => allowedExtensions.includes(name)), 'Unknown MCP optional extension');
   assert.equal(new Set(extensionNames).size, extensionNames.length, 'Duplicate MCP optional extensions');
   assert(extensionNames.every(name => !byName.has(name)), 'MCP optional extension shadows an implementation');
-  return { profile, tools: [...names.map(name => byName.get(name)!), ...extensions] as (T | E)[], instructions: definition.instructions === null ? null : workflowEntryGuide + ' ' + (profile === 'phase1' ? templateDiscoveryGuide + ' ' + skillDiscoveryGuide + ' ' : '') + definition.instructions };
+  return { profile, tools: [...names.map(name => byName.get(name)!), ...extensions] as (T | E)[], instructions: definition.instructions == null ? null : workflowEntryGuide + ' ' + (profile === 'phase1' ? templateDiscoveryGuide + ' ' + skillDiscoveryGuide + ' ' : '') + definition.instructions };
 }

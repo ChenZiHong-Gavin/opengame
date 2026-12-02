@@ -374,16 +374,6 @@
       "Start lights, lap counting, off-track slowdown and instant lap restart all function cleanly."
     ]
   },
-  "lumina-zombies": {
-    "goal": "Create an original wave-based arctic outpost survival shooter with atmospheric aurora lighting.",
-    "controls": "Move with WASD, aim/fire with mouse and reload with R, plus clear sensitivity and audio toggles.",
-    "rules": "Survive three escalating night waves across a snowy runway while collecting ammo crates and repairing floodlights.",
-    "art": "Pair deep snow-covered airfield silhouettes with glowing emerald aurora skies and high-contrast hazard markers.",
-    "assets": "Use original or appropriately licensed assets. Keep the first playable build self-contained.",
-    "acceptance": [
-      "Wave progression, hit/damage feedback, victory/game-over summary and instant replay all work reliably."
-    ]
-  },
   "firefly-jar": {
     "goal": "Make a warm nostalgic dusk exploration game about collecting fireflies in a countryside meadow before nightfall.",
     "controls": "Walk with WASD/arrows, look with mouse/touch and click or tap nearby fireflies to scoop them into a jar.",

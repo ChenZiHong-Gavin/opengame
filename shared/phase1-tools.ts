@@ -10,6 +10,7 @@ import { projectManagementTool } from './project-management.ts';
 import { assetLibraryTool, workspaceAssetUseTool } from './asset-tools.ts';
 import { capabilityMetaTools } from './capability-tools.ts';
 import { designTools } from './design-tools.ts';
+import { OPENDESIGN_KERNEL_TOOLS, isKernelToolName, opendesignAutomationTool } from './opendesign-kernel-tools.ts';
 import { providerSetupEntries } from './workspace-url.ts';
 import { canvasPresets } from './composition-canvas.ts';
 const providerEntry = { enum: [...providerSetupEntries], description: 'Optional entry reason when target=providers (for example agent_media_signed_out, agent_media_upgrade_free, agent_media_upgrade_go, agent_media_balance_low, agent_media_key_rejected, agent_media_handbook); defaults to agent_providers.' } as const;
@@ -73,9 +74,18 @@ export const phase1Tools = [
 ];
 
 // Increment for incompatible request/response semantics; optional fields and new Tools are additive.
-export const phase1McpCapabilities = { protocol: 1, tools: phase1Tools.map(tool => tool.name) };
+export const phase1McpCapabilities = {
+  protocol: 1,
+  tools: phase1Tools.map(tool => tool.name),
+  kernelVersion: 2,
+  kernelTools: [...OPENDESIGN_KERNEL_TOOLS.map(tool => tool.name), opendesignAutomationTool.name],
+};
 
-export function phase1TransportTool(health: { mcp?: { protocol?: unknown; tools?: unknown } }, tool?: string): string | undefined {
+export function phase1TransportTool(health: { mcp?: { protocol?: unknown; tools?: unknown; kernelTools?: unknown } }, tool?: string): string | undefined {
+  if (isKernelToolName(tool)) {
+    if (health.mcp?.protocol !== phase1McpCapabilities.protocol || !Array.isArray(health.mcp.kernelTools)) return;
+    return (health.mcp.kernelTools as unknown[]).includes(tool) ? tool : undefined;
+  }
   const name = publicToolName(tool);
   if (typeof name !== 'string' || !phase1McpCapabilities.tools.includes(name)
     || health.mcp?.protocol !== phase1McpCapabilities.protocol || !Array.isArray(health.mcp.tools)) return;
@@ -229,7 +239,10 @@ export function validateInput(schema: any, value: any, field = 'arguments', know
     }
   }
   if (schema.enum && !schema.enum.includes(value)) {
-    throw new ToolInputError(`${field} must be one of [${schema.enum.join(', ')}]`, knownField, 'invalid_enum');
+    const detail = typeof schema.description === 'string' && schema.description.trim()
+      ? `. ${schema.description.trim()}`
+      : '';
+    throw new ToolInputError(`${field} must be one of [${schema.enum.join(', ')}]${detail}`, knownField, 'invalid_enum');
   }
   if (schema.type === 'object') {
     if (!value || typeof value !== 'object' || Array.isArray(value)) throw new ToolInputError(field + ' must be an object', knownField, 'invalid_type');

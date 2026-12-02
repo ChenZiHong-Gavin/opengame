@@ -44,7 +44,7 @@ test('public media tool reads guides, generates fal media once and binds job que
   const queued = await api.call('openmotion_media_use', args);
   assert.equal(queued.job.state, 'queued');
   assert.equal((await api.call('openmotion_media_use', args)).job.id, queued.job.id);
-  await assert.rejects(api.call('openmotion_media_use', { ...args, prompt: 'different' }), /Idempotency/);
+  await assert.rejects(api.call('openmotion_media_use', { ...args, prompt: 'different' }), /REQUEST_ID_CONFLICT/);
   const completed = await finish(store, queued.job.id); assert.equal(completed.state, 'completed', completed.error); assert.equal(submissions, 1);
   const result = await api.call('openmotion_media_use', { action: 'status', projectId: store.projectId, jobId: queued.job.id });
   assert.deepEqual(await readFile(path.join(store.projectDirectory, result.job.assets[0].path)), png);

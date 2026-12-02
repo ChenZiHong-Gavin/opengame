@@ -10,7 +10,8 @@ import test from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { GameProjects } from '../game-projects.ts';
-import { buildGameTemplateBundles, checkGameDownloadIndex, readGameDownloadIndex, stageOptimizedGameBundles } from '../scripts/game-template-publication.ts';
+import { edit } from '../scripts/game-template-edits.ts';
+import { buildGameTemplateBundles, gameDeliveryManifest, checkGameDownloadIndex, readGameDownloadIndex, stageOptimizedGameBundles } from '../scripts/game-template-publication.ts';
 import { HostedGameTemplates, defaultLfsBatchUrl, gameBundleUrl, lfsBatchUrlFromRemote } from '../shared/hosted-game-templates.ts';
 import { readProjectZip } from '../shared/project-zip.ts';
 import { mediaDigest } from '../shared/repository-media.ts';
@@ -150,6 +151,80 @@ test('catalog and cover work offline; play and Remix share a verified, retryable
   assert.equal(result.game.source, 'mine');
   assert.equal((await restarted.staticFile(result.game.id, 'client.js')).data.toString(), await readFile(path.join(sourceGame, 'client.js'), 'utf8'));
   assert.equal(request.mock.callCount(), 2);
+});
+
+test('Prism index pins migrated archives and preserves the release origin for other games', async t => {
+  const root = await mkdtemp(path.join(tmpdir(), 'opengame-prism-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const index = path.join(root, 'game-downloads.json');
+  const prismIndex = path.join(root, 'prism.json');
+  const archive = (id: string) => zip([
+    { name: 'game.json', data: Buffer.from(JSON.stringify({ id })) },
+    { name: 'index.html', data: Buffer.from(id) },
+  ]);
+  const migrated = archive('migrated'), existing = archive('existing');
+  const pin = (bytes: Buffer) => ({ sha256: mediaDigest(bytes), bytes: bytes.length });
+  const savedOrigin = process.env.OPENGAME_PRISM_INTERNAL_ORIGIN;
+  process.env.OPENGAME_PRISM_INTERNAL_ORIGIN = 'https://files.example.test';
+  t.after(() => {
+    if (savedOrigin === undefined) delete process.env.OPENGAME_PRISM_INTERNAL_ORIGIN;
+    else process.env.OPENGAME_PRISM_INTERNAL_ORIGIN = savedOrigin;
+  });
+  const privateUrl = 'https://files.example.test/files/' + pin(migrated).sha256;
+  const releaseUrl = gameBundleUrl(pin(existing).sha256);
+  await writeFile(index, JSON.stringify({ schemaVersion: 1, games: { migrated: pin(existing), existing: pin(existing) } }));
+  await writeFile(prismIndex, JSON.stringify({ schemaVersion: 1, games: { migrated: pin(migrated) } }));
+  const previous = process.env.OPENGAME_PRISM_BUNDLE_INDEX;
+  process.env.OPENGAME_PRISM_BUNDLE_INDEX = prismIndex;
+  t.after(() => {
+    if (previous === undefined) delete process.env.OPENGAME_PRISM_BUNDLE_INDEX;
+    else process.env.OPENGAME_PRISM_BUNDLE_INDEX = previous;
+  });
+  const urls: string[] = [];
+  let corrupt = true;
+  const service = new HostedGameTemplates(index, path.join(root, 'cache'), {
+    retryBackoffsMs: [],
+    fetcher: async url => {
+      urls.push(String(url));
+      const bytes = String(url) === privateUrl ? migrated : existing;
+      return new Response(new Uint8Array(corrupt ? Buffer.alloc(bytes.length) : bytes));
+    },
+  });
+  await assert.rejects(service.directory('migrated', root), /Could not download game template/);
+  assert.deepEqual(urls, [privateUrl]);
+  corrupt = false;
+  const first = await service.directory('migrated', root);
+  const second = await service.directory('existing', root);
+  assert.equal(await readFile(path.join(first, 'index.html'), 'utf8'), 'migrated');
+  assert.equal(await readFile(path.join(second, 'index.html'), 'utf8'), 'existing');
+  assert.deepEqual(urls, [privateUrl, privateUrl, releaseUrl]);
+});
+
+test('missing and broken Prism mounts isolate bad entries and recover on the same service', async t => {
+  const root = await mkdtemp(path.join(tmpdir(), 'opengame-index-recovery-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const index = path.join(root, 'local.json');
+  const mount = path.join(root, 'prism.json');
+  const previous = process.env.OPENGAME_PRISM_BUNDLE_INDEX;
+  process.env.OPENGAME_PRISM_BUNDLE_INDEX = mount;
+  t.after(() => {
+    if (previous === undefined) delete process.env.OPENGAME_PRISM_BUNDLE_INDEX;
+    else process.env.OPENGAME_PRISM_BUNDLE_INDEX = previous;
+  });
+  const pin = { sha256: 'a'.repeat(64), bytes: 12 };
+  await writeFile(index, JSON.stringify({ schemaVersion: 1, games: { shipped: pin } }));
+  const service = new HostedGameTemplates(index, path.join(root, 'cache'));
+  assert.equal((await service.getStatus('shipped')).totalBytes, 12);
+  await writeFile(mount, 'invalid json');
+  assert.equal(await service.directory('in-repo', root), root);
+  const writeMount = (bytes: number) => writeFile(mount, JSON.stringify({
+    schemaVersion: 1, games: { healthy: pin, broken: { ...pin, bytes } },
+  }));
+  await writeMount(-1);
+  assert.equal((await service.getStatus('healthy')).totalBytes, 12);
+  await assert.rejects(service.directory('broken', root), /Invalid Prism game bundle: broken/);
+  await writeMount(24);
+  assert.equal((await service.getStatus('broken')).totalBytes, 24);
 });
 
 test('lfsBatchUrlFromRemote maps HTTPS, SSH, and loopback remotes and rejects file or plain remote HTTP', () => {
@@ -492,4 +567,140 @@ test('HostedGameTemplates tracks streaming byte progress, retries stalled downlo
   assert.equal(backoffCalls, 2);
   assert.equal((await readFile(path.join(freshDir, 'index.html'), 'utf8')), '<h1>Racer</h1>');
   assert.equal((await backoffHosted.getStatus('racer')).cached, true);
+});
+
+test('a hosted source edit reconstructs the pinned ZIP and the main build exports public catalog data', async t => {
+  const temp = await mkdtemp(path.join(tmpdir(), 'opengame-hosted-edit-'));
+  t.after(() => rm(temp, { recursive: true, force: true }));
+  const root = path.join(temp, 'games');
+  const changes = path.join(temp, 'game-edits', 'demo');
+  await mkdir(path.join(changes, 'files'), { recursive: true });
+  await mkdir(path.join(root, 'demo'), { recursive: true });
+  const meta = Buffer.from(JSON.stringify({ id: 'demo', title: 'Demo', status: 'published' }));
+  const file = (name: string, body: string | Buffer) => ({ name, data: Buffer.from(body) });
+  const base = zip([file('game.json', meta), file('index.html', 'old'), file('old.js', 'retired')], { deflate: true });
+  const candidate = zip([file('game.json', meta), file('index.html', 'new')], { deflate: true });
+  const lock = (buffer: Buffer) => ({ sha256: mediaDigest(buffer), bytes: buffer.length });
+  await writeFile(path.join(changes, 'edits.json'), JSON.stringify({ base: lock(base), removed: ['old.js'] }));
+  await writeFile(path.join(changes, 'files', 'index.html'), 'new');
+  await writeFile(path.join(root, 'demo', 'game.json'), meta);
+  const index = path.join(temp, 'game-downloads.json');
+  await writeFile(index, JSON.stringify({ schemaVersion: 1, games: { demo: lock(candidate) } }));
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    assert.equal(url, gameBundleUrl(lock(base).sha256));
+    return new Response(new Uint8Array(base));
+  });
+  const options = { publishHostedEdits: true, reconcileHostedCards: true };
+  const emitted: Buffer[] = [];
+  const games = await buildGameTemplateBundles(root, async (_, data) => { emitted.push(data); }, options);
+  assert.deepEqual(emitted, [candidate]);
+  const manifest = await gameDeliveryManifest(root, '1'.repeat(40), games);
+  assert.deepEqual(manifest.games.map(row => [row.id, row.bundle]), [['demo', lock(candidate)]]);
+  const staged: Buffer[] = [];
+  await writeFile(index, JSON.stringify({ schemaVersion: 1, games: { demo: lock(base) } }));
+  await buildGameTemplateBundles(root, async (_, bytes) => { staged.push(bytes); }, {
+    reconcileHostedCards: true, includeUnchangedHostedBundles: true,
+  });
+  assert.deepEqual(staged, [base], 'Prism receives unchanged public bases in the build artifact');
+  await writeFile(index, JSON.stringify({ schemaVersion: 1, games: { demo: lock(candidate) } }));
+  await writeFile(path.join(changes, 'files', 'index.html'), 'unreviewed');
+  await assert.rejects(buildGameTemplateBundles(root, undefined, options), /integrity/);
+});
+
+test('contributors can open a remote-cover game, save an edit twice and reconstruct it before publication', async t => {
+  const root = await mkdtemp(path.join(tmpdir(), 'opengame-contribution-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const templates = path.join(root, 'templates');
+  const cards = path.join(templates, 'games');
+  const card = { id: 'demo', title: 'Demo', status: 'published', cover: '/covers/demo.png' };
+  const metadata = JSON.stringify(card);
+  const base = zip([{ name: 'game.json', data: Buffer.from(metadata) }, { name: 'index.html', data: Buffer.from('original') }]);
+  const pin = { sha256: mediaDigest(base), bytes: base.length };
+  const indexPath = path.join(templates, 'game-downloads.json');
+  await mkdir(path.join(cards, 'demo'), { recursive: true });
+  await writeFile(path.join(cards, 'demo', 'game.json'), metadata);
+  await writeFile(indexPath, JSON.stringify({ schemaVersion: 1, games: { demo: pin } }));
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    assert.equal(url, gameBundleUrl(pin.sha256));
+    return new Response(new Uint8Array(base));
+  });
+  const working = path.join(root, 'working');
+  const page = path.join(working, 'demo', 'index.html');
+  await edit('open', 'demo', working, templates);
+  assert.equal(await readFile(page, 'utf8'), 'original');
+  await writeFile(page, Buffer.alloc(1024 * 1024 + 1));
+  await assert.rejects(edit('save', 'demo', working, templates), /1 MiB/);
+  const updated = '<main>\r\n  Updated\r\n</main>\r\n';
+  await writeFile(page, updated);
+  await edit('save', 'demo', working, templates);
+  const savedIndex = await readFile(indexPath, 'utf8');
+  const delta = path.join(templates, 'game-edits', 'demo');
+  assert.deepEqual(JSON.parse(await readFile(path.join(delta, 'edits.json'), 'utf8')), { base: pin, removed: [] });
+  assert.deepEqual(await readdir(path.join(delta, 'files')), ['index.html']);
+  await edit('save', 'demo', working, templates);
+  assert.equal(await readFile(indexPath, 'utf8'), savedIndex);
+  // Rebuild from Git's stored bytes, as the main publisher does on a clean checkout.
+  await writeFile(path.join(root, '.gitattributes'), await readFile(new URL('../.gitattributes', import.meta.url)));
+  const git = (...args: string[]) => execGit('git', ['-c', 'core.autocrlf=false', ...args], { cwd: root });
+  await git('init', '--quiet');
+  await git('add', '.gitattributes', 'templates');
+  const checkedOut = path.join(root, 'checkout');
+  await git('checkout-index', '--all', '--prefix=checkout/');
+  const checkedOutTemplates = path.join(checkedOut, 'templates');
+  await buildGameTemplateBundles(path.join(checkedOutTemplates, 'games'), undefined, { publishHostedEdits: true, reconcileHostedCards: true });
+  await edit('open', 'demo', path.join(root, 'review'), checkedOutTemplates);
+  assert.equal(await readFile(path.join(root, 'review', 'demo', 'index.html'), 'utf8'), updated);
+});
+
+test('template edit copies upgraded local covers and rejects dangling cover references on save and publication verification', async t => {
+  const root = await mkdtemp(path.join(tmpdir(), 'opengame-upgraded-cover-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const templates = path.join(root, 'templates');
+  const cards = path.join(templates, 'games');
+  const oldCard = { id: 'demo', title: 'Demo', status: 'published', cover: 'cover.png' };
+  const upgradedCard = { id: 'demo', title: 'Demo', status: 'published', cover: 'cover.webp' };
+  const base = zip([
+    { name: 'game.json', data: Buffer.from(JSON.stringify(oldCard)) },
+    { name: 'cover.png', data: Buffer.from('legacy-png-cover') },
+    { name: 'index.html', data: Buffer.from('<main>v1</main>') },
+  ], { deflate: true });
+  const pin = { sha256: mediaDigest(base), bytes: base.length };
+  const indexPath = path.join(templates, 'game-downloads.json');
+  await mkdir(path.join(cards, 'demo'), { recursive: true });
+  await writeFile(path.join(cards, 'demo', 'game.json'), JSON.stringify(upgradedCard));
+  await writeFile(path.join(cards, 'demo', 'cover.webp'), Buffer.from('upgraded-webp-cover'));
+  await writeFile(indexPath, JSON.stringify({ schemaVersion: 1, games: { demo: pin } }));
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    assert.equal(url, gameBundleUrl(pin.sha256));
+    return new Response(new Uint8Array(base));
+  });
+
+  const working = path.join(root, 'working');
+  await edit('open', 'demo', working, templates);
+  assert.equal(await readFile(path.join(working, 'demo', 'cover.webp'), 'utf8'), 'upgraded-webp-cover');
+
+  await writeFile(path.join(working, 'demo', 'index.html'), '<main>v2</main>');
+  await edit('save', 'demo', working, templates);
+  await buildGameTemplateBundles(cards, undefined, { publishHostedEdits: true, reconcileHostedCards: true });
+
+  // Deleting the referenced local cover must fail save instead of emitting a dangling cover reference.
+  await rm(path.join(working, 'demo', 'cover.webp'));
+  await assert.rejects(edit('save', 'demo', working, templates), /Missing cover file/);
+
+  // Publication verification must also reject a hosted ZIP with a dangling local cover reference.
+  const danglingZip = zip([
+    { name: 'game.json', data: Buffer.from(JSON.stringify(upgradedCard)) },
+    { name: 'index.html', data: Buffer.from('<main>broken</main>') },
+  ], { deflate: true });
+  const danglingPin = { sha256: mediaDigest(danglingZip), bytes: danglingZip.length };
+  await writeFile(indexPath, JSON.stringify({ schemaVersion: 1, games: { demo: danglingPin } }));
+  await rm(path.join(templates, 'game-edits'), { recursive: true, force: true });
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    assert.equal(url, gameBundleUrl(danglingPin.sha256));
+    return new Response(new Uint8Array(danglingZip));
+  });
+  await assert.rejects(
+    buildGameTemplateBundles(cards, undefined, { reconcileHostedCards: true }),
+    /Missing cover file/,
+  );
 });

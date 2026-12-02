@@ -151,10 +151,29 @@ export const phase1WorkflowNames = ['video', 'production', 'director', 'template
 export const phase1Skills = ['openmotion-video'];
 export const supportingSkills = ['openmotion-media', 'openmotion-design', 'openmotion-game'];
 export const packagedSkills = [...phase1Skills, ...supportingSkills];
-export function workflowResources() {
-  return Object.entries(workflowRegistry).filter(([name]) => phase1WorkflowNames.includes(name)).flatMap(([workflow, definition]) => Object.keys(definition.sections).map(section => ({
-    uri: `openmotion://workflow/${workflow}/${section}`, name: `${workflow}/${section}`, title: `OpenMotion · ${workflow}/${section}`, mimeType: 'application/json',
-  }))).concat([{ uri: 'openmotion://fonts/index', name: 'fonts/index', title: 'OpenMotion · Curated fonts', mimeType: 'application/json' }, { uri: 'openmotion://engine/SKILL.md', name: 'Hyperframes pinned authoring guide', title: 'OpenMotion · Hyperframes authoring guide', mimeType: 'text/markdown' }]);
+export const opendesignKernelSkills = ['opendesign'] as const;
+export type WorkflowUriScheme = 'openmotion' | 'opendesign' | 'opengame';
+
+export const opendesignStartSkillByDomain: Readonly<Record<string, string>> = {
+  game: 'skills/opendesign/references/game/start.md',
+  design: 'skills/opendesign/references/design/start.md',
+  motion: 'skills/opendesign/references/motion/start.md',
+  video: 'skills/opendesign/references/motion/start.md',
+  media: 'skills/opendesign/references/media/start.md',
+};
+
+export function workflowResources(scheme: WorkflowUriScheme = 'openmotion') {
+  const brandTitle = scheme === 'opendesign' ? 'OpenDesign' : scheme === 'opengame' ? 'OpenGame' : 'OpenMotion';
+  const base = Object.entries(workflowRegistry).filter(([name]) => phase1WorkflowNames.includes(name)).flatMap(([workflow, definition]) => Object.keys(definition.sections).map(section => ({
+    uri: `${scheme}://workflow/${workflow}/${section}`, name: `${workflow}/${section}`, title: `${brandTitle} · ${workflow}/${section}`, mimeType: 'application/json',
+  })));
+  const extras = scheme === 'opendesign'
+    ? [{ uri: 'opendesign://workflow/motion/start', name: 'motion/start', title: 'OpenDesign · motion/start', mimeType: 'application/json' }]
+    : [];
+  return [...base, ...extras,
+    { uri: `${scheme}://fonts/index`, name: 'fonts/index', title: `${brandTitle} · Curated fonts`, mimeType: 'application/json' },
+    { uri: `${scheme}://engine/SKILL.md`, name: 'Hyperframes pinned authoring guide', title: `${brandTitle} · Hyperframes authoring guide`, mimeType: 'text/markdown' },
+  ];
 }
 /**
  * Resolve one file inside the pinned guide root, rejecting anything that escapes it.
@@ -170,10 +189,57 @@ export async function resolveGuideFile(root: string, relative: string) {
 
 export async function readWorkflowResource(uri: unknown, dataDirectory: string) {
   if (typeof uri !== 'string') throw new Error('INVALID_RESOURCE_URI');
-  if (/^(?:openmotion|motion):\/\/fonts\//.test(uri)) return { uri, mimeType: 'application/json', text: JSON.stringify(await fontCatalogResource(uri)) };
-  const match = /^(?:openmotion|motion):\/\/workflow\/([a-z]+(?:-[a-z]+)*)\/([a-z]+)$/.exec(uri);
-  if (match && phase1WorkflowNames.includes(match[1])) return { uri, mimeType: 'application/json', text: JSON.stringify({ ...await getWorkflow(match[2], match[1]), workflows: phase1WorkflowNames }) };
-  const engine = /^(?:openmotion|motion):\/\/engine\/([a-zA-Z0-9_/-]+\.md)$/.exec(uri);
+  if (/^(?:opendesign|openmotion|opengame|motion):\/\/fonts\//.test(uri)) {
+    const normalizedUri = uri.replace(/^(?:opendesign|opengame):\/\//, 'openmotion://');
+    return { uri, mimeType: 'application/json', text: JSON.stringify(await fontCatalogResource(normalizedUri)) };
+  }
+  const match = /^(opendesign|openmotion|opengame|motion):\/\/workflow\/([a-z]+(?:-[a-z]+)*)\/([a-z]+)$/.exec(uri);
+  if (match) {
+    const [, scheme, requestedWorkflow, section] = match;
+    if (scheme === 'opendesign' && section === 'start' && Object.hasOwn(opendesignStartSkillByDomain, requestedWorkflow)) {
+      const documentId = opendesignStartSkillByDomain[requestedWorkflow];
+      const url = new URL('../' + documentId, import.meta.url);
+      const content = await readFile(url, 'utf8');
+      const backingWorkflow = requestedWorkflow === 'motion' ? 'production' : requestedWorkflow;
+      const sections = Object.keys(workflowRegistry[backingWorkflow as keyof typeof workflowRegistry]?.sections ?? { start: documentId });
+      return {
+        uri,
+        mimeType: 'application/json',
+        text: JSON.stringify({
+          workflow: requestedWorkflow,
+          section: 'start',
+          status: 'ready',
+          toolSurface: 'opendesign_v2',
+          documentId,
+          contentHash: createHash('sha256').update(content).digest('hex'),
+          content,
+          path: fileURLToPath(url),
+          sections,
+          workflows: [...phase1WorkflowNames, 'motion'],
+          references: [],
+        }),
+      };
+    }
+    const resolvedWorkflow = scheme === 'opendesign' && requestedWorkflow === 'motion' ? 'production' : requestedWorkflow;
+    if (phase1WorkflowNames.includes(resolvedWorkflow)) {
+      const baseDoc = await getWorkflow(section, resolvedWorkflow);
+      if (scheme === 'opendesign') {
+        const kernelBridge = 'Kernel v2 session: use the 15 opendesign_* tools from opendesign://workflow/<domain>/start rather than legacy openmotion_* names referenced in shared craft guides.';
+        return {
+          uri,
+          mimeType: 'application/json',
+          text: JSON.stringify({
+            ...baseDoc,
+            toolSurface: 'opendesign_v2',
+            workflows: [...phase1WorkflowNames, 'motion'],
+            readNext: `${kernelBridge} ${baseDoc.readNext}`,
+          }),
+        };
+      }
+      return { uri, mimeType: 'application/json', text: JSON.stringify({ ...baseDoc, workflows: phase1WorkflowNames }) };
+    }
+  }
+  const engine = /^(?:opendesign|openmotion|opengame|motion):\/\/engine\/([a-zA-Z0-9_/-]+\.md)$/.exec(uri);
   if (!engine) throw new Error('INVALID_RESOURCE_URI');
   const { ensureRuntime } = await import('../hyperframes.ts');
   const root = await realpath(path.join(await ensureRuntime(dataDirectory, false), 'node_modules/hyperframes/dist/skills/hyperframes'));

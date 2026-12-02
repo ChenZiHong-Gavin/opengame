@@ -13,6 +13,21 @@ export type AgentChoice = { agent: string; model: string; reasoning?: string };
 export type AgentDirectory = { agents: LocalAgent[]; default: AgentChoice | null };
 export type AgentLaunch = { command: string; instruction: string; modelInCommand: boolean; terminalAvailable: boolean };
 
+/**
+ * Whether Super Agent can hand this Agent the OpenMotion MCP tools (media generation,
+ * sign-in and upgrade cards). Codex and Claude-style engines get them natively and ACP
+ * engines through the MCP relay. Pi's RPC mode has no MCP support and the plain CLI
+ * fallback (for example Aider) has no tool channel, so neither can generate AI media.
+ * Unknown Agent IDs are not labelled.
+ */
+export function agentSupportsOpenMotionTools(agent: Pick<AgentDefinition, 'id'>): boolean {
+  if (agent.id === 'codex' || agent.id === 'claude' || agent.id === 'openclaude') return true;
+  // Bridge and cloud runtimes strip launch fields, so judge by the shared definition, not the payload.
+  const definition = localAgents.find(item => item.id === agent.id);
+  if (!definition) return true;
+  return definition.acpArgs !== undefined || Boolean(definition.acpBin);
+}
+
 export function pickPreferredLocalAgent(
   agents: readonly LocalAgent[],
   explicitDefault?: AgentChoice | null,
@@ -61,7 +76,7 @@ export const localAgents: AgentDefinition[] = [
   { id: 'gemini', label: 'Gemini CLI', bin: 'gemini', icon: 'gemini', website: 'https://github.com/google-gemini/gemini-cli', loginHint: 'Sign in on first launch', discovery: 'acp', acpArgs: ['--acp'], acpFallbacks: [['--experimental-acp']], modelFlag: '--model' },
   { id: 'cursor-agent', label: 'Cursor Agent', bin: 'cursor-agent', binAliases: ['agent'], icon: 'cursor-agent', website: 'https://cursor.com/docs/cli/overview', loginArgs: ['login'], discovery: 'lines', modelArgs: ['models'], acpArgs: ['acp'], modelFlag: '--model' },
   { id: 'copilot', label: 'GitHub Copilot CLI', bin: 'copilot', icon: 'copilot', website: 'https://github.com/github/copilot-cli', loginHint: 'Run /login in the Agent', discovery: 'acp', acpArgs: ['--acp'], modelFlag: '--model' },
-  { id: 'deepseek-harness', label: 'DeepSeek Harness', bin: 'dsh', icon: 'deepseek', website: 'https://github.com/deepseek-ai/deepseek-harness', loginHint: 'Configure the Agent using its official guide', discovery: 'acp', acpArgs: ['acp'] },
+  { id: 'deepseek-harness', label: 'DeepSeek Harness', bin: 'dsh', icon: 'deepseek', website: 'https://github.com/deepseek-ai/deepseek-harness', loginHint: 'Configure the Agent using its official guide', discovery: 'acp', acpArgs: ['--profile', 'acp'], acpFallbacks: [['acp']] },
   { id: 'qwen', label: 'Qwen Code', bin: 'qwen', icon: 'qwencloud', website: 'https://github.com/QwenLM/qwen-code', loginHint: 'Sign in on first launch', discovery: 'qwen', acpArgs: ['--acp'], modelFlag: '--model' },
   { id: 'pi', label: 'Pi', bin: 'pi', icon: 'pi', website: 'https://github.com/badlogic/pi-mono/tree/main/packages/coding-agent', loginHint: 'Run /login in the Agent', discovery: 'pi', modelArgs: ['--list-models'], modelFlag: '--model' },
   { id: 'hermes', label: 'Hermes Agent', bin: 'hermes', icon: 'hermes', website: 'https://hermes-agent.nousresearch.com/docs/', loginArgs: ['setup'], discovery: 'acp', acpArgs: ['acp'], modelFlag: '--model' },

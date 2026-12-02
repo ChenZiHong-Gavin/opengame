@@ -39,19 +39,51 @@ function AssetPreviewContent({ asset, version, controls, previewing, autoPlay }:
       : <>{asset.modality === 'video' ? <><VideoFrameThumbnail src={src} fallbackLabel={t('Preview unavailable')} />{previewing && <AssetHoverVideo src={src} />}</> : <div className="om-asset-media-symbol"><RemixIcon name="music-2-line" size={40} /></div>}<MediaDurationBadge duration={version.duration} className="absolute top-2 right-2" /></>}
   </div>;
 }
+const titleOverflowListeners = new Map<Element, () => void>();
+let sharedTitleObserver: ResizeObserver | null = null;
+let sharedTitleObserverCtor: typeof ResizeObserver | null = null;
+
+function observeTitleOverflow(element: Element, onMeasure: () => void) {
+  titleOverflowListeners.set(element, onMeasure);
+  if (typeof ResizeObserver !== 'undefined') {
+    if (!sharedTitleObserver || sharedTitleObserverCtor !== ResizeObserver) {
+      sharedTitleObserver?.disconnect();
+      sharedTitleObserverCtor = ResizeObserver;
+      sharedTitleObserver = new ResizeObserver(entries => {
+        if (!entries.length) {
+          for (const listener of titleOverflowListeners.values()) listener();
+          return;
+        }
+        for (const entry of entries) titleOverflowListeners.get(entry.target)?.();
+      });
+    }
+    sharedTitleObserver.observe(element);
+  }
+  return () => {
+    titleOverflowListeners.delete(element);
+    sharedTitleObserver?.unobserve(element);
+    if (!titleOverflowListeners.size) {
+      sharedTitleObserver?.disconnect();
+      sharedTitleObserver = null;
+      sharedTitleObserverCtor = null;
+    }
+  };
+}
+
 function AssetTitle({ name }: { name: string }) {
   const ref = useRef<HTMLElement>(null), [overflow, setOverflow] = useState(false);
+  const measure = useCallback(() => {
+    const element = ref.current;
+    if (!element) return;
+    const next = element.scrollWidth > element.clientWidth;
+    setOverflow(prev => (prev === next ? prev : next));
+  }, []);
   useEffect(() => {
     const element = ref.current;
     if (!element) return;
-    const measure = () => setOverflow(element.scrollWidth > element.clientWidth);
-    measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(element);
-    document.fonts?.addEventListener('loadingdone', measure);
-    return () => { observer.disconnect(); document.fonts?.removeEventListener('loadingdone', measure); };
-  }, [name]);
-  return <Tooltip label={name} disabled={!overflow} wrap withinDialog><strong ref={ref}>{name}</strong></Tooltip>;
+    return observeTitleOverflow(element, measure);
+  }, [name, measure]);
+  return <Tooltip label={name} disabled={!overflow} wrap withinDialog><strong ref={ref} onPointerEnter={measure} onFocus={measure}>{name}</strong></Tooltip>;
 }
 /** The gallery and detail filmstrip share one loaded collection and filter state. */
 export function useAssetBrowser({ kind, revision = 0, active = true, lockedSource }: { kind: AssetKind; revision?: number; active?: boolean; lockedSource?: 'generated' | 'upload' }) {
@@ -161,7 +193,24 @@ export function AssetBrowserContent({ browser, onOpen, onCreate, compact = false
     </div>}
     <div className="om-asset-results" aria-busy={loading} inert={stale && !error}>
       {error && !leadingTiles ? <div className="om-empty"><RemixIcon name="error-warning-line" size={32} /><p>{t('Could not load assets')}</p><Button variant="ghost" className="om-button h-auto" onClick={retry}>{t('Retry')}</Button></div>
-        : !data && !leadingTiles ? <div className="om-asset-grid">{Array.from({ length: 6 }, (_, i) => <Skeleton key={i} className="om-asset-loading-card" />)}</div>
+        : !data && !leadingTiles ? <>
+          {!compact && <Skeleton className="om-asset-count-skeleton" />}
+          <div className="om-asset-grid">
+            {Array.from({ length: 6 }, (_, i) => (
+              <div key={i} className="om-asset-tile om-card om-asset-skeleton-tile" aria-hidden="true">
+                <div className="om-asset-open">
+                  <div className="om-asset-preview om-media-surface">
+                    <Skeleton className="om-asset-poster-skeleton om-asset-loading-card" />
+                  </div>
+                  <span className="om-asset-tile-caption">
+                    <Skeleton className="om-asset-skeleton-line" style={{ width: `${64 + (i % 3) * 10}%` }} />
+                    {!compact && <Skeleton className="om-asset-skeleton-subline" style={{ width: `${42 + (i % 2) * 12}%` }} />}
+                  </span>
+                </div>
+              </div>
+            ))}
+          </div>
+        </>
         : !data?.assets.length && !leadingTiles && emptyContent && !query && source === 'all' ? emptyContent
         : !data?.assets.length && !leadingTiles && onCreate && !query && source === 'all' && kind !== 'trash' ? <div className="om-asset-welcome"><span className="om-creation-kicker">{t('YOUR NEXT CREATION STARTS HERE')}</span><h2 className="om-title">{t('One idea. Endless possibilities.')}</h2><p className="om-muted">{t('Upload your own media or create an image, video or audio asset.')}</p><div className="om-asset-starters">{creationKinds.filter(k => kind === 'all' || kind === k.id).map(item => <Button variant="plain" className="om-creation-suggestion om-asset-starter" key={item.id} onClick={() => onCreate(item.id)}><CreationEmblem kind={item.id} /><strong>{t(item.title)}</strong><span className="om-muted">{t(item.hint)}</span><span className="om-asset-starter-action">{t(item.action)}<RemixIcon name="arrow-right-line" size={16} /></span></Button>)}</div></div>
         : !data?.assets.length && !leadingTiles ? <div className="om-empty om-asset-empty"><RemixIcon name={kind === 'trash' ? 'delete-bin-line' : 'image-line'} size={40} /><h2 className="om-subtitle">{t(query || source !== 'all' ? 'No matching assets' : kind === 'trash' ? 'Trash is empty' : 'Your next idea starts here')}</h2><p className="om-muted">{t(kind === 'trash' ? 'Assets moved to trash can be restored.' : 'Upload your own media or create an image, video or audio asset.')}</p></div>

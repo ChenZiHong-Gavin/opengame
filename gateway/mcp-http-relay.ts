@@ -2,6 +2,7 @@ import readline from 'node:readline';
 
 const mcpUrl = process.env.OM_MCP_URL;
 const mcpToken = process.env.OM_MCP_TOKEN;
+const callerSurface = (process.env.OPENGAME_CALLER_SURFACE || process.env.OPENMOTION_CALLER_SURFACE || '').trim();
 
 if (!mcpUrl || !mcpToken) {
   process.stderr.write('mcp-http-relay requires OM_MCP_URL and OM_MCP_TOKEN\n');
@@ -30,6 +31,7 @@ async function forwardLine(line: string) {
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${mcpToken}`,
+        ...(callerSurface ? { 'X-OpenGame-Caller-Surface': callerSurface } : {}),
       },
       body: JSON.stringify(payload),
     });

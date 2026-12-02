@@ -4,21 +4,41 @@
 // response so the UI does not change when the backend arrives:
 //   { board, window, updatedAt, formulaVersion, items: [{ rank, prevRank, gameId, metric: { value, unit } }] }
 // Until that endpoint exists every board is built in the browser:
+//   - `market_trends` ranks compliant OpenGame playable templates using desensitized regional gameplay heat
+//     aggregated from public multi-platform market signals (zero third-party commercial names or icons).
+//   - `opportunities` highlights high-demand, low-crowding gameplay mechanics where creators can start original games.
 //   - `monetize` is a curated list (portrait money-making templates suited to WeChat Mini Games), not a ranking.
 //   - `new` and `social` use real catalogue data (template createdAt, views on the creator's original X post).
-//   - `origin_earn`, `hot` and `remix` need data that is not collected yet (public chart positions entered by
-//     operations, cloud remix lineage, verified plays). They render deterministic placeholder values marked
-//     `data: 'mock'`. The UI does not label them (product decision 2026-11-30); tracking tags their events as mock, and
-//     they must be replaced with real data before release.
+//   - `origin_earn`, `hot` and `remix` remain in the schema as mock placeholders until cloud remix/chart APIs arrive;
+//     the default release tab replaces `origin_earn` with real `market_trends` and `opportunities`.
 // TODO(backend): replace `buildGameLeaderboards` with a fetch of /motion-api/game-rankings once it exists, keeping
 // the local builder as the offline fallback. Seeded like counts are never used for ranking or display.
-import type { GameCard } from '../../../../shared/game-contract';
+import type { GameCard, GameGenre } from '../../../../shared/game-contract';
+import {
+  getExternalPlayableGamesSnapshot,
+  getExternalPlayableMetaById,
+  isExternalEmbedRemixBlocked,
+} from './externalPlayableGames';
 import { communityPostViews, isMarketGame, isTopEarningGame } from './gameCatalog';
+import {
+  bundledMarketTrendsSnapshot,
+  type DesensitizedMechanicTrend,
+  type MarketTrendRegion,
+  type MarketTrendsSnapshot,
+  type MechanicId,
+} from './gameMarketTrends';
 
-export const leaderboardIds = ['monetize', 'new', 'social', 'origin_earn', 'hot', 'remix'] as const;
+export const leaderboardIds = ['h5_playable', 'market_trends', 'opportunities', 'monetize', 'new', 'social', 'origin_earn', 'hot', 'remix'] as const;
 export type LeaderboardId = typeof leaderboardIds[number];
 export type LeaderboardData = 'live' | 'curated' | 'mock';
-export type LeaderboardMetricUnit = 'genre' | 'date' | 'views' | 'chart_rank' | 'remixers' | 'remixes';
+export type LeaderboardMetricUnit = 'h5_source' | 'trend_heat' | 'opportunity_gap' | 'genre' | 'date' | 'views' | 'chart_rank' | 'remixers' | 'remixes';
+
+export interface LeaderboardTrendMeta {
+  mechanicId: MechanicId;
+  marketHits: number;
+  region: MarketTrendRegion;
+  seoKeywords: string[];
+}
 
 export interface LeaderboardEntry {
   rank: number;
@@ -26,12 +46,33 @@ export interface LeaderboardEntry {
   prevRank: number | null;
   game: GameCard;
   metric: { value: number | string; unit: LeaderboardMetricUnit };
+  /** Present on desensitized regional trend rows so the UI can show mechanic heat without third-party IP. */
+  trendMeta?: LeaderboardTrendMeta;
 }
 
 export interface GameLeaderboard {
   id: LeaderboardId;
   data: LeaderboardData;
   entries: LeaderboardEntry[];
+}
+
+export interface OpportunityEntry {
+  rank: number;
+  mechanicId: MechanicId;
+  gameGenre: GameGenre;
+  orientation: 'portrait' | 'landscape';
+  opportunityScore: number;
+  marketHits: number;
+  templateCount: number;
+  crowdingLevel: 'opportunity' | 'balanced' | 'crowded';
+  seoKeywords: string[];
+  recommendedTemplateIds: string[];
+}
+
+export interface OpportunityLeaderboard {
+  id: 'opportunities';
+  data: 'live';
+  entries: OpportunityEntry[];
 }
 
 /** Planned backend response for one board (not implemented yet; see the header comment). */
@@ -48,11 +89,16 @@ export const LEADERBOARD_SIZE = 10;
 /**
  * Games whose name, characters or art imitate a commercial game or film stay in the template grid but are kept off every
  * board until they are renamed or re-skinned (gameplay alone is fine). Source: the IP notes in shared/community-more-games.json
- * and the template names, reviewed 2026-11-30. TODO(content): move this to a per-game `ipStatus` field.
+ * and the template names, reviewed 2026-12-01. TODO(content): move this to a per-game `ipStatus` field.
  */
 export const LEADERBOARD_IP_EXCLUDED = new Set([
   'plants-vs-zombies', 'merge-plants-zombies', 'archero-bow-legend',
-  'community-maad-maxxing', 'community-starfall-moba', 'community-rambo-dino', 'community-i-would-have-gotten-away', 'community-tennis-go-wild',
+  'tetris-blast-boom', 'tetris-classic-pro', 'sand-tetris',
+  'backpack-hero', 'battle-cats-clash', 'catch-goose-3d',
+  'watermelon-merge-3d', 'flappy-pixel-bird', 'zuma-marble-blast',
+  'totoro-magic-tale', 'monkey-mart-idle', 'cut-the-rope-mini',
+  'community-maad-maxxing', 'community-starfall-moba', 'community-rambo-dino',
+  'community-i-would-have-gotten-away', 'community-tennis-go-wild', 'community-little-prince',
 ]);
 
 const listed = (game: GameCard) => isMarketGame(game) && !LEADERBOARD_IP_EXCLUDED.has(game.id);
@@ -68,28 +114,159 @@ const sampleOrder = (games: GameCard[], salt: string) => [...games].sort((a, b) 
 const ranked = (games: GameCard[], metric: (game: GameCard, index: number) => LeaderboardEntry['metric']): LeaderboardEntry[] =>
   games.slice(0, LEADERBOARD_SIZE).map((game, index) => ({ rank: index + 1, prevRank: null, game, metric: metric(game, index) }));
 
-/** Build every board from the games the market already has. `all` is the market list (community games first). */
-export function buildGameLeaderboards(all: GameCard[]): GameLeaderboard[] {
+/**
+ * Build the desensitized Regional Gameplay Trends board: ranks OpenGame's own IP-clean playable templates
+ * according to the active region's aggregated gameplay-mechanic heat. Round-robin selection across top
+ * mechanics keeps each rank distinct and representative of regional market demand.
+ */
+export function buildRegionalTrendEntries(
+  templates: GameCard[],
+  region: MarketTrendRegion = 'global',
+  snapshot: MarketTrendsSnapshot = bundledMarketTrendsSnapshot,
+): LeaderboardEntry[] {
+  const eligible = templates.filter(game => listed(game) && !game.external);
+  const byId = new Map<string, GameCard>();
+  for (const game of eligible) byId.set(game.id, game);
+
+  const regionalTrends: DesensitizedMechanicTrend[] = [
+    ...(snapshot.regions[region] ?? []),
+    ...snapshot.regions.global.filter(g => !(snapshot.regions[region] ?? []).some(r => r.mechanicId === g.mechanicId)),
+  ];
+
+  const entries: LeaderboardEntry[] = [];
+  const used = new Set<string>();
+  const maxPasses = 4;
+
+  for (let pass = 0; pass < maxPasses && entries.length < LEADERBOARD_SIZE; pass += 1) {
+    for (const trend of regionalTrends) {
+      if (entries.length >= LEADERBOARD_SIZE) break;
+      const picked = trend.recommendedTemplateIds
+        .map(id => byId.get(id))
+        .find((game): game is GameCard => Boolean(game) && !used.has(game!.id));
+      if (!picked) continue;
+      used.add(picked.id);
+      const decay = pass * 2;
+      entries.push({
+        rank: entries.length + 1,
+        prevRank: null,
+        game: picked,
+        metric: { value: Math.max(40, trend.heat - decay), unit: 'trend_heat' },
+        trendMeta: {
+          mechanicId: trend.mechanicId,
+          marketHits: trend.marketHits,
+          region,
+          seoKeywords: trend.seoKeywords,
+        },
+      });
+    }
+  }
+
+  // Fallback for small or custom template subsets whose ids are not in the curated mechanic map.
+  if (entries.length < LEADERBOARD_SIZE && eligible.length > used.size && regionalTrends.length > 0) {
+    for (const trend of regionalTrends) {
+      if (entries.length >= LEADERBOARD_SIZE) break;
+      const picked = eligible.find(game => !used.has(game.id) && game.genre === trend.gameGenre)
+        ?? eligible.find(game => !used.has(game.id));
+      if (!picked) break;
+      used.add(picked.id);
+      entries.push({
+        rank: entries.length + 1,
+        prevRank: null,
+        game: picked,
+        metric: { value: Math.max(40, trend.heat - 4), unit: 'trend_heat' },
+        trendMeta: {
+          mechanicId: trend.mechanicId,
+          marketHits: trend.marketHits,
+          region,
+          seoKeywords: trend.seoKeywords,
+        },
+      });
+    }
+  }
+
+  return entries;
+}
+
+/**
+ * Build the Blue-Ocean Opportunity board from desensitized supply-gap metrics so creators can spot
+ * underserved high-demand mechanics and start a 100% original game in one click.
+ */
+export function buildOpportunityBoard(
+  region: MarketTrendRegion = 'global',
+  snapshot: MarketTrendsSnapshot = bundledMarketTrendsSnapshot,
+): OpportunityLeaderboard {
+  const regionMap = new Map(
+    (snapshot.regions[region] ?? []).map(item => [item.mechanicId, item]),
+  );
+  const entries: OpportunityEntry[] = snapshot.opportunities.slice(0, LEADERBOARD_SIZE).map((opp, index) => {
+    const regional = regionMap.get(opp.mechanicId);
+    return {
+      rank: index + 1,
+      mechanicId: opp.mechanicId,
+      gameGenre: opp.gameGenre,
+      orientation: opp.orientation,
+      opportunityScore: opp.opportunityScore,
+      marketHits: regional && regional.marketHits > 0 ? regional.marketHits : opp.marketHits,
+      templateCount: opp.templateCount,
+      crowdingLevel: opp.crowdingLevel,
+      seoKeywords: regional?.seoKeywords?.length ? regional.seoKeywords : opp.seoKeywords,
+      recommendedTemplateIds: opp.recommendedTemplateIds,
+    };
+  });
+  return { id: 'opportunities', data: 'live', entries };
+}
+
+/** Build every game-entry board from the games the market already has. `all` is the market list (community games first). */
+export function buildGameLeaderboards(
+  all: GameCard[],
+  options?: { region?: MarketTrendRegion; snapshot?: MarketTrendsSnapshot; externalGames?: readonly GameCard[] },
+): GameLeaderboard[] {
+  const region = options?.region ?? 'global';
+  const snapshot = options?.snapshot ?? bundledMarketTrendsSnapshot;
   const games = all.filter(listed);
   const templates = games.filter(game => !game.external);
+
+  // External playable H5 single games (OnlineGames.io & Playgama, served via GET /motion-api/games/external-feed).
+  const rawExternal = options?.externalGames ?? getExternalPlayableGamesSnapshot();
+  const externalCandidates = rawExternal.length
+    ? rawExternal.filter(listed)
+    : games.filter(game => isExternalEmbedRemixBlocked(game.id) && Boolean(game.external?.embeddable));
+  const h5Playable = externalCandidates
+    .slice()
+    .sort((a, b) => (getExternalPlayableMetaById(a.id)?.rank ?? 999) - (getExternalPlayableMetaById(b.id)?.rank ?? 999));
+
+  // Market trends: compliant OpenGame playable templates ranked by desensitized regional mechanic heat.
+  const marketTrends = buildRegionalTrendEntries(templates, region, snapshot);
 
   // Monetize: portrait money-making templates in the catalogue's curated order, the format WeChat Mini Games use.
   const monetize = templates.filter(game => game.orientation === 'portrait' && isTopEarningGame(game));
 
-  // New: most recently added first; the catalogue order breaks ties between games added the same day.
-  const fresh = games.map((game, index) => ({ game, index }))
-    .sort((a, b) => b.game.createdAt.localeCompare(a.game.createdAt) || a.index - b.index).map(item => item.game);
+  // New: most recently added OpenGame templates/community entries (keep external H5 feed on its dedicated board).
+  const fresh = games
+    .filter(game => !isExternalEmbedRemixBlocked(game.id))
+    .map((game, index) => ({ game, index }))
+    .sort((a, b) => b.game.createdAt.localeCompare(a.game.createdAt) || a.index - b.index)
+    .map(item => item.game);
 
   // Social: views on the creator's original post, for games that play inside OpenGame.
   const social = games.filter(game => (communityPostViews.get(game.id) ?? 0) > 0)
     .sort((a, b) => (communityPostViews.get(b.id) ?? 0) - (communityPostViews.get(a.id) ?? 0));
 
-  // Sample boards. Values decrease with rank so the column reads like a real chart; they are not measurements.
+  // Sample boards kept for backend contract parity; replaced on the default release surface by market_trends.
   const originEarn = sampleOrder(templates.filter(isTopEarningGame), 'origin_earn');
   const hot = sampleOrder(templates, 'hot');
   const remix = sampleOrder(templates, 'remix');
 
   return [
+    {
+      id: 'h5_playable',
+      data: 'live',
+      entries: ranked(h5Playable, game => ({
+        value: game.genre,
+        unit: 'h5_source',
+      })),
+    },
+    { id: 'market_trends', data: 'live', entries: marketTrends },
     { id: 'monetize', data: 'curated', entries: ranked(monetize, game => ({ value: game.genre, unit: 'genre' })) },
     { id: 'new', data: 'live', entries: ranked(fresh, game => ({ value: game.createdAt, unit: 'date' })) },
     { id: 'social', data: 'live', entries: ranked(social, game => ({ value: communityPostViews.get(game.id) ?? 0, unit: 'views' })) },

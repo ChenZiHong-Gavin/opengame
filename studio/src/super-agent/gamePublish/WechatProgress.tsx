@@ -1,10 +1,11 @@
 import { Button } from 'open-design-ui/button';
 import qrcode from 'qrcode-generator';
 import { useEffect, useMemo, useRef, useState } from 'react';
+import type { AccountSummary } from '../../../../shared/provider-directory';
 import { useI18n } from '../../i18n/I18n';
 import { RemixIcon } from '../../icons/RemixIcons';
 import { formatBytes } from './gamePackage';
-import { copyGamePublishLink, diagnoseWechatPortFailure, gamePublishActions, type GamePublishSession } from './gamePublishStore';
+import { copyGamePublishLink, diagnoseWechatPortFailure, gamePublishActions, wechatPortComplete, type GamePublishSession } from './gamePublishStore';
 import { OpenDesignLinkStrip } from './PlatformStepControls';
 import { APPID_PATTERN, type WechatConfirmStepKey, type WechatPublishStatus, type WechatStepKey } from './wechatClient';
 import './gamePublish.css';
@@ -38,8 +39,9 @@ const GOING_LIVE_ITEMS: ReadonlyArray<{ key: WechatConfirmStepKey; label: string
  * Consolidates WeChat's steps into a clean 3-step numbered stepper (Config → Port → Preview & upload)
  * backed by gateway/wechat-minigame.ts and silent background porting, without touching the chat stream.
  */
-export function WechatProgress({ session, onNotify }: {
+export function WechatProgress({ session, accountState, onNotify }: {
   session: GamePublishSession;
+  accountState?: AccountSummary['state'];
   onNotify?: Notify;
 }) {
   const { t } = useI18n();
@@ -49,7 +51,7 @@ export function WechatProgress({ session, onNotify }: {
   if (!status) {
     return (
       <div className="om-gp-flow">
-        <OpenDesignLinkStrip session={session} onNotify={onNotify} />
+        <OpenDesignLinkStrip session={session} accountState={accountState} onNotify={onNotify} />
         <div className="om-gp-step-card">
           {wechat?.error ? (
             <div className="om-gp-pkg-body">
@@ -87,7 +89,10 @@ export function WechatProgress({ session, onNotify }: {
   const stepDone = (key: WechatStepKey) => byKey.get(key)?.status === 'done';
 
   const setupDone = Boolean(status.appid && status.hasKey && !status.keyRejected && (status.ipCheck?.allowed || stepDone('ip')));
-  const portDone = Boolean(status.project?.portReady || stepDone('port'));
+  // The backend marks the port step done without the size estimate; the panel also waits for size to fit
+  // (or for the user to let WeChat check the built package) before unlocking preview & upload.
+  const portDone = wechatPortComplete(status, wechat?.sizeWarningAccepted)
+    || Boolean(stepDone('port') && !status.project?.sizeWarning);
   const uploadDone = Boolean(status.upload?.state === 'done' || status.uploadedVersion || stepDone('upload'));
 
   const completedFlags = [setupDone, portDone, uploadDone];
@@ -163,7 +168,7 @@ export function WechatProgress({ session, onNotify }: {
         })}
       </ol>
 
-      <OpenDesignLinkStrip session={session} onNotify={onNotify} />
+      <OpenDesignLinkStrip session={session} accountState={accountState} onNotify={onNotify} />
 
       <div className="om-gp-step-card">
         {activeStep === 0 && (
@@ -245,7 +250,7 @@ function WechatSetupCard({ session, status, onNotify }: {
     const allowed = await gamePublishActions.checkWechatIp(session.artifactId);
     if (allowed) {
       gamePublishActions.setWechatStep(session.artifactId, 1);
-      if (!status.project?.portReady) {
+      if (!wechatPortComplete(status, session.wechat?.sizeWarningAccepted)) {
         void gamePublishActions.portWechatGame(session.artifactId);
       }
     }
@@ -578,7 +583,18 @@ function WechatPortCard({ session, status, portDone }: {
                 <RemixIcon name="sparkling-line" size={14} />
                 <span>{t('Ask Agent to help fix')}</span>
               </Button>
-            ) : (
+            ) : null}
+            {isProjectBlocker && status.project?.portReady && status.project.sizeWarning ? (
+              <Button
+                variant="plain"
+                type="button"
+                className="om-gp-secondary om-gp-btn-full"
+                onClick={() => gamePublishActions.acceptWechatSizeWarning(session.artifactId)}
+              >
+                <span>{t('Preview anyway (WeChat checks the final size)')}</span>
+              </Button>
+            ) : null}
+            {isProjectBlocker ? null : (
               <Button
                 variant="plain"
                 type="button"
@@ -859,14 +875,18 @@ function WechatUploadCard({ session, status, byKey }: {
  * A published OpenDesign link as two actions, Open (new tab) and Copy link (the full URL). The URL itself is never
  * shown as text.
  */
-export function CompactLink({ url, onNotify }: { url: string; onNotify?: (message: string, tone?: 'info' | 'error') => void }) {
+export function CompactLink({ url, accountState, onNotify }: {
+  url: string;
+  accountState?: AccountSummary['state'];
+  onNotify?: (message: string, tone?: 'info' | 'error') => void;
+}) {
   const { t } = useI18n();
   const full = /^https?:\/\//i.test(url) ? url : `https://${url}`;
   return (
     <span className="om-gp-compact-link">
       <span className="om-gp-compact-link-row">
         <a className="om-gp-text-btn" href={full} target="_blank" rel="noopener noreferrer">{t('Open')}</a>
-        <Button variant="plain" type="button" className="om-gp-text-btn" onClick={() => void copyGamePublishLink(full, onNotify, t)}>{t('Copy link')}</Button>
+        <Button variant="plain" type="button" className="om-gp-text-btn" onClick={() => void copyGamePublishLink(full, onNotify, t, accountState)}>{t('Copy link')}</Button>
       </span>
     </span>
   );

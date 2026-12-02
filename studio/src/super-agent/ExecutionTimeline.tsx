@@ -4,6 +4,7 @@ import { IconButton } from 'open-design-ui/icon-button';
 import {
   describeSuperAgentApproval,
   gameValidationPassed,
+  normalizeOpenMotionToolName,
   type SuperAgentActionCard,
   type SuperAgentApproval,
   type SuperAgentArtifact,
@@ -20,13 +21,13 @@ import {
   type SuperAgentTurnFeedback,
   type SuperAgentTurnFeedbackAction,
   type SuperAgentTurnFeedbackRating,
+  SUPER_AGENT_TURN_TIMEOUT_MS,
 } from '../../../shared/super-agent';
 import { Tooltip } from '../components/ui/Tooltip';
 import { useI18n, type Translate } from '../i18n/I18n';
 import { RemixIcon } from '../icons/RemixIcons';
 import { WorkingIndicator } from '../motion/AssetCreationVisuals';
-import { BLACK_FRIDAY_CAMPAIGN, campaignPricingUrl, newCampaignEntryId, useBlackFridayActive } from '../motion/campaignAttribution';
-import { useCheckoutReturnRefresh } from '../motion/entitlementAttribution';
+import { BLACK_FRIDAY_CAMPAIGN, newCampaignEntryId, useBlackFridayActive } from '../motion/campaignAttribution';
 import { readDirectGameBrief } from '../motion/game/gameSuperAgent';
 import { AccountHandoffCard } from './AccountHandoffCard';
 import type { AccountHandoffResume } from './useAccountHandoff';
@@ -41,6 +42,7 @@ import { InlineMentionChip } from './MentionNode';
 import { ResourceThumbImage, resourceIcon, resourceImagePreviewUrl, resourceKey } from './ResourcePickerDialog';
 import { SimpleMarkdown } from './SimpleMarkdown';
 import { PreviewLink, PreviewLinkContext } from './PreviewLink';
+import { taptapStoreImages } from './gamePublish/taptapStoreImages';
 
 type TurnGroup = {
   id: string;
@@ -98,8 +100,15 @@ function isWorkItem(message: SuperAgentMessage): boolean {
 }
 
 function isFailedGameValidation(event?: SuperAgentToolEvent): boolean {
-  return Boolean(event && event.status !== 'running'
-    && (event.validationPassed ?? gameValidationPassed(event.tool, event.outputPreview)) === false);
+  if (!event || event.status === 'running') return false;
+  if (event.validation !== undefined) return event.validation.passed === false;
+  return (event.validationPassed ?? gameValidationPassed(event.tool, event.outputPreview)) === false;
+}
+
+function toolHealKey(event?: SuperAgentToolEvent): string {
+  if (!event) return '';
+  if (event.healKey) return event.healKey;
+  return normalizeOpenMotionToolName(event.tool ?? '');
 }
 
 function resolveLiveTurnStatusText(
@@ -307,13 +316,12 @@ function groupMessagesIntoTurns(chat: SuperAgentChat, isChatActive: boolean): Tu
       const failedValidation = isFailedGameValidation(ev);
       const failed = ev.status === 'failed' || failedValidation;
       if (!failed) return false;
-      const normalizedTool = (ev.tool ?? '').replace(/^mcp_+openmotion_+/, '');
-      if (normalizedTool) {
+      const curHealKey = toolHealKey(ev);
+      if (curHealKey) {
         const recoveredLater = workItems.slice(wi + 1).some(later => {
           const lev = later.toolEvent;
           if (!lev) return false;
-          const lTool = (lev.tool ?? '').replace(/^mcp_+openmotion_+/, '');
-          return lTool === normalizedTool && lev.status === 'completed' && !isFailedGameValidation(lev);
+          return toolHealKey(lev) === curHealKey && lev.status === 'completed' && !isFailedGameValidation(lev);
         });
         if (recoveredLater) return false;
       }
@@ -434,7 +442,7 @@ function stripRedundantDeliverableInlineLinks(text: string, deliverables: SuperA
   );
 }
 
-function formatConsumerChatError(rawError: string, t: Translate): { summary: string; detail?: string } {
+export function formatConsumerChatError(rawError: string, t: Translate): { summary: string; detail?: string } {
   const trimmed = rawError.trim();
   if (/thread\s+[0-9a-f-]+\s+already has an active writer/i.test(trimmed)) {
     return {
@@ -446,6 +454,21 @@ function formatConsumerChatError(rawError: string, t: Translate): { summary: str
     return {
       summary: t('Connection to the local Agent service was interrupted. Check your Agent status and click Continue.'),
       detail: trimmed,
+    };
+  }
+  if (/^Agent session was interrupted\.?\s*Send a message to continue\.?$/i.test(trimmed)) {
+    return {
+      summary: t('Agent session was interrupted. Send a message to continue.'),
+    };
+  }
+  if (/^Agent interrupted the turn before finishing\.?\s*Click Continue to resume\.?$/i.test(trimmed)) {
+    return {
+      summary: t('Agent interrupted the turn before finishing. Click Continue to resume.'),
+    };
+  }
+  if (/^Server restarted while the Agent was running\.?\s*Click Continue to resume from where it left off\.?$/i.test(trimmed)) {
+    return {
+      summary: t('Server restarted while the Agent was running. Click Continue to resume from where it left off.'),
     };
   }
   return { summary: trimmed };
@@ -526,7 +549,7 @@ function isAgentMemoryShellCommand(event?: SuperAgentToolEvent): boolean {
 }
 
 function workflowGuideDetail(event: SuperAgentToolEvent, t: Translate): string | undefined {
-  const tool = (event.tool ?? '').replace(/^mcp_+openmotion_+/, '');
+  const tool = normalizeOpenMotionToolName(event.tool ?? '');
   if (tool !== 'openmotion_read_workflow' || !event.inputPreview || event.status === 'failed') {
     return sanitizeUserHomePath(event.summary);
   }
@@ -583,8 +606,11 @@ function isReadOnlyPrepTool(
   if (!options.includeRunning && event.status === 'running') return false;
   if (!options.includeFailed && (event.status === 'failed' || isFailedGameValidation(event))) return false;
   if (isAgentMemoryShellCommand(event)) return true;
+  if (event.readOnly === true && event.progressKey !== 'job:status' && !event.progressKey?.startsWith('verify:')) {
+    return true;
+  }
 
-  const tool = (event.tool ?? '').replace(/^mcp_+openmotion_+/, '');
+  const tool = normalizeOpenMotionToolName(event.tool ?? '');
   if (
     tool === 'openmotion_read_workflow'
     || tool === 'openmotion_capability_discover'
@@ -635,7 +661,7 @@ function presentProgressiveToolStatus(
   if (event && isReadOnlyPrepTool(event, { includeRunning: true, includeFailed: true })) {
     return t('Preparing workflow guides & environment…');
   }
-  const normalized = toolName.replace(/^mcp_+openmotion_+/, '');
+  const normalized = normalizeOpenMotionToolName(toolName);
   const args = parseToolInputArgs(event?.inputPreview);
   const action = typeof args?.action === 'string' ? args.action : '';
   if (
@@ -737,7 +763,7 @@ function resolveConsumerLiveActivity(
     .map(item => (item.role === 'tool' ? item.toolEvent : undefined))
     .filter((ev): ev is SuperAgentToolEvent => Boolean(ev && ev.status === 'running'));
   const isMediaGenerationTool = (ev: SuperAgentToolEvent): boolean => {
-    const tool = (ev.tool ?? '').replace(/^mcp_+openmotion_+/, '');
+    const tool = normalizeOpenMotionToolName(ev.tool ?? '');
     return tool === 'openmotion_capability_run'
       || tool === 'openmotion_media_use'
       || tool === 'openmotion_assets'
@@ -1406,13 +1432,12 @@ function WorkLogSection({
                 lastArtifactEntryById.set(ev.artifactId, cur.id);
               }
               if (ev && ev.status === 'failed' && !isFailedGameValidation(ev)) {
-                const curTool = (ev.tool ?? '').replace(/^mcp_+openmotion_+/, '');
+                const curHealKey = toolHealKey(ev);
                 const laterEntries = entries.slice(i + 1);
-                const healedSameTool = Boolean(curTool) && laterEntries.some(later => {
+                const healedSameTool = Boolean(curHealKey) && laterEntries.some(later => {
                   const lev = later.toolEvent;
                   if (!lev) return false;
-                  const lTool = (lev.tool ?? '').replace(/^mcp_+openmotion_+/, '');
-                  return lTool === curTool && lev.status === 'completed' && !isFailedGameValidation(lev);
+                  return toolHealKey(lev) === curHealKey && lev.status === 'completed' && !isFailedGameValidation(lev);
                 });
                 const hasLaterProgress = laterEntries.some(later =>
                   (later.role === 'tool' && later.toolEvent?.status === 'completed' && !isFailedGameValidation(later.toolEvent))
@@ -2046,6 +2071,10 @@ export function ExecutionTimeline({
   onOpenInBrandKit,
   onApprove,
   onContinue,
+  agentRecovery,
+  onSignInAgent,
+  onSwitchAgent,
+  onRetryTurn,
   renderTurnFooter,
 }: {
   chat: SuperAgentChat;
@@ -2074,6 +2103,11 @@ export function ExecutionTimeline({
   onOpenInBrandKit?: (kitId?: string) => void;
   onApprove: (approvalId: string, accepted: boolean, alwaysAllow?: boolean) => void;
   onContinue?: () => void;
+  /** Recovery details for a turn that failed because the local Agent is not signed in (errorCode AUTH_ERROR). */
+  agentRecovery?: SuperAgentAuthRecovery;
+  onSignInAgent?: () => void;
+  onSwitchAgent?: (engineId: string) => void;
+  onRetryTurn?: () => void;
   renderTurnFooter?: (turnIndex: number, isLastTurn: boolean) => ReactNode;
 }) {
   const { t, locale } = useI18n();
@@ -2308,10 +2342,14 @@ export function ExecutionTimeline({
             />
 
             {(() => {
-              const presentations = turn.artifacts.filter(artifact => explicitIds.has(artifact.id));
-              const deliverableArtifacts = isActiveTurn ? [] : turn.artifacts.filter(artifact =>
+              const storeImages = taptapStoreImages(turn.workItems, turn.artifacts);
+              const otherArtifacts = storeImages
+                ? turn.artifacts.filter(artifact => artifact.kind !== 'asset-image')
+                : turn.artifacts;
+              const presentations = otherArtifacts.filter(artifact => explicitIds.has(artifact.id));
+              const deliverableArtifacts = isActiveTurn ? [] : [...otherArtifacts.filter(artifact =>
                 artifact.kind !== 'workspace-file' && !explicitIds.has(artifact.id),
-              );
+              ), ...(storeImages ?? [])];
               const isConsumerCreativeTurn = Boolean(chat.intent && chat.intent !== 'coding');
               const primaryKinds = new Set<SuperAgentArtifact['kind']>([
                 'game-project',
@@ -2640,7 +2678,29 @@ export function ExecutionTimeline({
             : null
       )}
 
-      {chat.error && (() => {
+      {chat.error && chat.errorCode === 'AUTH_ERROR' && (
+        <AgentAuthErrorCard
+          recovery={agentRecovery ?? { agentLabel: engineLabel || chat.engine, alternatives: [] }}
+          rawError={chat.error}
+          disabled={continueDisabled || busy || sending}
+          switchDisabled={busy || sending}
+          onSignIn={onSignInAgent}
+          onSwitch={onSwitchAgent}
+          onRetry={onRetryTurn}
+          onCopyText={onCopyText}
+        />
+      )}
+
+      {chat.error && chat.errorCode === 'TIMEOUT' && chat.turnLimitReached && (
+        <TurnTimeoutCard
+          chat={chat}
+          rawError={chat.error}
+          disabled={continueDisabled || busy || sending}
+          onContinue={onContinue}
+        />
+      )}
+
+      {chat.error && chat.errorCode !== 'AUTH_ERROR' && !(chat.errorCode === 'TIMEOUT' && chat.turnLimitReached) && (() => {
         const formattedErr = formatConsumerChatError(chat.error, t);
         return (
           <div className="om-sa-error-card" role="alert">
@@ -2761,6 +2821,140 @@ function TurnActionCard({
   return <GateActionCard card={card} handoffKey={handoffKey} onTrigger={onTrigger} onResume={onResume} />;
 }
 
+export type SuperAgentAuthRecovery = {
+  agentLabel: string;
+  /** Terminal command that signs the Agent in, e.g. `codex login`. */
+  loginCommand?: string;
+  /** Agent-specific sign-in hint when it has no login command (e.g. "Run /login in the Agent"). */
+  loginHint?: string;
+  /** Other Agents on this machine that are installed and not signed out. */
+  alternatives: { id: string; label: string }[];
+};
+
+function AgentAuthErrorCard({
+  recovery,
+  rawError,
+  disabled,
+  switchDisabled,
+  onSignIn,
+  onSwitch,
+  onRetry,
+  onCopyText,
+}: {
+  recovery: SuperAgentAuthRecovery;
+  rawError: string;
+  disabled?: boolean;
+  switchDisabled?: boolean;
+  onSignIn?: () => void;
+  onSwitch?: (engineId: string) => void;
+  onRetry?: () => void;
+  onCopyText: (text: string) => void;
+}) {
+  const { t } = useI18n();
+  const agent = recovery.agentLabel;
+  const alternatives = recovery.alternatives.slice(0, 3);
+  return (
+    <div className="om-sa-error-card om-sa-recovery-card" role="alert" data-recovery="auth">
+      <span className="om-sa-error-icon" aria-hidden="true">
+        <RemixIcon name="lock-line" size={18} />
+      </span>
+      <div className="om-sa-error-copy">
+        <strong>{t('{agent} is not signed in', { agent })}</strong>
+        <p className="om-muted" title={rawError}>
+          {t('This turn stopped because {agent} on this computer is not signed in or its sign-in expired. Sign in and retry, or switch to another Agent that is ready.', { agent })}
+        </p>
+        {recovery.loginCommand ? (
+          <div className="om-sa-recovery-command">
+            <span className="om-muted">{t('Run in a terminal:')}</span>
+            <code>{recovery.loginCommand}</code>
+            <IconButton
+              variant="plain"
+              className="om-sa-recovery-copy"
+              aria-label={t('Copy command')}
+              title={t('Copy command')}
+              onClick={() => onCopyText(recovery.loginCommand!)}
+              icon={<RemixIcon name="file-copy-line" size={14} />}
+            />
+          </div>
+        ) : recovery.loginHint ? (
+          <p className="om-muted">{t(recovery.loginHint)}</p>
+        ) : null}
+        <div className="om-sa-recovery-actions">
+          {onSignIn && (
+            <Button variant="plain" className="om-sa-continue-btn" data-primary onClick={onSignIn}>
+              <RemixIcon name="terminal-box-line" size={14} />
+              <span>{t('Sign in to {agent}', { agent })}</span>
+            </Button>
+          )}
+          {onRetry && (
+            <Button variant="plain" className="om-sa-continue-btn" disabled={disabled} onClick={onRetry}>
+              <RemixIcon name="refresh-line" size={14} />
+              <span>{t('Retry')}</span>
+            </Button>
+          )}
+          {onSwitch && alternatives.map(item => (
+            <Button
+              key={item.id}
+              variant="plain"
+              className="om-sa-continue-btn"
+              data-switch-engine={item.id}
+              disabled={switchDisabled}
+              onClick={() => onSwitch(item.id)}
+            >
+              <RemixIcon name="repeat-line" size={14} />
+              <span>{t('Use {agent} instead', { agent: item.label })}</span>
+            </Button>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function TurnTimeoutCard({
+  chat,
+  rawError,
+  disabled,
+  onContinue,
+}: {
+  chat: SuperAgentChat;
+  rawError: string;
+  disabled?: boolean;
+  onContinue?: () => void;
+}) {
+  const { t } = useI18n();
+  const minutes = Math.round(SUPER_AGENT_TURN_TIMEOUT_MS / 60_000);
+  const lastUserId = [...chat.messages].reverse().find(message => message.role === 'user')?.id;
+  const changedCount = lastUserId ? chat.turnChangedFiles?.[lastUserId]?.length ?? 0 : 0;
+  return (
+    <div className="om-sa-error-card om-sa-recovery-card" role="alert" data-recovery="timeout">
+      <span className="om-sa-error-icon" aria-hidden="true">
+        <RemixIcon name="time-line" size={18} />
+      </span>
+      <div className="om-sa-error-copy">
+        <strong>{t('This turn reached the {minutes}-minute limit', { minutes })}</strong>
+        <p className="om-muted" title={rawError}>
+          {changedCount > 0
+            ? t('Work so far is saved ({count} files changed). Continue picks up in the same session instead of starting over.', { count: changedCount })
+            : t('Work so far is saved. Continue picks up in the same session instead of starting over.')}
+        </p>
+      </div>
+      {onContinue && (
+        <Button
+          variant="plain"
+          className="om-sa-continue-btn"
+          data-primary
+          disabled={disabled}
+          onClick={onContinue}
+        >
+          <RemixIcon name="play-fill" size={14} />
+          <span>{t('Continue')}</span>
+        </Button>
+      )}
+    </div>
+  );
+}
+
 function GateActionCard({
   card,
   handoffKey,
@@ -2772,13 +2966,12 @@ function GateActionCard({
   onTrigger?: (card: SuperAgentActionCard) => void;
   onResume?: AccountHandoffResume;
 }) {
-  const { locale, t } = useI18n();
+  const { t } = useI18n();
   const descriptionId = useId();
   const meta = actionCardMeta(card.kind);
   const hookId = actionCardHookId(card.kind);
   const campaign = useBlackFridayActive();
   const [entryId, setEntryId] = useState(newCampaignEntryId);
-  const markCheckoutReturn = useCheckoutReturnRefresh('creative_studio', hookId ?? 'studio_free_gate');
   const reportedRef = useRef(false);
 
   useEffect(() => {
@@ -2791,7 +2984,6 @@ function GateActionCard({
     });
   }, [hookId, entryId, campaign]);
 
-  const isDirectUpgrade = card.kind === 'upgrade_free' || card.kind === 'upgrade_go';
   const isTopUp = card.kind === 'top_up';
 
   function handleTrigger() {
@@ -2828,31 +3020,7 @@ function GateActionCard({
         <strong>{t(meta.title)}</strong>
         <p id={descriptionId}>{t(meta.description)}</p>
       </div>
-      {isDirectUpgrade ? (
-        <a
-          className="om-sa-deliverable-btn om-sa-action-card-btn"
-          data-primary
-          href={campaignPricingUrl(locale, 'opengame_agent_upgrade', entryId, { studioId: 'game', modality: 'all' })}
-          target="_blank"
-          rel="noopener noreferrer"
-          aria-describedby={descriptionId}
-          onClick={() => {
-            const clickedId = entryId;
-            markCheckoutReturn(clickedId);
-            if (hookId) {
-              reportEntitlementGateClick('creative_studio', 'open_pricing', hookId, {
-                studio_id: 'game',
-                entry_id: clickedId,
-                ...(campaign ? { campaign_id: BLACK_FRIDAY_CAMPAIGN } : {}),
-              });
-            }
-            window.setTimeout(() => setEntryId(newCampaignEntryId()), 0);
-          }}
-        >
-          <span>{campaign ? t('Upgrade · 50% OFF') : t(meta.cta)}</span>
-          <RemixIcon name="external-link-line" size={14} />
-        </a>
-      ) : (isTopUp || onTrigger) && (
+      {(isTopUp || onTrigger) && (
         <Button
           variant="plain"
           type="button"

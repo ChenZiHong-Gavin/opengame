@@ -1,3 +1,4 @@
+import { prismInternalOrigin } from './prism-publication.ts';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
@@ -34,6 +35,7 @@ export interface HostedTemplateLoadStatus {
 }
 type GitRunner = (file: string, args: string[], options: { cwd: string; env: NodeJS.ProcessEnv }) => Promise<{ stdout: string; stderr: string }>;
 export type HostedGameTemplatesOptions = {
+  usePrismBundleIndex?: boolean;
   runGit?: GitRunner;
   fetcher?: typeof fetch;
   stallTimeoutMs?: number;
@@ -365,20 +367,27 @@ async function hydrateSourceTemplate(
 
   throw new Error(`Could not fetch ${id}. Install Git LFS and retry, or run git lfs pull "${include}" --exclude="" in the OpenGame checkout.`, { cause: gitLfsError });
 }
-export function gameBundleUrl(hash: string) {
+
+type ResolvedIndex = { games: GameDownloadIndex['games']; prismIds: Set<string>; invalidIds: Set<string> };
+type GameBundleSource = 'release' | 'prism-internal';
+
+export function gameBundleUrl(hash: string, source: GameBundleSource = 'release') {
   assert(/^[a-f0-9]{64}$/.test(hash), 'Invalid game bundle hash');
+  if (source === 'prism-internal') return `${prismInternalOrigin()}/files/${hash}`;
   return `${mediaOrigin}/${gameBundlePrefix}${hash}.zip`;
 }
 
 /** Hosted games pinned in game-downloads.json download immutable verified bundles on demand; local source games use the checkout directly. */
 export class HostedGameTemplates {
-  private index?: Promise<GameDownloadIndex>;
+  private index?: Promise<ResolvedIndex>;
+  private indexWarning?: string;
   private pending = new Map<string, Promise<string>>();
   private sourceResolved = new Map<string, string>();
   private progressByHash = new Map<string, HostedTemplateLoadStatus>();
   private controllers = new Map<string, AbortController>();
   private generationByHash = new Map<string, number>();
   private manualAborts = new WeakSet<AbortController>();
+  private readonly prismIndexPath?: string;
   private readonly indexPath: string;
   private readonly cache: string;
   private readonly runGit: GitRunner;
@@ -387,6 +396,7 @@ export class HostedGameTemplates {
   private readonly retryBackoffsMs: readonly number[];
   private sourceCheckout?: Promise<boolean>;
   constructor(indexPath: string, cache: string, options?: HostedGameTemplatesOptions) {
+    this.prismIndexPath = options?.usePrismBundleIndex === false ? undefined : process.env.OPENGAME_PRISM_BUNDLE_INDEX;
     this.indexPath = indexPath;
     this.cache = cache;
     this.runGit = options?.runGit ?? defaultRunGit;
@@ -403,17 +413,51 @@ export class HostedGameTemplates {
     this.sourceResolved.delete(installed);
   }
 
-  private async loadIndex(): Promise<GameDownloadIndex> {
-    let text: string;
-    try { text = await readFile(this.indexPath, 'utf8'); }
-    catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { schemaVersion: 1, games: {} }; throw error; }
-    const index = JSON.parse(text) as GameDownloadIndex;
-    assert(index.schemaVersion === 1 && index.games && typeof index.games === 'object' && !Array.isArray(index.games), 'Invalid game template index');
+  private async loadIndex(): Promise<ResolvedIndex> {
+    const parseIndex = (text: string): GameDownloadIndex => {
+      const index = JSON.parse(text) as GameDownloadIndex;
+      assert(index.schemaVersion === 1 && index.games && typeof index.games === 'object' && !Array.isArray(index.games), 'Invalid game template index');
+      return index;
+    };
+    let local: GameDownloadIndex = { schemaVersion: 1, games: {} };
+    try { local = parseIndex(await readFile(this.indexPath, 'utf8')); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+    const result: ResolvedIndex = { games: { ...local.games }, prismIds: new Set(), invalidIds: new Set() };
+    if (!this.prismIndexPath) return result;
+    try {
+      const prism = parseIndex(await readFile(this.prismIndexPath, 'utf8'));
+      for (const [id, bundle] of Object.entries(prism.games)) {
+        if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(id) || !bundle || !/^[a-f0-9]{64}$/.test(bundle.sha256)
+          || !Number.isSafeInteger(bundle.bytes) || bundle.bytes <= 0 || bundle.bytes > maxGameBundleBytes) {
+          result.invalidIds.add(id);
+          continue;
+        }
+        result.games[id] = bundle;
+        result.prismIds.add(id);
+      }
+      if (result.invalidIds.size) throw new Error('Invalid Prism game bundles: ' + [...result.invalidIds].join(', '));
+      this.indexWarning = undefined;
+    } catch (error) {
+      // The mount may arrive or be repaired while Studio is running.
+      this.index = undefined;
+      const warning = (error as Error).message;
+      if (this.indexWarning !== warning) console.warn('Prism bundle index:', warning);
+      this.indexWarning = warning;
+    }
+    return result;
+  }
+
+  private async indexFor(id: string) {
+    const index = await (this.index ??= this.loadIndex().catch(error => {
+      this.index = undefined;
+      throw error;
+    }));
+    if (index.invalidIds.has(id)) throw new Error('Invalid Prism game bundle: ' + id);
     return index;
   }
 
   async getStatus(id: string): Promise<HostedTemplateLoadStatus> {
-    const { games } = await (this.index ??= this.loadIndex());
+    const { games } = await this.indexFor(id);
     if (!Object.hasOwn(games, id)) {
       return {
         id,
@@ -453,7 +497,7 @@ export class HostedGameTemplates {
   }
 
   async resetDownload(id: string): Promise<boolean> {
-    const { games } = await (this.index ??= this.loadIndex());
+    const { games } = await this.indexFor(id);
     if (!Object.hasOwn(games, id)) return false;
     const bundle = games[id];
     this.generationByHash.set(bundle.sha256, (this.generationByHash.get(bundle.sha256) ?? 0) + 1);
@@ -469,7 +513,7 @@ export class HostedGameTemplates {
   }
 
   async directory(id: string, installed: string) {
-    const { games } = await (this.index ??= this.loadIndex());
+    const { games, prismIds } = await this.indexFor(id);
     if (!Object.hasOwn(games, id)) {
       this.sourceCheckout ??= access(path.join(path.dirname(installed), '.gitattributes')).then(() => true, error => {
         if (error.code === 'ENOENT') return false;
@@ -490,7 +534,7 @@ export class HostedGameTemplates {
       return installed;
     }
     const bundle = games[id];
-    const url = gameBundleUrl(bundle.sha256);
+    const url = gameBundleUrl(bundle.sha256, prismIds.has(id) ? 'prism-internal' : 'release');
     assert(Number.isSafeInteger(bundle.bytes) && bundle.bytes > 0 && bundle.bytes <= maxGameBundleBytes, 'Invalid game bundle length');
     let ready = this.pending.get(bundle.sha256);
     if (!ready) {

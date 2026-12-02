@@ -31,6 +31,18 @@ export const TRADITIONAL_TO_SIMPLIFIED: Record<string, string> = {
   飛: '飞', 躍: '跃', 邊: '边', 際: '际', 聯: '联', 繫: '系', 總: '总',
   結: '结', 單: '单', 獨: '独', 屬: '属', 統: '统', 一: '一',
   國: '国', 華: '华', 漢: '汉',
+  鐵: '铁', 戰: '战', 槍: '枪', 砲: '炮', 彈: '弹', 殺: '杀', 衛: '卫', 軍: '军',
+  將: '将', 競: '竞', 賽: '赛', 貓: '猫', 龍: '龙', 魚: '鱼', 鳥: '鸟', 馬: '马',
+  塊: '块', 關: '关', 闖: '闯', 謎: '谜', 疊: '叠', 擰: '拧', 殭: '僵', 屍: '尸',
+  喪: '丧', 惡: '恶', 靈: '灵', 驚: '惊', 廳: '厅', 廚: '厨', 鎮: '镇', 農: '农',
+  經: '经', 營: '营', 擬: '拟', 釣: '钓', 種: '种', 養: '养', 賺: '赚', 錢: '钱',
+  幣: '币', 寶: '宝', 鑽: '钻', 銀: '银', 紅: '红', 藍: '蓝', 綠: '绿', 黃: '黄',
+  劍: '剑', 騎: '骑', 師: '师', 俠: '侠', 鬥: '斗', 撲: '扑', 籃: '篮', 駕: '驾',
+  駛: '驶', 衝: '冲', 壓: '压', 腦: '脑', 熱: '热', 門: '门', 豎: '竖', 橫: '横',
+  癒: '愈', 愛: '爱', 寵: '宠', 極: '极', 級: '级', 強: '强', 築: '筑', 敵: '敌',
+  懸: '悬', 偵: '侦', 劇: '剧', 戀: '恋', 礦: '矿', 島: '岛', 艦: '舰',
+  鋼: '钢', 塗: '涂', 鴉: '鸦', 掃: '扫', 連: '连', 納: '纳', 豬: '猪', 鵝: '鹅',
+  飆: '飙', 驅: '驱', 絲: '丝', 檯: '台', 臺: '台', 歸: '归', 險: '险',
 };
 
 // Longer sentence/phrase fillers stripped before tokenization when other content exists.
@@ -281,14 +293,107 @@ export const SYNONYM_CLUSTERS: readonly SynonymCluster[] = [
       'presentation', 'report', 'document', 'editorial',
     ],
   },
-  // 19. Games
+  // 19. Games (focused sub-genre clusters with broad `related` recall so non-1:1 queries surface similar games)
+  {
+    id: 'game-strategy-td',
+    terms: [
+      '塔防', '策略', '策略塔防', '防守', '守城', '炮塔', '炮台', '防御', '猛鬼', '猛鬼宿舍', '躺平发育',
+      '植物大战僵尸', '战棋', '排兵布阵', '攻城', '推塔', 'ta fang', 'ce lue',
+      'strategy', 'tower defense', 'td', 'turret', 'defense', 'tactics', 'bastion', 'siege',
+      'ストラテジー', 'タワーディフェンス', '전략', '타워 디펜스',
+      'strategie', 'stratégie', 'стратегия', 'estrategia', 'estratégia', 'strategia', 'strateji',
+    ],
+    related: ['僵尸', '波次', '堡垒', '守卫', '军团', 'zombie', 'fortress', 'army'],
+  },
+  {
+    id: 'game-racing-3d',
+    terms: [
+      '赛车', '竞速', '漂移', '飙车', '飞车', '卡丁车', '摩托', '驾驶', '开车', '赛道', '赛艇', '快艇', '超跑',
+      'sai che', 'jing su', 'piao yi',
+      'racing', 'race', 'drift', 'kart', 'car', 'driving', 'speed', 'rally', 'moto', 'speedboat',
+      'レース', '레이싱', 'rennen', 'course', 'гонки', 'carreras', 'corrida', 'corse', 'yarış',
+    ],
+    related: ['3d', '躲避', '跑酷', '公路', 'highway', 'vehicle', 'arcade'],
+  },
+  {
+    id: 'game-roguelike',
+    terms: [
+      '肉鸽', '幸存者', '割草', '末日', '尸潮', '僵尸', '生存', '弹幕', '三选一', '地牢',
+      'roguelike', 'roguelite', 'survivor', 'horde', 'zombie', 'survival', 'vampire', 'dungeon',
+    ],
+    related: ['射击', '塔防', '升级', '波次', 'shooter', 'strategy', 'wave', 'action'],
+  },
+  {
+    id: 'game-match-merge',
+    terms: [
+      '消除', '三消', '消消乐', '合成', '二合', '堆叠', '叠叠乐', '大西瓜', '抓大鹅', '羊了个羊',
+      '拧螺丝', '拆螺丝', '打螺丝', '螺丝', '水排序', '倒水', '排序', '收纳', '整理', '俄罗斯方块',
+      '麻将', '连连看', '泡泡龙',
+      'match', 'match-3', 'match3', 'merge', 'stack', 'sort', 'screw', 'mahjong', 'tetris', 'bubble', 'block', 'tile',
+    ],
+    related: ['益智', '解压', '休闲', '闯关', 'puzzle', 'casual', 'brain'],
+  },
+  {
+    id: 'game-runner-parkour',
+    terms: [
+      '跑酷', '地铁', '地铁跑酷', '铁路', '火车', '铁道', '疾跑', '冲刺', '跳跃', '平台跳跃', '跳一跳', '翻越', '攀爬',
+      'di tie', 'tie lu', 'pao ku', 'huo che',
+      'runner', 'parkour', 'platformer', 'subway', 'railway', 'train', 'dash', 'jump', 'hop', 'endless runner',
+    ],
+    related: ['3d', '赛道', '躲避', '闯关', '街机', 'arcade', 'action', 'racing'],
+  },
+  {
+    id: 'game-shooter',
+    terms: [
+      '射击', '枪战', '打枪', '狙击', '飞机大战', '空战', '弹幕射击', '第一人称', '弓箭', '射箭', '大炮', '炮弹',
+      'fps', 'shooter', 'shoot', 'sniper', 'gun', 'archer', 'bow', 'cannon', 'space shooter',
+    ],
+    related: ['动作', '战斗', '僵尸', '策略', 'action', 'combat', 'arcade'],
+  },
+  {
+    id: 'game-sim-idle',
+    terms: [
+      '模拟', '模拟经营', '经营', '放置', '挂机', '开店', '餐厅', '厨房', '烹饪', '做饭', '汉堡', '超市',
+      '诊所', '农场', '花园', '养成', '大亨', '赚钱', '挖矿', '钓鱼',
+      'tycoon', 'idle', 'sim', 'simulator', 'cafe', 'bistro', 'kitchen', 'chef', 'shop', 'mart', 'farm', 'clinic', 'miner',
+    ],
+    related: ['休闲', '管理', '升级', '策略', 'casual', 'cozy'],
+  },
+  {
+    id: 'game-puzzle-board',
+    terms: [
+      '解谜', '益智', '烧脑', '数独', '象棋', '中国象棋', '五子棋', '飞行棋', '棋牌', '画线', '拔针',
+      '挪车', '停车', '解绳', '华容道', '找茬', '汉字', '文字', '迷宫',
+      'puzzle', 'sudoku', 'chess', 'xiangqi', 'gomoku', 'ludo', 'board', 'parking', 'unblock', 'pin', 'rope', 'maze', 'word', 'trivia', 'logic',
+    ],
+    related: ['休闲', '策略', '闯关', 'casual', 'strategy', 'brain'],
+  },
+  {
+    id: 'game-sports-action',
+    terms: [
+      '动作', '格斗', '武侠', '对决', '球类', '台球', '桌球', '足球', '篮球', '投篮', '高尔夫', '网球',
+      '切水果', '飞刀', '打砖块', '弹球', '吞噬', '大作战',
+      'action', 'billiards', 'pool', 'soccer', 'football', 'basketball', 'golf', 'tennis', 'duel', 'slash', 'brick', 'pinball', 'arena', 'io',
+    ],
+    related: ['街机', '竞技', '休闲', 'arcade', 'casual', '3d'],
+  },
+  {
+    id: 'game-horror-story',
+    terms: [
+      '恐怖', '微恐', '惊悚', '逃生', '鬼', '剧情', '视觉小说', '文字冒险', '互动故事', '分支', '悬疑', '恋爱',
+      'horror', 'scary', 'spooky', 'escape', 'story', 'visual novel', 'narrative', 'mystery', 'adventure',
+    ],
+    related: ['解谜', '氛围', '生存', 'survival', 'puzzle'],
+  },
   {
     id: 'game-genres',
     terms: [
-      '游戏', '小游戏', '街机', '动作', '解谜', '益智', '跑酷', '射击', '卡牌', '多人',
-      'game', 'arcade', 'action', 'puzzle', 'runner', 'shooter', 'platformer',
-      'multiplayer', 'rpg', 'casual', 'retro', 'ゲーム', '게임',
+      '游戏', '小游戏', '迷你', '迷你游戏', '超休闲', '休闲', '解压', '街机', '单机', '卡牌', '多人',
+      '试玩广告', '可玩广告', '买量',
+      'game', 'mini', 'minigame', 'mini game', 'casual', 'hypercasual', 'arcade',
+      'multiplayer', 'rpg', 'retro', 'playable ad', 'ゲーム', '게임',
     ],
+    related: ['闯关', '益智', '动作', 'puzzle', 'action', '3d'],
   },
   // 20. Visual aesthetics / Styles
   {
@@ -327,6 +432,9 @@ const EXTRA_CJK_LEXICON: readonly string[] = [
   '开放权重', '材质', '片尾', '片头', '转场', '边框', '标题', '封面',
   '对比', '榜单', '排行', '时间线', '工作流', '自动化', '素材', '字体',
   '品牌色', '配色', '图标', '网页版', '手机端', '横屏', '方屏',
+  '塔防', '策略', '赛车', '竞速', '漂移', '跑酷', '地铁', '铁路', '火车', '肉鸽', '割草', '僵尸',
+  '消除', '三消', '合成', '螺丝', '收纳', '挪车', '猛鬼', '迷你', '小游戏', '象棋', '五子棋', '台球',
+  '足球', '篮球', '模拟', '经营', '挂机', '放置', '解谜', '益智', '恐怖', '剧情', '像素', '体素',
 ];
 
 function collectCjkTerms(): Set<string> {

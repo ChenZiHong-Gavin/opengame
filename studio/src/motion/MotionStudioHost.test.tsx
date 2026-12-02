@@ -125,7 +125,7 @@ it('keeps project switching, templates, history actions and native export in the
   expect(header.querySelector<HTMLInputElement>('[aria-label="项目名称"]')?.value).toBe('Demo');
   expect(container.querySelectorAll('[aria-label="项目名称"]')).toHaveLength(1);
   expect(container.querySelector('.om-app-project-title > svg')).toBeNull();
-  expect(container.querySelector('.om-app-header [aria-label="项目名称"]')).toBeNull();
+  expect(container.querySelector('.om-app-collapsed-bar [aria-label="项目名称"]')).toBeNull();
   openSidebar();
   const project = [...document.querySelectorAll<HTMLButtonElement>('.motion-session')].find(button => button.textContent === "Second")!;
   expect(header.contains(project)).toBe(false);
@@ -139,8 +139,7 @@ it('keeps project switching, templates, history actions and native export in the
   for (const text of ['预览', '布局', '历史', '连接 Agent', '新建会话', '首页']) expect(button(text)).toBeUndefined();
   expect(container.querySelector('.motion-save-state')).toBeNull();
   expect(container.querySelector('a[download]')).toBeNull();
-  expect(container.querySelector('.om-app-brand [role=img]')?.getAttribute('aria-label')).toBe('OpenDesign');
-  expect(container.querySelector('.om-app-brand .motion-brand-lockup--responsive')).not.toBeNull();
+  expect(container.querySelector('.om-app-collapsed-bar')).not.toBeNull();
   expect(document.querySelector('.motion-sidebar-utilities [aria-label="模型供应商"]')).not.toBeNull();
   expect(document.querySelector('.motion-sidebar-utilities [aria-label="设置"]')).not.toBeNull();
   expect(container.querySelector('.om-app-rail [aria-label="编辑器"]')).toBeNull();
@@ -162,7 +161,10 @@ it('keeps project switching, templates, history actions and native export in the
   act(() => project.click());
   expect(state.open).toHaveBeenCalledWith('projects', 'second');
   expect(trackMotion).toHaveBeenCalledWith('ui_click', expect.objectContaining({ page_name: 'studio', area: 'workspace', element: 'open_project' }));
-  await act(async () => container.querySelector<HTMLButtonElement>('.om-app-brand')!.click());
+  await act(async () => container.querySelector<HTMLButtonElement>(`[aria-label="${translate('zh-CN', 'Open sidebar')}"]`)!.click());
+  expect(document.querySelector('.om-app-brand [role=img]')?.getAttribute('aria-label')).toBe('OpenDesign');
+  expect(document.querySelector('.om-app-brand .motion-brand-lockup--responsive')).not.toBeNull();
+  await act(async () => [...document.querySelectorAll<HTMLButtonElement>('.om-app-sidebar button')].find(el => el.textContent?.trim() === translate('zh-CN', 'Explore'))!.click());
   await act(async () => button('Browse templates').click());
   expect(container.querySelectorAll('[role="dialog"]')).toHaveLength(1);
   expect(container.querySelector('[role="dialog"]')!.getAttribute('data-section')).toBe('templates');
@@ -205,8 +207,8 @@ it('prevents switching projects or issuing competing header undo while a version
 it('searches projects in an overlay and closes it without removing the header brand', () => {
   render();
   expect(document.querySelector('.motion-sidebar-drawer')).toBeNull();
-  expect(container.querySelector('.om-app-brand [role=img]')?.getAttribute('aria-label')).toBe('OpenDesign');
-  expect(container.querySelector('.om-app-header input')).toBeNull();
+  expect(container.querySelector('.om-app-collapsed-bar')).not.toBeNull();
+  expect(container.querySelector('.om-app-collapsed-bar input')).toBeNull();
   expect(container.querySelector<HTMLInputElement>('.motion-studio-header input')?.value).toBe('Demo');
   openSidebar();
   const drawer = document.querySelector('.motion-sidebar-drawer')!;
@@ -218,7 +220,7 @@ it('searches projects in an overlay and closes it without removing the header br
   expect(drawer.querySelector('.motion-byok-entry')).toBeNull();
   act(() => drawer.querySelector<HTMLButtonElement>('[aria-label="关闭项目列表"]')!.click());
   expect(drawer.hasAttribute('data-closed')).toBe(true);
-  expect(container.querySelector('.om-app-brand [role=img]')).not.toBeNull();
+  expect(container.querySelector('.om-app-collapsed-bar')).not.toBeNull();
 });
 
 it('shows the workspace without a separate rail on direct editor links', () => {
@@ -229,8 +231,7 @@ it('shows the workspace without a separate rail on direct editor links', () => {
   expect(container.querySelector('.om-app-sidebar-toggle')).toBeNull();
   expect(container.querySelector('.om-app-rail')).toBeNull();
   expect(container.querySelector('.om-project-navigation')?.hasAttribute('inert')).toBe(false);
-  const actions = container.querySelectorAll('header.om-app-header button');
-  expect(actions[actions.length - 1]?.getAttribute('aria-label')).toBe('账户菜单');
+  expect(container.querySelector('aside.om-app-sidebar button[aria-label="账户菜单"]')).not.toBeNull();
 });
 
 it.each([true, false])('preserves the desktop sidebar when opening and dismissing asset import (expanded=%s)', async expanded => {
@@ -268,7 +269,7 @@ it.each([true, false])('preserves the desktop sidebar when opening and dismissin
   }
 });
 
-it.each([[1440, 'OpenDesign · 返回探索'], [800, 'OpenDesign · 返回探索'], [1440, '返回'], [800, '返回']] as const)('leaves settings without replacing the current editor at %ipx via %s', async (width, label) => {
+it.each([[1440, '探索'], [800, '探索'], [1440, '返回'], [800, '返回']] as const)('leaves settings without replacing the current editor at %ipx via %s', async (width, label) => {
   Object.defineProperty(window, 'innerWidth', { configurable: true, value: width });
   render();
   const editorUrl = location.href;
@@ -282,7 +283,7 @@ it.each([[1440, 'OpenDesign · 返回探索'], [800, 'OpenDesign · 返回探索
       button(label).click();
       await new Promise(resolve => setTimeout(resolve, 0));
     } else {
-      container.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)!.click();
+      [...container.querySelectorAll<HTMLButtonElement>('.om-app-sidebar button')].find(el => el.textContent?.trim() === label)!.click();
     }
   });
   expect(container.querySelector('[data-testid="settings-center"]')).toBeNull();
@@ -494,9 +495,10 @@ it.each(['zh-CN', 'en', 'ja', 'ko', 'de', 'fr', 'ru', 'es', 'pt-BR', 'it', 'tr']
   expect(link.querySelector('img')?.getAttribute('src')).toBe(locale === 'zh-CN' ? feishuLogo : discordLogo);
   expect(link.getAttribute('aria-label')).toContain(channel);
   expect(link.getAttribute('aria-label')).toContain('OpenMotion');
-  expect(container.querySelector('.om-app-header')?.contains(link)).toBe(true);
-  expect(container.querySelector('.om-app-header')?.contains(container.querySelector(`a[href="${OPENGAME_GITHUB_REPOSITORY}"]`))).toBe(true);
-  expect(container.querySelector(`.om-app-header button[aria-label="${translate(locale, 'Select model')}"]`)).toBeNull();
+  const appChrome = container.querySelector('.om-app-collapsed-bar, .om-app-sidebar');
+  expect(appChrome?.contains(link)).toBe(true);
+  expect(appChrome?.contains(container.querySelector(`a[href="${OPENGAME_GITHUB_REPOSITORY}"]`))).toBe(true);
+  expect(appChrome?.querySelector(`button[aria-label="${translate(locale, 'Select model')}"]`)).toBeNull();
   expect(container.querySelector('.motion-studio-header')?.contains(link)).toBe(false);
   const exportButton = container.querySelector('[data-testid="header-export"]')!;
   expect(link.compareDocumentPosition(exportButton) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
@@ -521,4 +523,97 @@ it('shows connection failure as one reconnecting toast and removes it on recover
   state.workspaceBusy = false;
   render();
   expect(connectionToasts()).toHaveLength(0);
+});
+
+it('renders non-overlapping desktop window controls while the app sidebar is expanded', () => {
+  Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1440 });
+  layoutStyle = document.createElement('style');
+  layoutStyle.textContent = ['./appSidebar.css'].map(file => readFileSync(new URL(file, import.meta.url), 'utf8')).join('\n');
+  document.head.append(layoutStyle);
+  const minimize = vi.fn(async () => {});
+  const toggleMaximize = vi.fn(async () => {});
+  const close = vi.fn(async () => {});
+  const chrome = {
+    platform: 'linux' as const,
+    titleBarStyle: 'custom' as const,
+    insetLeft: 0,
+    insetRight: 0,
+    titleBarHeight: 40,
+    customWindowControls: true,
+    fullscreen: false,
+    maximized: false,
+  };
+  const prevDesktop = window.__OPENMOTION_DESKTOP__;
+  window.__OPENMOTION_DESKTOP__ = {
+    initialChrome: chrome,
+    getChromeState: vi.fn(async () => chrome),
+    onChromeStateChange: vi.fn(() => () => {}),
+    windowMinimize: minimize,
+    windowToggleMaximize: toggleMaximize,
+    windowClose: close,
+  } as unknown as typeof window.__OPENMOTION_DESKTOP__;
+  try {
+    render();
+    expect(container.querySelector('aside.om-app-sidebar')).not.toBeNull();
+    expect(container.querySelector('.om-app-collapsed-bar')).toBeNull();
+    const strip = container.querySelector<HTMLElement>('.om-app-floating-window-controls')!;
+    const workspace = container.querySelector<HTMLElement>('.motion-workspace')!;
+    expect(strip).not.toBeNull();
+    expect(strip.parentElement).toBe(workspace.parentElement);
+    expect(strip.nextElementSibling).toBe(workspace);
+    expect(getComputedStyle(strip).position).toBe('static');
+    expect(getComputedStyle(strip).flexShrink).toBe('0');
+    const controls = strip.querySelector('[role="group"][aria-label="窗口控制"]');
+    expect(controls).not.toBeNull();
+    act(() => controls!.querySelector<HTMLButtonElement>('[aria-label="最小化窗口"]')!.click());
+    act(() => controls!.querySelector<HTMLButtonElement>('[aria-label="最大化窗口"]')!.click());
+    act(() => controls!.querySelector<HTMLButtonElement>('[aria-label="关闭窗口"]')!.click());
+    expect(minimize).toHaveBeenCalledOnce();
+    expect(toggleMaximize).toHaveBeenCalledOnce();
+    expect(close).toHaveBeenCalledOnce();
+  } finally {
+    window.__OPENMOTION_DESKTOP__ = prevDesktop;
+  }
+});
+
+it('reserves a non-overlapping titlebar strip on Windows desktop while the app sidebar is expanded', async () => {
+  Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1440 });
+  layoutStyle = document.createElement('style');
+  layoutStyle.textContent = ['./appSidebar.css'].map(file => readFileSync(new URL(file, import.meta.url), 'utf8')).join('\n');
+  document.head.append(layoutStyle);
+  const chrome = {
+    platform: 'win32' as const,
+    titleBarStyle: 'overlay' as const,
+    insetLeft: 0,
+    insetRight: 138,
+    titleBarHeight: 40,
+    customWindowControls: false,
+    fullscreen: false,
+    maximized: false,
+  };
+  const prevDesktop = window.__OPENMOTION_DESKTOP__;
+  window.__OPENMOTION_DESKTOP__ = {
+    initialChrome: chrome,
+    getChromeState: vi.fn(async () => chrome),
+    onChromeStateChange: vi.fn(() => () => {}),
+    windowMinimize: vi.fn(async () => {}),
+    windowToggleMaximize: vi.fn(async () => {}),
+    windowClose: vi.fn(async () => {}),
+  } as unknown as typeof window.__OPENMOTION_DESKTOP__;
+  try {
+    render();
+    await act(async () => { await Promise.resolve(); });
+    expect(container.querySelector('aside.om-app-sidebar')).not.toBeNull();
+    expect(container.querySelector('.om-app-collapsed-bar')).toBeNull();
+    const strip = container.querySelector<HTMLElement>('.om-app-floating-window-controls[data-desktop-titlebar-strip="true"]')!;
+    const workspace = container.querySelector<HTMLElement>('.motion-workspace')!;
+    expect(strip).not.toBeNull();
+    expect(strip.parentElement).toBe(workspace.parentElement);
+    expect(strip.nextElementSibling).toBe(workspace);
+    expect(getComputedStyle(strip).position).toBe('static');
+    expect(getComputedStyle(strip).flexShrink).toBe('0');
+    expect(strip.querySelector('[role="group"][aria-label="窗口控制"]')).toBeNull();
+  } finally {
+    window.__OPENMOTION_DESKTOP__ = prevDesktop;
+  }
 });

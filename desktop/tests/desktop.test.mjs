@@ -402,6 +402,9 @@ test('splash.html contains retry, log export, and WebGL disposal controls and st
     writeFileSync(path.join(fakeRepo, 'studio', 'build', 'editor-assets', 'app.js.map'), '{"version":3}');
     writeFileSync(path.join(fakeRepo, 'shared', 'sample.ts'), 'export const x = 1;\n');
     writeFileSync(path.join(fakeRepo, 'shared', 'sample.test.ts'), 'export const skip = true;\n');
+    mkdirSync(path.join(fakeRepo, '.git', 'refs', 'heads'), { recursive: true });
+    writeFileSync(path.join(fakeRepo, '.git', 'HEAD'), 'ref: refs/heads/main\n');
+    writeFileSync(path.join(fakeRepo, '.git', 'refs', 'heads', 'main'), 'ef39c56614a1b2c3d4e5f60718293a4b5c6d7e8f\n');
     const sourceIcon = path.resolve(desktopRoot, '..', 'packages', 'design-system', 'brand', 'apple-touch-icon.png');
     writeFileSync(
       path.join(fakeRepo, 'packages', 'design-system', 'brand', 'apple-touch-icon.png'),
@@ -419,6 +422,8 @@ test('splash.html contains retry, log export, and WebGL disposal controls and st
     assert.equal(existsSync(path.join(staged.targetDir, 'studio', 'build', 'editor-assets', 'app.js.map')), false);
     assert.ok(existsSync(path.join(staged.targetDir, 'shared', 'sample.ts')));
     assert.equal(existsSync(path.join(staged.targetDir, 'shared', 'sample.test.ts')), false);
+    const stagedBuildInfo = JSON.parse(readFileSync(path.join(staged.targetDir, 'shared', 'build-info.json'), 'utf8'));
+    assert.equal(stagedBuildInfo.commit, 'ef39c56614a1b2c3d4e5f60718293a4b5c6d7e8f');
   } finally {
     rmSync(tmpStage, { recursive: true, force: true });
   }

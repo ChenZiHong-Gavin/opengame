@@ -3,6 +3,25 @@
     "tools": null,
     "instructions": null
   },
+  "opendesign": {
+    "tools": [
+      "opendesign_discover",
+      "opendesign_catalog",
+      "opendesign_project_read",
+      "opendesign_file_read",
+      "opendesign_asset_read",
+      "opendesign_verify",
+      "opendesign_project_write",
+      "opendesign_file_write",
+      "opendesign_asset_write",
+      "opendesign_studio_action",
+      "opendesign_capability_run",
+      "opendesign_job_read",
+      "opendesign_publish",
+      "opendesign_present",
+      "opendesign_job_write"
+    ]
+  },
   "phase1": {
     "tools": [
       "openmotion_capability_discover",

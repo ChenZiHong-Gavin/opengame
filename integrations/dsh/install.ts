@@ -29,14 +29,14 @@ export async function workspacePatch(text: string, root: string, data: string, n
   let entry: any;
   for (const row of doc.contents.items) {
     if (!isMap(row)) continue;
-    if (value(row, "id") === "mcp-openmotion" && value(row, "disabled") !== true)
-      throw new Error("Disable the existing mcp-openmotion adapter before enabling the workspace plugin");
+    if (["mcp-openmotion", "mcp-opendesign"].includes(String(value(row, "id"))) && value(row, "disabled") !== true)
+      throw new Error(`Disable the existing ${String(value(row, "id"))} adapter before enabling the workspace plugin`);
     const inserted = row.get("insert");
     for (const candidate of [row, ...(isSeq(inserted) ? inserted.items : [])]) {
       if (!isMap(candidate)) continue;
       if (typeof value(candidate, "name") === "string") modules.add(value(candidate, "name") as string);
-      if (value(candidate, "id") === "mcp-openmotion" && value(candidate, "disabled") !== true)
-        throw new Error("Disable the existing mcp-openmotion adapter before enabling the workspace plugin");
+      if (["mcp-openmotion", "mcp-opendesign"].includes(String(value(candidate, "id"))) && value(candidate, "disabled") !== true)
+        throw new Error(`Disable the existing ${String(value(candidate, "id"))} adapter before enabling the workspace plugin`);
       if (value(candidate, "id") !== "openmotion-workspace") continue;
       assert(!entry, "Multiple OpenMotion workspace entries; select one before installation");
       entry = candidate;
@@ -65,8 +65,10 @@ export async function workspacePatch(text: string, root: string, data: string, n
 
 // Bind checks to the requested workspace, never another healthy DSH instance.
 export function installationActive(status: any, root: string, data: string): boolean {
-  return status?.applicationRoot === root && status?.dataDirectory === data && Array.isArray(status.tools)
-    && ["openmotion_get_project", "openmotion_list_templates"].every(name => status.tools.includes("mcp__openmotion__" + name));
+  if (status?.applicationRoot !== root || status?.dataDirectory !== data || !Array.isArray(status.tools)) return false;
+  const hasV2 = ["opendesign_discover", "opendesign_catalog"].every(name => status.tools.includes("mcp__opendesign__" + name));
+  const hasLegacy = ["openmotion_get_project", "openmotion_list_templates"].every(name => status.tools.includes("mcp__openmotion__" + name));
+  return hasV2 || hasLegacy;
 }
 
 export async function profileModules(text: string): Promise<string[]> {

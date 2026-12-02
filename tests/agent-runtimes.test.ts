@@ -7,6 +7,8 @@ import path from 'node:path';
 import test from 'node:test';
 import { promisify } from 'node:util';
 import { startAgentBridge } from '../gateway/agent-bridge.ts';
+import { executeRemoteServiceRun } from '../gateway/agent-service-adapter.ts';
+import { superAgentError } from '../tracking/tool-fields.ts';
 import {
   renderBridgeInstallPowerShellScript,
   renderBridgeInstallShellScript,
@@ -454,6 +456,42 @@ test('remote custom agent service (openmotion-agent-v1) probes, keeps secrets pr
     await new Promise<void>(resolve => mockAgentServer.close(() => resolve()));
   }
 }));
+
+test('remote Agent turns fail if the service disconnects or returns a structured HTTP failure', async () => {
+  let upstreamUnavailable = false;
+  const server = createServer((_req, res) => {
+    if (upstreamUnavailable) {
+      res.writeHead(502, { 'Content-Type': 'text/plain' });
+      res.end('Upstream unavailable');
+      return;
+    }
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+    res.end('event: thread.started\ndata: {"threadId":"existing-thread"}\n\n');
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const { port } = server.address() as { port: number };
+    const run = () => executeRemoteServiceRun({
+      endpoint: `http://127.0.0.1:${port}`,
+      authType: 'none',
+    }, {
+      runId: 'run-1', chatId: 'chat-1', engine: 'test-agent', prompt: 'Hello',
+      instructions: '', dynamicTools: [], permissionMode: 'on-request',
+    }, {
+      onEvent: event => assert.equal(event.type, 'thread.started'),
+      onToolCall: () => assert.fail('No tool should execute'),
+      signal: new AbortController().signal,
+    });
+    await assert.rejects(run, /stream disconnected before completion/);
+    upstreamUnavailable = true;
+    await assert.rejects(run, error => {
+      assert.equal(superAgentError(error), 'NETWORK_ERROR');
+      return true;
+    });
+  } finally {
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  }
+});
 
 test('separate AgentRuntimeRegistry instances isolate fallback empty state across workspaces', async () => {
   const dirA = await mkdtemp(path.join(os.tmpdir(), 'openmotion-rt-a-'));

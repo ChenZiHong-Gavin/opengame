@@ -7,17 +7,21 @@
  * packages, and WeChat local-service actions (gateway/wechat-minigame.ts).
  */
 import { useSyncExternalStore } from 'react';
+import type { AccountSummary } from '../../../../shared/provider-directory';
 import { buildPlatformPackage, buildPlayablePackage, formatBytes, gameSlug, taptapFolderName, type GamePackageResult, type GamePackageTarget } from './gamePackage';
 import { buildTaptapStoreArt } from './taptapStoreArt';
+import { webPublishErrorKind } from '../../components/webPublishClient';
 import { describeLinkError, publishGameLink, type GamePublishLinkTarget } from './gamePublishAdapter';
 import type { GamePublishDevToolId } from './devTools';
 import { sessionPublishPlatform, storeLinkProblem, type GamePublishPlatform, type GamePublishPlatformId, type GamePublishStep } from './platforms';
 import { playableNetwork, type PlayableNetworkId } from './playableNetworks';
+import { publishAccountAttribution } from '../../motion/pageTracking';
+import { newTrackingId, send } from '../../motion/reporting';
 import { queueSuperAgentHandoff } from '../../motion/superAgentHandoff';
 import type { SuperAgentArtifact } from '../../../../shared/super-agent';
 import { startBackgroundSuperAgentTask } from '../backgroundSuperAgentTask';
 import { deleteSuperAgentChat, getSuperAgentChat, SILENT_PUBLISH_CHAT_PREFIX, stopSuperAgentChat, trackSilentPublishChat } from '../superAgentClient';
-import { wechatClient, type WechatConfirmStepKey, type WechatPublishStatus } from './wechatClient';
+import { wechatClient, wechatSizeIssue, type WechatConfirmStepKey, type WechatPublishStatus } from './wechatClient';
 import { readLocale, translate } from '../../i18n/I18n';
 import wechatPortGuide from '../../../../skills/openmotion-game/references/wechat-minigame-port.md?raw';
 
@@ -71,6 +75,14 @@ export interface GamePublishWechatState {
   portStatusVars?: Record<string, string | number>;
   /** Explicit step index chosen via the 3-step WeChat top stepper (0: 配置, 1: 转包, 2: 预览与上传). */
   selectedStep?: number;
+  /** User chose to preview despite a source-size estimate over a WeChat limit (WeChat checks the built package). */
+  sizeWarningAccepted?: boolean;
+}
+
+/** A verified port whose size estimate also fits WeChat's limits (or the user chose to let WeChat check the built size). */
+export function wechatPortComplete(status: WechatPublishStatus | undefined, sizeWarningAccepted = false): boolean {
+  const project = status?.project;
+  return Boolean(project?.portReady && (!project.sizeWarning || sizeWarningAccepted));
 }
 
 export interface GamePublishSession {
@@ -228,13 +240,24 @@ export function diagnoseWechatPortFailure(
       fixKey: 'Automatic repair could not generate the complete entry files. Ask the Agent in chat to inspect and fix it.',
     };
   }
-  if (project.totalBytes > project.mainPackageLimitBytes) {
+  if (project.missingSubpackageEntries?.length) {
     return {
       kind: 'project',
-      reasonKey: 'Main package size is {size}, exceeding WeChat’s {limit} limit.',
+      reasonKey: 'Subpackage entry file missing: {files}.',
+      reasonVars: { files: project.missingSubpackageEntries.join(', ') },
+      fixKey: 'Every subpackage folder declared in game.json needs its own game.js (an empty file is fine). Ask the Agent in chat to add it.',
+    };
+  }
+  const sizeIssue = wechatSizeIssue(project);
+  if (sizeIssue) {
+    return {
+      kind: 'project',
+      reasonKey: sizeIssue.scope === 'main'
+        ? 'Main package size is {size}, exceeding WeChat’s {limit} limit.'
+        : 'All packages total {size}, exceeding WeChat’s {limit} limit.',
       reasonVars: {
-        size: formatBytes(project.totalBytes),
-        limit: formatBytes(project.mainPackageLimitBytes),
+        size: formatBytes(sizeIssue.size),
+        limit: formatBytes(sizeIssue.limit),
       },
       fixKey: 'Still over the limit after automatic compression. Ask the Agent in chat to help trim large images, audio, or 3D models.',
     };
@@ -256,10 +279,16 @@ function wechatAutoRepairStatus(status: WechatPublishStatus | undefined): { key:
     const missing = [!project.hasGameJs && 'game.js', !project.hasGameJson && 'game.json'].filter(Boolean).join(', ');
     return { key: 'Missing {files} — automatically completing the Mini Game project…', vars: { files: missing } };
   }
-  if (project.totalBytes > project.mainPackageLimitBytes) {
+  if (project.missingSubpackageEntries?.length) {
+    return { key: 'Missing {files} — automatically completing the Mini Game project…', vars: { files: project.missingSubpackageEntries.join(', ') } };
+  }
+  const sizeIssue = wechatSizeIssue(project);
+  if (sizeIssue) {
     return {
-      key: 'Main package is {size} (limit {limit}) — automatically compressing and trimming assets…',
-      vars: { size: formatBytes(project.totalBytes), limit: formatBytes(project.mainPackageLimitBytes) },
+      key: sizeIssue.scope === 'main'
+        ? 'Main package is {size} (limit {limit}) — automatically compressing and trimming assets…'
+        : 'All packages total {size}, exceeding WeChat’s {limit} limit.',
+      vars: { size: formatBytes(sizeIssue.size), limit: formatBytes(sizeIssue.limit) },
     };
   }
   return { key: 'Smoke test did not pass yet — automatically fixing compatibility issues and re-testing…' };
@@ -273,30 +302,53 @@ const NON_DESTRUCTIVE_ASSET_RULE = [
   '- If fitting under the size limit is impossible without cutting or visibly degrading core art or gameplay, DO NOT make destructive cuts or fake a passing report; stop and leave the real size/state intact so the publish panel can let the user decide trade-offs in chat.',
 ].join('\n');
 
+const WECHAT_PORT_SECTION_RE = /^\s*##\s+Port a web game to a WeChat Mini Game\b/m;
+
+/** Extract only the porting specification from the shared WeChat reference so background porting sees no chat-wizard prose. */
+export function extractWechatPortSpec(markdown: string): string {
+  const match = WECHAT_PORT_SECTION_RE.exec(markdown);
+  return match ? markdown.slice(match.index).trim() : markdown.trim();
+}
+
+/** Every blocker from the last port attempt, entry files first, so one retry can fix all of them. */
+export function wechatPortRetryGuidance(project: WechatPublishStatus['project'] | undefined): string[] {
+  const guidance: string[] = [];
+  if (!project?.exists || (project.portReady && !project.sizeWarning)) return guidance;
+  if (!project.hasGameJs || !project.hasGameJson) {
+    guidance.push('Previous attempt left wechat-minigame/ incomplete (missing game.js or game.json). Finish generating all required files.');
+  }
+  if (project.missingSubpackageEntries?.length) {
+    guidance.push(
+      `Previous attempt declared subpackages without their entry file: create ${project.missingSubpackageEntries.map(file => `wechat-minigame/${file}`).join(', ')} (an empty file is fine for asset-only subpackages). The smoke test does not need to be re-run for this.`,
+    );
+  }
+  const sizeIssue = wechatSizeIssue(project);
+  if (sizeIssue?.scope === 'main') {
+    guidance.push(
+      `Previous attempt exceeded WeChat's ${formatBytes(sizeIssue.limit)} main package limit (currently ${formatBytes(sizeIssue.size)}). Follow the Package size section: compress images and audio non-destructively, then move assets not needed for boot and the first screen into subpackages declared in game.json and load them with wx.loadSubpackage — never delete core gameplay art/models/audio to force a pass.`,
+    );
+  } else if (sizeIssue) {
+    guidance.push(
+      `Previous attempt exceeded WeChat's ${formatBytes(sizeIssue.limit)} limit for all packages together (currently ${formatBytes(sizeIssue.size)}). Compress images and audio non-destructively and remove genuinely unused files; if it still cannot fit, stop and leave the real size so the user can decide — never delete core gameplay art/models/audio to force a pass.`,
+    );
+  }
+  // With entry files in place, a port that is still not ready has a failing smoke test — keep that line next to size advice.
+  const entriesComplete = project.hasGameJs && project.hasGameJson && !project.missingSubpackageEntries?.length;
+  if (entriesComplete && !project.portReady) {
+    guidance.push('Previous files exist in wechat-minigame/ but the smoke test did not pass yet. Inspect the existing files, fix any errors, run node wechat-minigame/mock-wx-test.js until it passes, and write port-report.json.');
+  }
+  return guidance;
+}
+
 /** Hidden instructions for silent background WeChat Mini Game porting (never touches the user's conversation). */
 function wechatPortInstructions(session: GamePublishSession) {
   const project = session.wechat?.status?.project;
-  const retryGuidance: string[] = [];
-  if (project?.exists && !project.portReady) {
-    if (project.totalBytes > project.mainPackageLimitBytes) {
-      retryGuidance.push(
-        `Previous attempt exceeded WeChat's ${formatBytes(project.mainPackageLimitBytes)} main package limit (currently ${formatBytes(project.totalBytes)}). Try non-destructive compression/downscaling, lower audio bitrate, and removing genuinely unused files so total size stays under ${formatBytes(project.mainPackageLimitBytes)} — never delete core gameplay art/models/audio to force a pass.`,
-      );
-    } else if (!project.hasGameJs || !project.hasGameJson) {
-      retryGuidance.push(
-        'Previous attempt left wechat-minigame/ incomplete (missing game.js or game.json). Finish generating all required files.',
-      );
-    } else {
-      retryGuidance.push(
-        'Previous files exist in wechat-minigame/ but the smoke test did not pass yet. Inspect the existing files, fix any errors, run node wechat-minigame/mock-wx-test.js until it passes, and write port-report.json.',
-      );
-    }
-  }
+  const retryGuidance = wechatPortRetryGuidance(project);
   return [
-    wechatPortGuide,
+    extractWechatPortSpec(wechatPortGuide),
     '',
     `Port game "${session.gameTitle}" (game ID: ${session.gameId}) into a WeChat Mini Game project under wechat-minigame/ using openmotion_game_* tools.`,
-    'Follow the "Port a web game to a WeChat Mini Game" section strictly: write wechat-minigame/game.js, wechat-minigame/game.json, wechat-minigame/project.config.json, and wechat-minigame/mock-wx-test.js, run the smoke test until it passes, write wechat-minigame/port-report.json with {"smokeTest":"passed",...}, and keep the web game status ready.',
+    'Follow the porting specification strictly: write wechat-minigame/game.js, wechat-minigame/game.json, wechat-minigame/project.config.json, and wechat-minigame/mock-wx-test.js, run the smoke test until it passes, write wechat-minigame/port-report.json with {"smokeTest":"passed",...}, and restore the web game status to ready.',
     NON_DESTRUCTIVE_ASSET_RULE,
     ...retryGuidance,
     'Do not ask the user questions or call preview/upload; the right-hand publish panel handles credentials, preview, and upload directly.',
@@ -406,8 +458,12 @@ export const gamePublishActions = {
     if (!session) return;
     update(artifactId, { linkToo: false, linkDeferred: false, linkError: undefined });
   },
-  /** Publishes the game on OpenDesign Cloud, the same way the toolbar Share button does. */
-  async publishLink(artifactId: string): Promise<void> {
+  /** Publishes (or resumes) the game on OpenDesign Cloud, the same way the toolbar Share button does. */
+  async publishLink(
+    artifactId: string,
+    deployMode: 'publish' | 'resume' = 'publish',
+    options?: { accountState?: AccountSummary['state'] },
+  ): Promise<void> {
     const session = sessions.get(artifactId);
     if (!session || session.linkPublishing) return;
     if (!session.link) {
@@ -417,11 +473,27 @@ export const gamePublishActions = {
     }
     update(artifactId, { linkPublishing: true, linkDeferred: false, linkError: undefined });
     try {
-      const { url } = await publishGameLink(session.link);
+      const { url } = await publishGameLink(session.link, deployMode);
       update(artifactId, { linkUrl: url, linkPublishing: false });
+      send('web_publish_result', {
+        publish_target: 'game',
+        action: deployMode,
+        outcome: 'success',
+        copied: false,
+        publish_attempt_id: newTrackingId(),
+        ...publishAccountAttribution(options?.accountState ?? 'signed-in'),
+      });
     } catch (error) {
       const linkError = describeLinkError(error);
       update(artifactId, { linkPublishing: false, linkError });
+      send('web_publish_result', {
+        publish_target: 'game',
+        action: deployMode,
+        outcome: 'failure',
+        error_kind: webPublishErrorKind(error),
+        publish_attempt_id: newTrackingId(),
+        ...publishAccountAttribution(options?.accountState ?? (linkError.authRequired ? 'signed-out' : undefined)),
+      });
     }
   },
   choose(artifactId: string, platformId: GamePublishPlatformId, options?: GamePublishChooseOptions) {
@@ -709,7 +781,7 @@ export const gamePublishActions = {
     const gameUrl = `${origin}/motion-api/games/${encodeURIComponent(session.gameId)}`;
     const orientation = session.orientation === 'landscape' ? '0 (landscape)' : session.orientation === 'portrait' ? '1 (portrait)' : 'unknown: ask the user or check the game';
     const landscapeShots = 'one openmotion_game_playtest whose script captures 3 clearly different moments (1280 × 720 each, under 2 MB)';
-    const portraitShots = 'the playtest only shoots landscape 1280 × 720, so ask the user to take 3 portrait screenshots in the preview, each at least 720 × 1280 and under 2 MB, and tell you where they are; check their size and file size, and copy them into the taptap-cli folder as screenshot-1 … screenshot-3 like the playtest frames';
+    const portraitShots = 'one openmotion_game_playtest whose script captures 3 clearly different moments (720 × 1280 each, under 2 MB)';
     update(artifactId, { status: { tone: 'running', key: 'The Agent is guiding you in the conversation' } });
     queueSuperAgentHandoff({
       prompt: say('Publish “{title}” to TapTap', { title: session.gameTitle }),
@@ -722,6 +794,7 @@ export const gamePublishActions = {
         `Gameplay screenshots: TapTap needs at least 3 different ones. Take them yourself without waiting to be asked, as the reference's "Gameplay screenshots" section says: ${session.orientation === 'portrait' ? portraitShots : session.orientation === 'landscape' ? landscapeShots : `check the orientation first; landscape: ${landscapeShots}; portrait: ${portraitShots}`}. These real frames are the fallback and the source of the designed screenshots below; upload the final 3 with the other store images and fill the screenshots field.`,
         'Store visuals: in the same message where you agree the scope, recommend image generation to turn the real frames into designed store screenshots with a short selling-point caption each, plus a 16:9 key art image, as the reference\'s "Designed store screenshots with image generation" section says. Check openmotion_media_use(action="inspect", modality="image") first, then offer only the ways that are usable now and let the user pick (for TapTap store visuals this overrides the media Skill\'s rule of choosing the provider yourself): their own Agent (local Codex image generation, or your own image tool) on their own subscription, or OpenDesign image generation; when OpenDesign is not usable yet, still mention it with its Plus note. If only one way is usable and OpenDesign is entitled, name it in the spend question instead of asking which, as the reference\'s step 2 says. Follow TapTap\'s rules there: the unaltered real frame covers at least 50% of every screenshot, no scenes the game does not have, at most 2 pure promotional images. If the user picks OpenDesign and the account cannot generate images yet (Free, Go or signed out), say it needs OpenDesign Plus and open the sign-in/upgrade card with openmotion_open_preview. Ask for spend approval before generating. If the user declines, publish with the raw frames.',
         'Agree the scope once (new game name and category, or the existing app ID), then dry-run and run each write without asking again. Never handle the user\'s codes or tokens, never accept TapTap agreements, never answer qualification facts and never submit for review for the user. Finish by reporting what TapTap returned and what is still missing, exactly as analyze-status returns it.',
+        'For TapTap image delivery, use openmotion_asset_manage(action="import", sourcePath=...) for each available final: screenshot-1, screenshot-2, screenshot-3 (PNG or JPEG) and promo-1920x1080.jpg from a single taptap-store-images directory. Show only the final image cards and report any missing slots. Keep input frames, intermediate renders, the upload icon and any retries out of the final reply. Do not make a collage or overview image.',
       ].join('\n'),
       mode: 'game',
       newChat: !session.chatId,
@@ -898,6 +971,7 @@ export const gamePublishActions = {
     patchWechat(artifactId, {
       busyAction: 'port',
       actionError: undefined,
+      sizeWarningAccepted: undefined,
       portFailure: undefined,
       portStatusKey: undefined,
       portStatusVars: undefined,
@@ -1028,7 +1102,7 @@ export const gamePublishActions = {
         await gamePublishActions.refreshWechat(artifactId);
         if (cancelled || !isCurrent()) return false;
         const latestStatus = sessions.get(artifactId)?.wechat?.status;
-        if (latestStatus?.project?.portReady) {
+        if (wechatPortComplete(latestStatus)) {
           patchWechat(artifactId, {
             busyAction: undefined,
             actionError: undefined,
@@ -1098,6 +1172,13 @@ export const gamePublishActions = {
     update(artifactId, { status: WAITING });
     void gamePublishActions.refreshWechat(artifactId);
   },
+  /** Lets WeChat judge the built package when only the source-size estimate is over the limit. */
+  acceptWechatSizeWarning(artifactId: string) {
+    const session = sessions.get(artifactId);
+    if (!session?.wechat || session.platformId !== 'wechat') return;
+    patchWechat(artifactId, { sizeWarningAccepted: true, portFailure: undefined });
+    gamePublishActions.setWechatStep(artifactId, 2);
+  },
   /** Hands off a failed WeChat Mini Game port into the user's active conversation so the user and Agent can make trade-offs together. */
   askWechatPortHelp(artifactId: string) {
     const session = sessions.get(artifactId);
@@ -1112,7 +1193,7 @@ export const gamePublishActions = {
         : say('Porting failed');
     const project = status?.project;
     const facts = project
-      ? `Current wechat-minigame/ status: exists=${project.exists}, hasGameJs=${project.hasGameJs}, hasGameJson=${project.hasGameJson}, totalBytes=${formatBytes(project.totalBytes)} (limit ${formatBytes(project.mainPackageLimitBytes)}), portReady=${project.portReady}.`
+      ? `Current wechat-minigame/ status: exists=${project.exists}, hasGameJs=${project.hasGameJs}, hasGameJson=${project.hasGameJson}, mainPackageBytes=${formatBytes(project.mainPackageBytes ?? project.totalBytes)} (limit ${formatBytes(project.mainPackageLimitBytes)}), totalBytes=${formatBytes(project.totalBytes)}${project.totalLimitBytes ? ` (limit ${formatBytes(project.totalLimitBytes)})` : ''}, portReady=${project.portReady}.`
       : 'Current wechat-minigame/ status: unavailable.';
     queueSuperAgentHandoff({
       prompt: say('Help me fix WeChat Mini Game porting for “{title}”', { title: session.gameTitle }),
@@ -1120,8 +1201,9 @@ export const gamePublishActions = {
         `Automatic WeChat Mini Game porting (including automatic self-repair rounds) failed for “${session.gameTitle}” (game ID ${session.gameId}).`,
         `Failure reason shown to the user: ${reasonText}`,
         facts,
-        'Inspect the source game files and wechat-minigame/ using openmotion_game_* tools.',
-        'Explain the specific blocker concisely in plain language. If resolving it requires product trade-offs (for example, trimming or compressing large images, audio, or 3D models to fit under WeChat’s 4 MB main package limit, or simplifying unsupported DOM/WebGL features), present concrete options and ask the user how they would like to proceed before making destructive asset cuts.',
+        'Read the porting section of openmotion_read_workflow(workflow="game", section="wechat"), call openmotion_game_wechat(id, action="status"), and inspect the source game files and wechat-minigame/ using openmotion_game_* tools.',
+        'If the game is still over WeChat\u2019s 30 MB total after non-destructive compression, offer the user these choices and let them pick before changing anything: (a) a lighter WeChat edition with lower image/audio quality, listing the largest files and their sizes; (b) a shorter WeChat edition that keeps the first levels and links to the full web game; (c) keep the full game on the web/TapTap only and skip WeChat.',
+        'Explain the specific blocker concisely in plain language. If resolving it requires product trade-offs (for example, trimming or compressing large images, audio, or 3D models or moving them into subpackages to fit WeChat’s 4 MB main package / 30 MB total limits, or simplifying unsupported DOM/WebGL features), present concrete options and ask the user how they would like to proceed before making destructive asset cuts.',
         'Once resolved, ensure wechat-minigame/ passes node wechat-minigame/mock-wx-test.js and writes wechat-minigame/port-report.json with {"smokeTest":"passed",...} so the right-hand publish panel updates automatically.',
       ].join('\n'),
       mode: 'game',
@@ -1255,13 +1337,34 @@ export function resetGamePublishStore() {
 }
 
 /** Copies the published link and reports the real outcome. */
-export async function copyGamePublishLink(url: string | undefined, notify: ((message: string, tone?: 'info' | 'error') => void) | undefined, t: (key: string) => string) {
+export async function copyGamePublishLink(
+  url: string | undefined,
+  notify: ((message: string, tone?: 'info' | 'error') => void) | undefined,
+  t: (key: string) => string,
+  accountState?: AccountSummary['state'],
+) {
   if (!url) return;
   const full = /^https?:\/\//i.test(url) ? url : `https://${url}`;
   try {
     await navigator.clipboard.writeText(full);
     notify?.(t('Link copied'));
+    send('web_publish_result', {
+      publish_target: 'game',
+      action: 'copy_link',
+      outcome: 'success',
+      copied: true,
+      publish_attempt_id: newTrackingId(),
+      ...publishAccountAttribution(accountState),
+    });
   } catch {
     notify?.(t('Could not copy the link'), 'error');
+    send('web_publish_result', {
+      publish_target: 'game',
+      action: 'copy_link',
+      outcome: 'failure',
+      copied: false,
+      publish_attempt_id: newTrackingId(),
+      ...publishAccountAttribution(accountState),
+    });
   }
 }

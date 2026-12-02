@@ -1,5 +1,4 @@
 import { Button } from 'open-design-ui/button';
-import { IconButton } from 'open-design-ui/icon-button';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   designScenarios,
@@ -23,8 +22,7 @@ import { PlayableAdPreview } from './PlayableAdPreview';
 import { useI18n } from '../i18n/I18n';
 import { RemixIcon } from '../icons/RemixIcons';
 import {
-  genreCovers,
-  genreHomeCovers,
+  genreFigures,
   genreLabels,
   settingCovers,
   settingLabels,
@@ -972,7 +970,8 @@ export function formatModePromptPrefix(
     if (layout) {
       parts.push(`Layout: ${layout === 'portrait' ? 'Portrait (9:16)' : 'Landscape (16:9)'}`);
     }
-    parts.push(`Players: ${isPlayableAd(options) ? 'Playable ad' : 'Single player'}`);
+    parts.push('Players: Single player');
+    if (isPlayableAd(options)) parts.push('Format hint: Playable ad (UI default, non-binding)');
     if (options.gameTemplate) parts.push(`Template: ${options.gameTemplate.title}`);
   } else {
     parts.push(`Mode: ${mode.label}`);
@@ -3420,7 +3419,7 @@ export function ModeComposerTopBar({
             >
               <span key={selectedId ?? 'any'} className="om-sa-pill-swap">
                 {selectedCover ? (
-                  <img className="om-sa-game-pill-thumb" src={selectedCover} alt="" />
+                  <img className="om-sa-game-pill-thumb" data-genre-figure={menuKey === 'game-genre' || undefined} src={selectedCover} alt="" />
                 ) : (
                   <RemixIcon name={fallbackIcon} size={13} />
                 )}
@@ -3467,7 +3466,7 @@ export function ModeComposerTopBar({
                     }}
                   >
                     {cover ? (
-                      <img src={cover} alt="" />
+                      <img src={cover} data-genre-figure={menuKey === 'game-genre' || undefined} alt="" />
                     ) : (
                       <span className="om-sa-game-art-fallback" aria-hidden="true">
                         <RemixIcon name={fallbackIcon} size={18} />
@@ -3483,28 +3482,9 @@ export function ModeComposerTopBar({
       );
     };
 
-    // While the Game Studio hero is on screen its genre figures pick the genre, so the composer only
-    // shows the picked genre as a removable chip.
-    const heroPicksGenre = !showPlayableAdSwitch;
     return (
-      <div className="om-sa-composer-top-bar" role="group" aria-label={t('Game studio options')} data-hero={heroPicksGenre || undefined}>
-        {heroPicksGenre ? (
-          options.gameGenre && (
-            <span className="om-sa-game-genre-chip">
-              {genreHomeCovers[options.gameGenre] && <img className="om-sa-game-pill-thumb" src={genreHomeCovers[options.gameGenre]!} alt="" />}
-              <span title={t(genreLabels[options.gameGenre])}>{t(genreLabels[options.gameGenre])}</span>
-              <IconButton
-                variant="plain"
-                type="button"
-                className="om-sa-chip-remove"
-                aria-label={t('Remove genre')}
-                disabled={disabled}
-                onClick={() => onChange({ gameGenre: null })}
-                icon={<RemixIcon name="close-line" size={12} />}
-              />
-            </span>
-          )
-        ) : renderGameArtPicker({
+      <div className="om-sa-composer-top-bar" role="group" aria-label={t('Game studio options')}>
+        {renderGameArtPicker({
           menuKey: 'game-genre',
           fallbackIcon: 'gamepad-line',
           label: 'Genre',
@@ -3512,7 +3492,7 @@ export function ModeComposerTopBar({
           selectedId: options.gameGenre,
           items: gameGenres,
           labels: genreLabels,
-          covers: genreCovers,
+          covers: genreFigures,
           onSelect: id => onChange({ gameGenre: id as GameGenre | null }),
         })}
         {renderGameArtPicker({

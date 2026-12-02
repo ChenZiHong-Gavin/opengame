@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os, { tmpdir } from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
@@ -285,4 +285,73 @@ test('an unreadable component state is reported without blocking basic service h
   const health = await response.json(); assert.equal(health.ready, true);
   assert.equal(health.nativeRuntime.components.find(item => item.id === 'browser').stage, 'failed');
   assert.equal(health.nativeRuntime.capabilities.export, false);
+});
+
+test('requireNativeRuntime supports bounded preparation wait, fails fast on failed components, and honors abort signal', { skip: process.platform === 'win32', timeout: 20_000 }, async t => {
+  const { root, assets } = await fixture(t);
+  const native = await nativeConfiguration(root);
+  await mkdir(native.cache, { recursive: true });
+
+  // 1. Fail fast when a required media component is already in `failed` stage (do not burn waitMs).
+  await writeJSON(path.join(native.cache, 'ffmpeg-' + assets.ffmpeg.sha256 + '.status.json'), {
+    pid: 2147483647,
+    stage: 'failed',
+    errorCode: 'download',
+    error: 'simulated download error',
+  });
+  const failStart = Date.now();
+  await assert.rejects(
+    requireNativeRuntime(root, 'media', { waitMs: 5000, pollMs: 50 }),
+    (error: any) => error?.code === 'NATIVE_RUNTIME_NOT_READY',
+  );
+  assert(Date.now() - failStart < 1500, 'Expected requireNativeRuntime to fail fast when component is already failed');
+
+  // 2. Abort signal rejects cleanly with AbortError while a live lock holds the component in `downloading`.
+  await writeJSON(path.join(native.cache, 'ffmpeg-' + assets.ffmpeg.sha256 + '.lock'), { pid: process.pid, token: 'live' });
+  await writeJSON(path.join(native.cache, 'ffmpeg-' + assets.ffmpeg.sha256 + '.status.json'), { pid: process.pid, stage: 'downloading' });
+  await writeJSON(path.join(native.cache, 'ffprobe-' + assets.ffprobe.sha256 + '.lock'), { pid: process.pid, token: 'live' });
+  await writeJSON(path.join(native.cache, 'ffprobe-' + assets.ffprobe.sha256 + '.status.json'), { pid: process.pid, stage: 'downloading' });
+  const abortController = new AbortController();
+  setTimeout(() => abortController.abort(new Error('Worker stopped: gateway closed')), 80).unref?.();
+  await assert.rejects(
+    requireNativeRuntime(root, 'media', { waitMs: 5000, pollMs: 50, signal: abortController.signal }),
+    /Worker stopped: gateway closed/,
+  );
+
+  // 3. Wait succeeds once the actively preparing media components become ready within waitMs.
+  const waiting = requireNativeRuntime(root, 'media', { waitMs: 5000, pollMs: 50 });
+  await new Promise(resolve => setTimeout(resolve, 120));
+  await rm(path.join(native.cache, 'ffmpeg-' + assets.ffmpeg.sha256 + '.lock'), { force: true });
+  await rm(path.join(native.cache, 'ffprobe-' + assets.ffprobe.sha256 + '.lock'), { force: true });
+  await ensureNativeRuntime(root, ['ffmpeg', 'ffprobe']);
+  await waiting;
+  assert.equal((await nativeRuntimeStatus(root)).capabilities.media, true);
+
+  // 4. Aborting during a slow override probe rejects with AbortError instead of resolving ready,
+  //    and media checks never execute a slow/broken HYPERFRAMES_BROWSER_PATH override.
+  const slowProbe = path.join(native.cache, 'slow-ffmpeg.sh');
+  await writeFile(slowProbe, '#!/bin/sh\nsleep 0.25\nexit 0\n');
+  await chmod(slowProbe, 0o755);
+  const origFfmpeg = process.env.HYPERFRAMES_FFMPEG_PATH;
+  const origBrowser = process.env.HYPERFRAMES_BROWSER_PATH;
+  process.env.HYPERFRAMES_FFMPEG_PATH = slowProbe;
+  process.env.HYPERFRAMES_BROWSER_PATH = path.join(native.cache, 'nonexistent-browser');
+  try {
+    const probeAbort = new AbortController();
+    setTimeout(() => probeAbort.abort(new Error('Worker stopped: aborted during probe')), 25).unref?.();
+    await assert.rejects(
+      requireNativeRuntime(root, 'media', { waitMs: 50, pollMs: 25, signal: probeAbort.signal }),
+      /Worker stopped: aborted during probe/,
+    );
+    // A 50ms deadline must reject a 250ms in-flight probe instead of resolving ready after expiry.
+    await assert.rejects(
+      requireNativeRuntime(root, 'media', { waitMs: 50, pollMs: 25 }),
+      (error: any) => error?.code === 'NATIVE_RUNTIME_NOT_READY',
+    );
+    // Without bounded wait (waitMs=0), media check completes cleanly despite nonexistent browser override.
+    await requireNativeRuntime(root, 'media', { waitMs: 0 });
+  } finally {
+    if (origFfmpeg === undefined) delete process.env.HYPERFRAMES_FFMPEG_PATH; else process.env.HYPERFRAMES_FFMPEG_PATH = origFfmpeg;
+    if (origBrowser === undefined) delete process.env.HYPERFRAMES_BROWSER_PATH; else process.env.HYPERFRAMES_BROWSER_PATH = origBrowser;
+  }
 });

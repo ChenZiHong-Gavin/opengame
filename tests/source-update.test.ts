@@ -1348,3 +1348,32 @@ test('syncInstalledHostSkills refreshes consolidated openmotion-video copies in 
   assert.match(await readFile(path.join(installedDir, 'SKILL.md'), 'utf8'), /updated body/);
   assert.match(await readFile(path.join(installedDir, 'workflows/director.md'), 'utf8'), /# director/);
 });
+
+test('source update classifies Kernel v2 schemas, triggers on opendesign creation calls, and syncs opendesign Skill without clobbering npm-managed entries', async t => {
+  assert.equal(classifyChangedFiles(['shared/opendesign-kernel-tools.ts']).mcpSchemaChanged, true);
+  assert.equal(classifyChangedFiles(['kernel-dispatcher.ts']).mcpSchemaChanged, true);
+  assert.equal(shouldAutoUpdateForToolCall('opendesign_project_write', { action: 'create', studio: 'game' }), true);
+  assert.equal(shouldAutoUpdateForToolCall('opendesign_project_write', { action: 'update_meta', studio: 'game' }), false);
+  assert.equal(shouldAutoUpdateForToolCall('opendesign_capability_run', { capabilityId: 'remove-background' }), true);
+  assert.equal(shouldAutoUpdateForToolCall('opendesign_capability_run', { capabilityId: 'remove-background', dryRun: true }), false);
+
+  const { checkout, fakeHome } = await createGitFixtures(t);
+  await mkdir(path.join(checkout, 'skills/opendesign/references/game'), { recursive: true });
+  await writeFile(path.join(checkout, 'skills/opendesign/SKILL.md'), '---\nname: opendesign\ndescription: fresh\n---\nfresh opendesign\n');
+  await writeFile(path.join(checkout, 'skills/opendesign/references/game/start.md'), '# game v2\n');
+
+  const sourceInstalled = path.join(fakeHome, '.codex/skills/opendesign');
+  await mkdir(sourceInstalled, { recursive: true });
+  await writeFile(path.join(sourceInstalled, 'SKILL.md'), '---\nname: opendesign\ndescription: stale\n---\nstale\n');
+
+  const npmManaged = path.join(fakeHome, '.claude/skills/opendesign');
+  await mkdir(npmManaged, { recursive: true });
+  await writeFile(path.join(npmManaged, 'SKILL.md'), '---\nname: opendesign\ndescription: npm\n---\nkeep npm copy\n');
+  await writeFile(path.join(npmManaged, 'openmotion-install.json'), JSON.stringify({ managedBy: '@openmotion/installer' }));
+
+  const synced = await syncInstalledHostSkills(checkout, { homeDirectory: fakeHome, env: {} });
+  assert.ok(synced.some(entry => entry === sourceInstalled), synced.join(', '));
+  assert.ok(!synced.some(entry => entry === npmManaged), 'npm-managed flat Skill must not be overwritten by source sync');
+  assert.match(await readFile(path.join(sourceInstalled, 'SKILL.md'), 'utf8'), /fresh opendesign/);
+  assert.match(await readFile(path.join(npmManaged, 'SKILL.md'), 'utf8'), /keep npm copy/);
+});

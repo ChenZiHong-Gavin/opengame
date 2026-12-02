@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useShownStudioTheme } from '../utils/studioTheme';
 import { prepareMotionGuide, type GuideAppearance } from './templateMotionGuideDocument';
-import { handleGuideAction, validGuideRpc } from '../template-guide/actions';
+import { classifyGuideOpenError, handleGuideAction, validGuideRpc } from '../template-guide/actions';
 import { useI18n } from '../i18n/I18n';
 import { isTemplateGuideEvent } from '../../../shared/template-guide';
 import { send } from './reporting';
@@ -51,7 +51,7 @@ export function TemplateMotionGuide({ url, title, expanded = false, onEscape }: 
           location.assign(String(result.url));
         }
       } catch (error) { if (active) {
-        if (message.action === 'open') send('template_guide_interaction', { page_name: 'studio', template_id: id, view_id: message.viewId, action: 'open_editor', outcome: 'failure' });
+        if (message.action === 'open') send('template_guide_interaction', { page_name: 'studio', template_id: id, view_id: message.viewId, action: 'open_editor', outcome: 'failure', error_code: classifyGuideOpenError(error) });
         frame.current?.contentWindow?.postMessage({ type: 'openmotion:guide-action-result', requestId: message.requestId, error: (error as Error).message }, '*');
       } }
     };

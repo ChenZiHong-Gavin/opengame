@@ -6,6 +6,7 @@
 .om-mcp-page > .om-workspace-breadcrumb { padding-block-start: var(--motion-space-8); }
 .om-mcp-section { padding-block: var(--motion-space-28); scroll-margin-top: var(--motion-space-24); }
 .om-mcp-hero.om-mcp-section { text-align: center; padding-top: var(--motion-space-16); }
+.om-mcp-hero h1[tabindex="-1"]:focus { outline: none; }
 .om-mcp-art { position: relative; display: flex; align-items: center; justify-content: center; gap: var(--motion-space-24); height: 180px; width: min(100%, 320px); margin: 0 auto var(--motion-space-24); }
 .om-mcp-art-tile { flex: none; display: grid; place-items: center; }
 .om-mcp-art-left { width: 98px; height: 98px; transform: rotate(-15deg); }

@@ -1,8 +1,9 @@
 /* Application geometry; all presentation primitives come from the design system. */
-.om-application { --om-project-navigation-width: 200px; display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: 46px minmax(0, 1fr); height: 100%; width: 100%; min-height: 0; overflow: hidden; }
-.om-application[data-has-bf-banner="true"] { grid-template-rows: auto 46px minmax(0, 1fr); }
+.om-application { --om-project-navigation-width: 200px; display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); height: 100%; width: 100%; min-height: 0; overflow: hidden; }
 .om-app-header { position: relative; z-index: 30; container-type: inline-size; grid-column: 1 / -1; display: flex; align-items: center; gap: var(--motion-space-16); padding: 0 var(--motion-space-8); min-width: 0; }
 .om-application > .motion-workspace { grid-column: 1; width: auto; height: auto; margin: 0 var(--motion-space-4) var(--motion-space-4); }
+.om-application .om-app-stage-body > .motion-workspace,
+.om-application .om-app-stage > .motion-workspace { flex: 1 1 auto; width: auto; height: auto; margin: 0; }
 .om-app-brand { display: flex; align-items: center; gap: var(--motion-space-8); flex: 0 0 auto; }
 .om-app-brand .motion-brand-lockup { height: var(--motion-space-16); }
 @container (width > 700px) {
@@ -711,6 +712,21 @@
 .om-super-agent-host { flex: 1 1 auto; width: 100%; min-width: 0; min-height: 0; height: 100%; overflow: hidden; display: flex; contain: layout style; }
 .om-super-agent-host[hidden] { display: none; }
 .om-super-agent-host:has(.om-gf-container[data-fallback-fullscreen="true"]) { contain: none; overflow: visible; }
+/* Keep-alive route slots skip rendering while hidden via content-visibility: hidden so Blink retains
+   their ComputedStyle & layout tree instead of tearing down and rebuilding thousands of nodes on return. */
+:root[data-motion-ui][data-motion-studio] .om-keep-alive-slot[hidden] {
+  display: flex !important;
+  content-visibility: hidden;
+  contain: strict;
+  position: absolute;
+  inset: 0;
+  visibility: hidden;
+  pointer-events: none;
+  z-index: -1;
+}
+:root[data-motion-ui][data-motion-studio] .om-keep-alive-slot[hidden] * {
+  animation-play-state: paused !important;
+}
 
 @keyframes om-runtime-reveal {
   from { opacity: 0; transform: translateY(-4px); }
@@ -797,16 +813,10 @@
 
 /* Desktop platform shell chrome adjustments */
 [data-desktop="true"] .om-application {
-  grid-template-rows: var(--om-desktop-titlebar-height, 46px) minmax(0, 1fr);
-}
-[data-desktop="true"] .om-application[data-has-bf-banner="true"] {
-  grid-template-rows: var(--om-desktop-titlebar-height, 46px) auto minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
 }
 [data-desktop="true"] .om-application > .om-app-header {
   grid-row: 1;
-}
-[data-desktop="true"] .om-application[data-has-bf-banner="true"] > .motion-workspace {
-  grid-row: 3;
 }
 [data-desktop="true"] .om-app-header {
   -webkit-app-region: drag;

@@ -13,11 +13,14 @@ import {
   generateSuperAgentTitle,
   inferSuperAgentIntent,
   modeToSuperAgentIntent,
+  normalizeOpenMotionToolName,
   superAgentIntentMeta,
 } from '../shared/super-agent.ts';
-import { SuperAgentConversations } from '../gateway/super-agent.ts';
-import { resolveAcpModelAndEffort } from '../gateway/super-agent-adapters.ts';
-import { AssetAgentRpc } from '../gateway/asset-chat.ts';
+import { SuperAgentConversations, extractActionCardFromTool } from '../gateway/super-agent.ts';
+import { resolveAcpModelAndEffort, runAcpAdapter, runAgyPrintStreamAdapter, type ProviderAdapterCallbacks } from '../gateway/super-agent-adapters.ts';
+import { AssetAgentRpc, classifyAgentCloseError } from '../gateway/asset-chat.ts';
+import { superAgentError, superAgentErrorAttribution } from '../tracking/tool-fields.ts';
+import { agentSupportsOpenMotionTools, localAgents } from '../shared/local-agents.ts';
 import { fixture } from './fixtures.ts';
 
 function fakePhase1(store: any) {
@@ -75,6 +78,102 @@ test('classifySuperAgentTool and unified diff helpers normalize Codex, Claude, A
   assert.equal(acpMcpSingle.category, 'file_edit');
   assert.equal(acpMcpSingle.label, 'Updated HTML/CSS/JS source');
   assert.equal(acpMcpSingle.summary, 'index.html');
+});
+
+test('normalizeOpenMotionToolName strips host MCP prefixes, including the OpenCode <server>_<tool> form', () => {
+  assert.equal(normalizeOpenMotionToolName('mcp__openmotion__openmotion_open_preview'), 'openmotion_open_preview');
+  assert.equal(normalizeOpenMotionToolName('mcp_openmotion_openmotion_open_preview'), 'openmotion_open_preview');
+  // OpenCode names relay tools `${server}_${tool}`; the relay server is registered as `openmotion`.
+  assert.equal(normalizeOpenMotionToolName('openmotion_openmotion_open_preview'), 'openmotion_open_preview');
+  assert.equal(normalizeOpenMotionToolName('openmotion_openmotion_assets_use'), 'openmotion_assets_use');
+  assert.equal(normalizeOpenMotionToolName('openmotion.openmotion_media_use'), 'openmotion_media_use');
+  assert.equal(normalizeOpenMotionToolName('openmotion__openmotion_game_create'), 'openmotion_game_create');
+  assert.equal(normalizeOpenMotionToolName('mcp__opengame__openmotion_game_get'), 'openmotion_game_get');
+  assert.equal(normalizeOpenMotionToolName('opengame_openmotion_open_preview'), 'openmotion_open_preview');
+  // Canonical and unrelated names stay untouched.
+  assert.equal(normalizeOpenMotionToolName('openmotion_open_preview'), 'openmotion_open_preview');
+  assert.equal(normalizeOpenMotionToolName('openmotion_game_set_status'), 'openmotion_game_set_status');
+  assert.equal(normalizeOpenMotionToolName('bash'), 'bash');
+  assert.equal(normalizeOpenMotionToolName('mcp__github__openmotion_x'), 'mcp__github__openmotion_x');
+
+  // OpenCode-named gate calls must still produce the in-chat sign-in / upgrade cards.
+  assert.equal(
+    extractActionCardFromTool('openmotion_openmotion_open_preview', { target: 'providers', entry: 'agent_media_signed_out' }, { opened: true }, true)?.kind,
+    'sign_in',
+  );
+  assert.equal(
+    extractActionCardFromTool('openmotion_openmotion_open_preview', { target: 'providers', entry: 'agent_media_upgrade_free' }, { opened: true }, true)?.kind,
+    'upgrade_free',
+  );
+
+  const openCodeMcp = classifySuperAgentTool('openmotion_openmotion_design_project', { action: 'create', title: 'Landing' });
+  assert.equal(openCodeMcp.category, 'mcp');
+  assert.equal(openCodeMcp.label, 'Created HTML design project');
+});
+
+test('agentSupportsOpenMotionTools marks Agents without an MCP tool channel', () => {
+  const byId = (id: string) => localAgents.find(agent => agent.id === id)!;
+  for (const id of ['codex', 'claude', 'openclaude', 'opencode', 'gemini', 'antigravity', 'vibe', 'amp']) {
+    assert.equal(agentSupportsOpenMotionTools(byId(id)), true, id);
+  }
+  // Pi RPC mode has no MCP support; Aider runs through the plain CLI fallback.
+  assert.equal(agentSupportsOpenMotionTools(byId('pi')), false);
+  assert.equal(agentSupportsOpenMotionTools(byId('aider')), false);
+  // Bridge payloads drop launch fields such as acpArgs; capability still follows the Agent ID.
+  assert.equal(agentSupportsOpenMotionTools({ id: 'opencode' }), true);
+  assert.equal(agentSupportsOpenMotionTools({ id: 'pi' }), false);
+  assert.equal(agentSupportsOpenMotionTools({ id: 'custom-remote-agent' }), true);
+});
+
+test('runAcpAdapter reports OpenCode title-only relay tools under their canonical OpenMotion names', async () => {
+  const scriptDir = await mkdtemp(path.join(os.tmpdir(), 'openmotion-opencode-acp-'));
+  try {
+    const acpBin = path.join(scriptDir, 'mock-opencode-acp.mjs');
+    // Mirrors the session/update shape recorded from `opencode acp` 1.18.13: no `name`,
+    // the tool id lives in `title`, arguments arrive on a later update, completion has neither.
+    await writeFile(acpBin, `#!/usr/bin/env node
+import readline from 'node:readline';
+const send = obj => process.stdout.write(JSON.stringify(obj) + '\\n');
+const notif = update => send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'oc-1', update } });
+readline.createInterface({ input: process.stdin }).on('line', line => {
+  const msg = JSON.parse(line);
+  if (msg.method === 'initialize') send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1, agentCapabilities: {} } });
+  else if (msg.method === 'session/new') send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 'oc-1' } });
+  else if (msg.method === 'session/prompt') {
+    notif({ sessionUpdate: 'tool_call', toolCallId: 'call-1', title: 'openmotion_openmotion_open_preview', kind: 'other', rawInput: {}, status: 'pending' });
+    notif({ sessionUpdate: 'tool_call_update', toolCallId: 'call-1', title: 'openmotion_openmotion_open_preview', kind: 'other', rawInput: { target: 'providers', entry: 'agent_media_signed_out' }, status: 'in_progress' });
+    notif({ sessionUpdate: 'tool_call_update', toolCallId: 'call-1', status: 'completed', rawOutput: { output: '{"opened":true}' } });
+    send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });
+  } else if (msg.id !== undefined) send({ jsonrpc: '2.0', id: msg.id, result: {} });
+});
+`, { mode: 0o755 });
+    const started: string[] = [];
+    const finished: { tool: string; args?: Record<string, unknown> }[] = [];
+    const noop = () => {};
+    await runAcpAdapter({
+      agentDef: { ...localAgents.find(agent => agent.id === 'opencode')!, acpArgs: [] },
+      bin: acpBin,
+      cwd: scriptDir,
+      prompt: 'make a pixel runner game',
+      permissionMode: 'auto',
+      mcpServers: [],
+      signal: new AbortController().signal,
+      callbacks: {
+        onThreadId: noop, onStatus: noop, onReasoningDelta: noop, onReasoningComplete: noop,
+        onMessageDelta: noop, onMessageComplete: noop, onToolUpdated: noop, onPlanUpdate: noop, onUsageUpdate: noop,
+        onApprovalRequest: async () => true,
+        onToolStarted: ev => { started.push(ev.tool); },
+        onToolFinished: (ev, _raw, args) => { finished.push({ tool: ev.tool, args }); },
+      },
+    });
+    assert.deepEqual(started, ['openmotion_open_preview']);
+    assert.equal(finished.length, 1);
+    assert.equal(finished[0].tool, 'openmotion_open_preview');
+    assert.equal(finished[0].args?.target, 'providers');
+    assert.equal(finished[0].args?.entry, 'agent_media_signed_out');
+  } finally {
+    await rm(scriptDir, { recursive: true, force: true });
+  }
 });
 
 test('SuperAgentConversations executes ACP Agent end-to-end with mcp-http-relay, diffs, plans, permission gate, and usage', () => fixture(async store => {
@@ -751,3 +850,674 @@ test('SuperAgentConversations forwards model and reasoning to Claude, Codex turn
     await service.close();
   }
 }));
+
+test('AssetAgentRpc classifies spawn failures, exit codes, and private stderr without leaking raw stderr text', async () => {
+  // Unit checks for privacy-preserving close error classification.
+  const secretToken = 'sk-secret-token-never-expose-999';
+  const authErr = classifyAgentCloseError({ exitCode: 1, privateStderr: `HTTP 401 Unauthorized for ${secretToken}` });
+  assert.equal(superAgentError(authErr), 'AUTH_ERROR');
+  assert.ok(!authErr.message.includes(secretToken));
+
+  const rateErr = classifyAgentCloseError({ exitCode: 1, privateStderr: `429 Too Many Requests: ${secretToken}` });
+  assert.equal(superAgentError(rateErr), 'RATE_LIMITED');
+  assert.ok(!rateErr.message.includes(secretToken));
+
+  const netErr = classifyAgentCloseError({ exitCode: 1, privateStderr: `fetch failed ECONNRESET ${secretToken}` });
+  assert.equal(superAgentError(netErr), 'NETWORK_ERROR');
+  assert.ok(!netErr.message.includes(secretToken));
+
+  const modelErr = classifyAgentCloseError({ exitCode: 1, privateStderr: `model not found: secret-model-${secretToken}` });
+  assert.equal(superAgentError(modelErr), 'MODEL_ERROR');
+  assert.ok(!modelErr.message.includes(secretToken));
+
+  const exitErr = classifyAgentCloseError({ exitCode: 2, privateStderr: `internal stack ${secretToken}` });
+  assert.equal(exitErr.message, 'Agent process exited unexpectedly (code 2)');
+  assert.equal(superAgentError(exitErr), 'PROCESS_EXITED');
+  assert.ok(!exitErr.message.includes(secretToken));
+
+  assert.equal(classifyAgentCloseError({ intentional: true, exitCode: 1, privateStderr: '401' }).message, 'Agent connection closed');
+
+  // Real spawned child process: stderr flush on immediate non-zero exit must classify safely and never leak raw stderr.
+  const tempDir = await mkdtemp(path.join(os.tmpdir(), 'openmotion-rpc-close-'));
+  try {
+    const authCloseErr = await new Promise<Error>(resolve => {
+      new AssetAgentRpc(
+        process.execPath,
+        tempDir,
+        () => {},
+        err => resolve(err),
+        ['-e', `process.stderr.write("401 Unauthorized ${secretToken}\\n"); process.exit(1);`],
+      );
+    });
+    assert.equal(superAgentError(authCloseErr), 'AUTH_ERROR');
+    assert.ok(!authCloseErr.message.includes(secretToken));
+
+    const exitCloseErr = await new Promise<Error>(resolve => {
+      new AssetAgentRpc(
+        process.execPath,
+        tempDir,
+        () => {},
+        err => resolve(err),
+        ['-e', 'process.exit(7);'],
+      );
+    });
+    assert.equal(exitCloseErr.message, 'Agent process exited unexpectedly (code 7)');
+    assert.equal(superAgentError(exitCloseErr), 'PROCESS_EXITED');
+
+    // Real ENOENT spawn error produces SPAWN_FAILED instead of opaque "Agent connection closed".
+    const spawnCloseErr = await new Promise<Error>(resolve => {
+      new AssetAgentRpc(
+        path.join(tempDir, 'missing-codex-binary'),
+        tempDir,
+        () => {},
+        err => resolve(err),
+        ['--version'],
+      );
+    });
+    assert.match(spawnCloseErr.message, /Could not start Agent process \(ENOENT\)/);
+    assert.equal(superAgentError(spawnCloseErr), 'SPAWN_FAILED');
+  } finally {
+    await rm(tempDir, { recursive: true, force: true });
+  }
+});
+
+test('runAcpAdapter waits for stderr flush on immediate non-zero exit so auth errors are not truncated to blackbox crashes', async () => {
+  const tempDir = await mkdtemp(path.join(os.tmpdir(), 'openmotion-acp-stderr-'));
+  try {
+    const scriptPath = path.join(tempDir, 'fail-acp.mjs');
+    await writeFile(
+      scriptPath,
+      'process.stderr.write("Authentication required: please run login first\\n"); process.exit(1);\n',
+      { mode: 0o755 },
+    );
+    const dshDef = localAgents.find(a => a.id === 'deepseek-harness')!;
+    const ac = new AbortController();
+    let caught: Error | undefined;
+    try {
+      await runAcpAdapter({
+        agentDef: { ...dshDef, acpArgs: [scriptPath], acpFallbacks: [] },
+        bin: process.execPath,
+        cwd: tempDir,
+        prompt: 'hello',
+        permissionMode: 'auto',
+        mcpServers: [],
+        signal: ac.signal,
+        callbacks: {
+          onStatus: async () => {},
+          onThreadId: async () => {},
+          onReasoningDelta: async () => {},
+          onReasoningComplete: async () => {},
+          onPlanUpdate: async () => {},
+          onUsageUpdate: async () => {},
+          onMessageDelta: async () => {},
+          onMessageComplete: async () => {},
+          onToolStart: async () => {},
+          onToolFinish: async () => {},
+          onApproval: async () => true,
+        },
+      });
+    } catch (error) {
+      caught = error as Error;
+    }
+    assert.ok(caught, 'expected ACP failure');
+    assert.match(caught.message, /Authentication required/i);
+    assert.equal(superAgentError(caught), 'AUTH_ERROR');
+  } finally {
+    await rm(tempDir, { recursive: true, force: true });
+  }
+});
+
+test('runAcpAdapter reports lifecycle stages, runtime default model, and stale session/load recovery', async () => {
+  const tempDir = await mkdtemp(path.join(os.tmpdir(), 'openmotion-acp-telemetry-'));
+  try {
+    const okScript = path.join(tempDir, 'acp-telemetry-ok.mjs');
+    await writeFile(
+      okScript,
+      `import readline from 'node:readline';
+const send = obj => process.stdout.write(JSON.stringify(obj) + '\\n');
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on('line', line => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === 'initialize') {
+    send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } });
+  } else if (msg.method === 'session/load') {
+    send({ jsonrpc: '2.0', id: msg.id, error: { code: -32000, message: 'Session not found' } });
+  } else if (msg.method === 'session/new') {
+    send({
+      jsonrpc: '2.0',
+      id: msg.id,
+      result: {
+        sessionId: 'acp-fresh-sess',
+        configOptions: [
+          { id: 'model', category: 'model', currentValue: 'deepseek-reasoner', options: [{ value: 'deepseek-reasoner' }] },
+        ],
+      },
+    });
+  } else if (msg.method === 'session/prompt') {
+    send({
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: { sessionId: 'acp-fresh-sess', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Done.' } } },
+    });
+    send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });
+  }
+});
+`,
+      { mode: 0o755 },
+    );
+
+    const failInitScript = path.join(tempDir, 'acp-telemetry-fail-init.mjs');
+    await writeFile(
+      failInitScript,
+      `import readline from 'node:readline';
+const send = obj => process.stdout.write(JSON.stringify(obj) + '\\n');
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on('line', line => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === 'initialize') {
+    send({ jsonrpc: '2.0', id: msg.id, error: { code: -32000, message: 'ACP handshake rejected' } });
+  }
+});
+`,
+      { mode: 0o755 },
+    );
+
+    const dshDef = localAgents.find(a => a.id === 'deepseek-harness')!;
+    const stages: string[] = [];
+    const resolvedModels: string[] = [];
+    let staleCount = 0;
+    let threadId = '';
+
+    await runAcpAdapter({
+      agentDef: { ...dshDef, acpArgs: [okScript], acpFallbacks: [] },
+      bin: process.execPath,
+      cwd: tempDir,
+      prompt: 'continue',
+      threadId: 'stale-acp-session',
+      permissionMode: 'auto',
+      mcpServers: [],
+      signal: new AbortController().signal,
+      callbacks: {
+        onStatus: async () => {},
+        onThreadId: async id => { threadId = id; },
+        onModelResolved: async id => { resolvedModels.push(id); },
+        onStage: async stage => { stages.push(stage); },
+        onStaleResume: async () => { staleCount += 1; },
+        onReasoningDelta: async () => {},
+        onReasoningComplete: async () => {},
+        onPlanUpdate: async () => {},
+        onUsageUpdate: async () => {},
+        onMessageDelta: async () => {},
+        onMessageComplete: async () => {},
+        onToolStart: async () => {},
+        onToolFinish: async () => {},
+        onApproval: async () => true,
+      },
+    });
+
+    assert.equal(threadId, 'acp-fresh-sess');
+    assert.equal(staleCount, 1);
+    assert.deepEqual(resolvedModels, ['deepseek-reasoner']);
+    assert.deepEqual(stages, ['spawn', 'initialize', 'session', 'turn', 'finalize']);
+
+    const failStages: string[] = [];
+    await assert.rejects(() => runAcpAdapter({
+      agentDef: { ...dshDef, acpArgs: [failInitScript], acpFallbacks: [] },
+      bin: process.execPath,
+      cwd: tempDir,
+      prompt: 'hello',
+      permissionMode: 'auto',
+      mcpServers: [],
+      signal: new AbortController().signal,
+      callbacks: {
+        onStatus: async () => {},
+        onThreadId: async () => {},
+        onStage: async stage => { failStages.push(stage); },
+        onReasoningDelta: async () => {},
+        onReasoningComplete: async () => {},
+        onPlanUpdate: async () => {},
+        onUsageUpdate: async () => {},
+        onMessageDelta: async () => {},
+        onMessageComplete: async () => {},
+        onToolStart: async () => {},
+        onToolFinish: async () => {},
+        onApproval: async () => true,
+      },
+    }), /ACP handshake rejected/i);
+    assert.deepEqual(failStages, ['spawn', 'initialize']);
+
+    // Non-stale session/load failures (e.g. HTTP 401 auth rejection) must never flag resumed_from_stale.
+    const authLoadFailScript = path.join(tempDir, 'acp-telemetry-auth-load.mjs');
+    await writeFile(
+      authLoadFailScript,
+      `import readline from 'node:readline';
+const send = obj => process.stdout.write(JSON.stringify(obj) + '\\n');
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on('line', line => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === 'initialize') {
+    send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } });
+  } else if (msg.method === 'session/load') {
+    send({ jsonrpc: '2.0', id: msg.id, error: { code: -32000, message: 'HTTP 401 Unauthorized during resume' } });
+  } else if (msg.method === 'session/new') {
+    send({ jsonrpc: '2.0', id: msg.id, error: { code: -32000, message: 'HTTP 401 Unauthorized during session creation' } });
+  }
+});
+`,
+      { mode: 0o755 },
+    );
+    let nonStaleCount = 0;
+    await assert.rejects(() => runAcpAdapter({
+      agentDef: { ...dshDef, acpArgs: [authLoadFailScript], acpFallbacks: [] },
+      bin: process.execPath,
+      cwd: tempDir,
+      prompt: 'continue',
+      threadId: 'auth-rejected-session',
+      permissionMode: 'auto',
+      mcpServers: [],
+      signal: new AbortController().signal,
+      callbacks: {
+        onStatus: async () => {},
+        onThreadId: async () => {},
+        onStaleResume: async () => { nonStaleCount += 1; },
+        onReasoningDelta: async () => {},
+        onReasoningComplete: async () => {},
+        onPlanUpdate: async () => {},
+        onUsageUpdate: async () => {},
+        onMessageDelta: async () => {},
+        onMessageComplete: async () => {},
+        onToolStart: async () => {},
+        onToolFinish: async () => {},
+        onApproval: async () => true,
+      },
+    }), /401 Unauthorized during session creation/i);
+    assert.equal(nonStaleCount, 0);
+  } finally {
+    await rm(tempDir, { recursive: true, force: true });
+  }
+});
+
+test('runAcpAdapter resets prompt idle timeout on streaming activity and times out when truly silent', async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'acp-idle-test-'));
+  const scriptPath = path.join(dir, 'fake-acp.mjs');
+  await writeFile(scriptPath, `
+import readline from 'node:readline';
+const mode = process.env.FAKE_ACP_MODE || 'active';
+const rl = readline.createInterface({ input: process.stdin });
+rl.on('line', line => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === 'initialize') {
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { agentCapabilities: {} } }) + '\\n');
+  } else if (msg.method === 'session/new') {
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 'sess-1' } }) + '\\n');
+  } else if (msg.method === 'session/prompt') {
+    if (mode === 'active') {
+      let ticks = 0;
+      const iv = setInterval(() => {
+        ticks += 1;
+        process.stdout.write(JSON.stringify({
+          jsonrpc: '2.0',
+          method: 'session/update',
+          params: { update: { sessionUpdate: 'agent_message_chunk', content: { text: 'tick ' + ticks + ' ' } } },
+        }) + '\\n');
+        if (ticks >= 4) {
+          clearInterval(iv);
+          process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } }) + '\\n');
+        }
+      }, 60);
+    } else if (mode === 'long_tool' || mode === 'long_tool_then_silent') {
+      process.stdout.write(JSON.stringify({
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: { update: { sessionUpdate: 'tool_call', toolCallId: 'tc-long-1', name: 'bash', status: 'in_progress', rawInput: { command: 'npm ci' } } },
+      }) + '\\n');
+      setTimeout(() => {
+        process.stdout.write(JSON.stringify({
+          jsonrpc: '2.0',
+          method: 'session/update',
+          params: { update: { sessionUpdate: 'tool_call_update', toolCallId: 'tc-long-1', name: 'bash', status: 'completed', rawOutput: { exitCode: 0, output: 'done' } } },
+        }) + '\\n');
+        if (mode === 'long_tool') {
+          process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } }) + '\\n');
+        }
+        // In 'long_tool_then_silent', stay silent after tool finishes so idle timeout fires.
+      }, 220);
+    }
+    // In 'silent' mode, never respond so idle timeout fires.
+  }
+});
+`);
+
+  const noopCallbacks = {
+    onThreadId: () => {},
+    onStatus: () => {},
+    onReasoningDelta: () => {},
+    onReasoningComplete: () => {},
+    onMessageDelta: () => {},
+    onMessageComplete: () => {},
+    onToolStarted: () => {},
+    onToolUpdated: () => {},
+    onToolFinished: () => {},
+    onPlanUpdate: () => {},
+    onUsageUpdate: () => {},
+    onApprovalRequest: async () => true,
+  };
+  const agentDef: any = { id: 'hermes', label: 'Hermes', acpArgs: [scriptPath] };
+
+  try {
+    // 1. Active session runs ~240ms > 130ms idleTimeoutMs without timing out because updates keep resetting the idle timer.
+    process.env.FAKE_ACP_MODE = 'active';
+    let received = '';
+    await runAcpAdapter({
+      agentDef,
+      bin: process.execPath,
+      cwd: dir,
+      prompt: 'Build game',
+      permissionMode: 'auto',
+      mcpServers: [],
+      promptIdleTimeoutMs: 130,
+      promptMaxTimeoutMs: 2000,
+      signal: new AbortController().signal,
+      callbacks: { ...noopCallbacks, onMessageDelta: (_id, delta) => { received += delta; } },
+    });
+    assert.match(received, /tick 4/);
+
+    // 2. Truly silent session times out cleanly after promptIdleTimeoutMs.
+    process.env.FAKE_ACP_MODE = 'silent';
+    await assert.rejects(
+      runAcpAdapter({
+        agentDef,
+        bin: process.execPath,
+        cwd: dir,
+        prompt: 'Hang forever',
+        permissionMode: 'auto',
+        mcpServers: [],
+        promptIdleTimeoutMs: 100,
+        promptMaxTimeoutMs: 2000,
+        signal: new AbortController().signal,
+        callbacks: noopCallbacks,
+      }),
+      /timed out \(no activity\)/,
+    );
+
+    // 3. Hard max ceiling still terminates an endlessly streaming loop at promptMaxTimeoutMs.
+    process.env.FAKE_ACP_MODE = 'active';
+    await assert.rejects(
+      runAcpAdapter({
+        agentDef,
+        bin: process.execPath,
+        cwd: dir,
+        prompt: 'Stream past ceiling',
+        permissionMode: 'auto',
+        mcpServers: [],
+        promptIdleTimeoutMs: 130,
+        promptMaxTimeoutMs: 150,
+        signal: new AbortController().signal,
+        callbacks: noopCallbacks,
+      }),
+      /ACP "session\/prompt" timed out$/,
+    );
+
+    // 4. Long silent single tool call pauses the idle timer and completes cleanly without aborting.
+    process.env.FAKE_ACP_MODE = 'long_tool';
+    let finishedToolStatus = '';
+    await runAcpAdapter({
+      agentDef,
+      bin: process.execPath,
+      cwd: dir,
+      prompt: 'Run long build',
+      permissionMode: 'auto',
+      mcpServers: [],
+      promptIdleTimeoutMs: 100,
+      promptMaxTimeoutMs: 2000,
+      signal: new AbortController().signal,
+      callbacks: { ...noopCallbacks, onToolFinished: ev => { finishedToolStatus = ev.status; } },
+    });
+    assert.equal(finishedToolStatus, 'completed');
+
+    // 5. After a long tool finishes, the idle timer resumes and catches subsequent silence.
+    process.env.FAKE_ACP_MODE = 'long_tool_then_silent';
+    await assert.rejects(
+      runAcpAdapter({
+        agentDef,
+        bin: process.execPath,
+        cwd: dir,
+        prompt: 'Hang after tool completes',
+        permissionMode: 'auto',
+        mcpServers: [],
+        promptIdleTimeoutMs: 100,
+        promptMaxTimeoutMs: 2000,
+        signal: new AbortController().signal,
+        callbacks: noopCallbacks,
+      }),
+      /timed out \(no activity\)/,
+    );
+
+    // 6. Hard max ceiling still caps a long silent tool call if it exceeds promptMaxTimeoutMs.
+    process.env.FAKE_ACP_MODE = 'long_tool';
+    await assert.rejects(
+      runAcpAdapter({
+        agentDef,
+        bin: process.execPath,
+        cwd: dir,
+        prompt: 'Tool past ceiling',
+        permissionMode: 'auto',
+        mcpServers: [],
+        promptIdleTimeoutMs: 100,
+        promptMaxTimeoutMs: 130,
+        signal: new AbortController().signal,
+        callbacks: noopCallbacks,
+      }),
+      /ACP "session\/prompt" timed out$/,
+    );
+  } finally {
+    delete process.env.FAKE_ACP_MODE;
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('SuperAgentConversations Codex falls back to fresh thread/start with carried history if active writer lock persists', () => fixture(async store => {
+  let resumeCalls = 0;
+  let threadStartCalls = 0;
+  let carriedPrompt = '';
+
+  class LockedCodexRpc {
+    private onNotification: (msg: any) => void;
+    constructor(_bin: string, _cwd: string, onNotification: (msg: any) => void) {
+      this.onNotification = onNotification;
+    }
+    async request(method: string, params?: any) {
+      if (method === 'initialize') return { userAgent: 'codex-cli/0.120.0' };
+      if (method === 'model/list') return { data: [] };
+      if (method === 'thread/resume') {
+        resumeCalls += 1;
+        throw new Error('thread thr-locked already has an active writer');
+      }
+      if (method === 'thread/start') {
+        threadStartCalls += 1;
+        const id = threadStartCalls === 1 ? 'thr-locked' : 'thr-fresh-fallback';
+        return { thread: { id, modelProvider: 'openai', model: 'gpt-5.3-codex' } };
+      }
+      if (method === 'turn/start') {
+        carriedPrompt = String(params?.input?.[0]?.text ?? '');
+        const tid = `t-${threadStartCalls}`;
+        setTimeout(() => {
+          this.onNotification({ method: 'turn/completed', params: { turn: { id: tid, status: 'completed' } } });
+        }, 10);
+        return { turn: { id: tid } };
+      }
+      return {};
+    }
+    send() {}
+    close() {}
+  }
+
+  const service = new SuperAgentConversations(store, {
+    resolve: async engine => `/usr/local/bin/${engine}`,
+    rpc: LockedCodexRpc as unknown as typeof AssetAgentRpc,
+  });
+
+  try {
+    const chat = await service.create({ engine: 'codex', model: 'gpt-5.3-codex', permissionMode: 'auto' });
+    // Turn 1: establishes threadId = 'thr-locked' and records conversation history.
+    await service.start(chat.id, {
+      requestId: 'req-active-writer-turn1',
+      text: 'Earlier turn context',
+      model: 'gpt-5.3-codex',
+    }, { origin: 'http://127.0.0.1:4173', phase1: () => fakePhase1(store) });
+    for (let i = 0; i < 100 && (await service.get(chat.id)).state === 'running'; i++) {
+      await new Promise(r => setTimeout(r, 15));
+    }
+    assert.equal((await service.get(chat.id)).threadId, 'thr-locked');
+
+    // Turn 2: thread/resume persistently fails with 'already has an active writer'; falls back to thread/start with carried history.
+    await service.start(chat.id, {
+      requestId: 'req-active-writer-fallback',
+      text: 'Continue building',
+      model: 'gpt-5.3-codex',
+    }, { origin: 'http://127.0.0.1:4173', phase1: () => fakePhase1(store) });
+
+    for (let i = 0; i < 400 && (await service.get(chat.id)).state === 'running'; i++) {
+      await new Promise(r => setTimeout(r, 25));
+    }
+    const done = await service.get(chat.id);
+    assert.equal(done.state, 'idle');
+    assert.equal(done.error, undefined);
+    assert.equal(resumeCalls, 6);
+    assert.equal(threadStartCalls, 2);
+    assert.equal(done.threadId, 'thr-fresh-fallback');
+    assert.match(carriedPrompt, /<openmotion-compacted-history>/);
+    assert.match(carriedPrompt, /Earlier turn context/);
+  } finally {
+    await service.close();
+  }
+}));
+
+test('SuperAgentConversations records Codex interruption as a failure and excludes an explicit user stop', { timeout: 5_000 }, () => fixture(async store => {
+  const tracked: Array<{ event: string; props: Record<string, unknown> }> = [];
+  const tracking: any = {
+    track(event: string, props: Record<string, unknown>) {
+      tracked.push({ event, props });
+    },
+  };
+  let mode: 'interrupted' | 'hang' = 'interrupted';
+
+  class InterruptedCodexRpc {
+    private onNotification: (msg: any) => void;
+    constructor(_bin: string, _cwd: string, onNotification: (msg: any) => void) {
+      this.onNotification = onNotification;
+    }
+    async request(method: string) {
+      if (method === 'initialize') return { userAgent: 'codex-cli/0.120.0' };
+      if (method === 'model/list') return { data: [] };
+      if (method === 'thread/start') return { thread: { id: `thr-${mode}` } };
+      if (method === 'turn/start') {
+        if (mode === 'interrupted') {
+          setTimeout(() => {
+            this.onNotification({ method: 'turn/completed', params: { turn: { id: 't-int', status: 'interrupted' } } });
+          }, 15);
+        }
+        return { turn: { id: `t-${mode}` } };
+      }
+      return {};
+    }
+    send() {}
+    close() {}
+  }
+
+  const service = new SuperAgentConversations(store, {
+    tracking,
+    resolve: async engine => `/usr/local/bin/${engine}`,
+    rpc: InterruptedCodexRpc as unknown as typeof AssetAgentRpc,
+  });
+
+  try {
+    // A provider interruption is a failed turn.
+    mode = 'interrupted';
+    const chat1 = await service.create({ engine: 'codex', model: 'gpt-5.3-codex', permissionMode: 'auto' });
+    await service.start(chat1.id, {
+      requestId: 'req-codex-interrupted-1',
+      text: 'Interrupted by agent',
+      model: 'gpt-5.3-codex',
+    }, { origin: 'http://127.0.0.1:4173', phase1: () => fakePhase1(store) });
+    assert.equal((await service.waitForChat(chat1.id)).state, 'failed');
+    const interruptedEvent = tracked.find(e => e.event === 'super_agent_turn_result')?.props;
+    assert.equal(interruptedEvent?.outcome, 'failed');
+    assert.equal(interruptedEvent?.error_code, 'INTERRUPTED');
+    assert.equal(interruptedEvent?.error_domain, 'client');
+    assert.equal(interruptedEvent?.error_detail, 'process_interrupted');
+
+    // 2. Explicit user cancel via stop(..., { userCancelled: true }) -> user_cancelled / user_aborted.
+    mode = 'hang';
+    const chat2 = await service.create({ engine: 'codex', model: 'gpt-5.3-codex', permissionMode: 'auto' });
+    await service.start(chat2.id, {
+      requestId: 'req-codex-user-stop-1',
+      text: 'Stop by user',
+      model: 'gpt-5.3-codex',
+    }, { origin: 'http://127.0.0.1:4173', phase1: () => fakePhase1(store) });
+    await new Promise(r => setTimeout(r, 30));
+    await service.stop(chat2.id, undefined, 'cancelled', { userCancelled: true });
+    const turnResults = tracked.filter(e => e.event === 'super_agent_turn_result').map(e => e.props);
+    assert.equal(turnResults.length, 2);
+    assert.equal(turnResults[1]?.outcome, 'cancelled');
+    assert.equal(turnResults[1]?.error_code, 'ABORTED');
+    assert.equal(turnResults[1]?.error_domain, 'user_cancelled');
+    assert.equal(turnResults[1]?.error_detail, 'user_aborted');
+  } finally {
+    await service.close();
+  }
+}));
+
+test('Antigravity headless fallback sends long prompts over stdin and checks for an actual result', { skip: process.platform === 'win32' }, async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'agy-headless-'));
+  const bin = path.join(dir, 'agy');
+  try {
+    await writeFile(bin, `#!${process.execPath}
+const args = process.argv.slice(2);
+if (args.includes('--help')) {
+  console.log('Usage: agy --input-format stream-json --output-format stream-json');
+} else {
+  if (!args.includes('--input-format') || args.some(arg => arg.startsWith('-p='))) process.exit(1);
+  let input = '';
+  for await (const chunk of process.stdin) input += chunk;
+  const { event, message } = JSON.parse(input);
+  if (event !== 'user' || !message.content.startsWith('instructions\\n\\n') || message.content.length < 50000) process.exit(2);
+  if (!args.includes('no-result')) console.log(JSON.stringify({ event: 'result', result: { status: 'SUCCESS', response: 'Done' } }));
+}
+`, { mode: 0o755 });
+    const replies: string[] = [];
+    const opts = {
+      bin, cwd: dir, prompt: 'x'.repeat(50000), instructions: 'instructions',
+      permissionMode: 'on-request' as const, signal: new AbortController().signal,
+      callbacks: {
+        onStatus: () => {},
+        onMessageComplete: (_id: string, text: string) => { replies.push(text); },
+      } as ProviderAdapterCallbacks,
+    };
+    await runAgyPrintStreamAdapter(opts);
+    assert.deepEqual(replies, ['Done']);
+    await assert.rejects(runAgyPrintStreamAdapter({ ...opts, model: 'no-result' }), /without a final result/);
+
+    await writeFile(bin, `#!${process.execPath}\nconsole.log('Usage: agy -p prompt');\n`, { mode: 0o755 });
+    await assert.rejects(runAgyPrintStreamAdapter(opts), /supports --output-format/);
+
+    await writeFile(bin, `#!${process.execPath}\nprocess.exitCode = 1;\n`);
+    await assert.rejects(runAgyPrintStreamAdapter(opts), (error: Error) => {
+      assert.match(error.message, /Update the Antigravity CLI/);
+      assert.equal(superAgentErrorAttribution(error).error_detail, 'cli_incompatible');
+      return true;
+    });
+
+    const missing = path.join(dir, 'missing-agy');
+    await assert.rejects(runAgyPrintStreamAdapter({ ...opts, bin: missing }), { code: 'ENOENT' });
+    const nonExecutable = path.join(dir, 'non-executable');
+    await writeFile(nonExecutable, '#!/bin/sh\nexit 0\n', { mode: 0o644 });
+    await assert.rejects(runAgyPrintStreamAdapter({ ...opts, bin: nonExecutable }), { code: 'EACCES' });
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

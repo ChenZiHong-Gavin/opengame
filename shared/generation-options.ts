@@ -1,5 +1,6 @@
 import type { Model, Modality } from './gateway.ts';
 import { isSfxModel } from './audio-kind.ts';
+import { isGatewayProvider } from './provider-registry.ts';
 import type { ParameterTier, StandardParameterKey } from '../packages/multimodal-models/src/schema.ts';
 import {
   classifyParameterTier,
@@ -635,6 +636,10 @@ export function generationOptions(model: Model, hasInputImage = false): Generati
   // Dedicated sound-effects models (e.g. elevenlabs-sound-v3) use /audio/sound-effects with duration_seconds/loop/prompt_influence instead.
   if (isOpenDesignMedia(model) && model.modality === 'audio' && model.mode === 'text-to-audio' && !isSfxModel(model)) {
     fields = [number('duration', 'Duration (seconds)', undefined, 1)];
+  }
+  // OpenAI-compatible audio endpoints (`compatibleProvider` in gateway/service.ts) require a non-empty `voice` for all audio models.
+  if (model.modality === 'audio' && model.provider !== 'account' && !isGatewayProvider(model.provider)) {
+    fields = [text('voice', 'Voice ID', true)];
   }
   return fields ? enrichGenerationOptionsWithSSOT(model.modality, { delivery: 'provider', fields }) : undefined;
 }

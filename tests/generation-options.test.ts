@@ -1533,3 +1533,62 @@ test('OpenDesign media parameter hygiene: sorted quality choices, strict output/
   assert.throws(() => assertOpenDesignMediaRequestParameters(wan, { generate_audio: false }, 'ocean'), /does not support generate_audio=false/);
   assert.throws(() => validateGenerationOptions(wan, { resolution: '480p' }), /Invalid Resolution: resolution \(allowed: 720p, 1080p\)/);
 });
+
+test('OpenAI-compatible audio models publish a required Voice ID field and validate defaults, overrides, and blanks', () => {
+  for (const mode of ['text-to-speech', 'text-to-audio'] as const) {
+    const compatibleAudio: Model = {
+      id: 'custom-tts:tts-1',
+      provider: 'custom-tts',
+      modelId: 'tts-1',
+      label: 'Custom TTS',
+      modality: 'audio',
+      mode,
+      source: 'custom',
+    };
+    const schema = generationOptions(compatibleAudio);
+    assert.ok(schema, `expected generationOptions schema for compatible audio (${mode})`);
+    assert.equal(schema.delivery, 'provider');
+    assert.equal(schema.fields.length, 1);
+    assert.equal(schema.fields[0].key, 'voice');
+    assert.equal(schema.fields[0].label, 'Voice ID');
+    assert.equal(schema.fields[0].kind, 'text');
+    assert.equal(schema.fields[0].required, true);
+    assert.equal(schema.fields[0].tier, 'primary');
+
+    // Missing voice rejects pre-queue
+    assert.throws(
+      () => validateGenerationOptions(compatibleAudio, resolveGenerationParameters(compatibleAudio, {})),
+      /Voice ID is required/,
+    );
+    // Explicit non-empty voice passes
+    assert.doesNotThrow(
+      () => validateGenerationOptions(compatibleAudio, resolveGenerationParameters(compatibleAudio, { voice: 'nova' })),
+    );
+    // Saved default voice passes
+    const withDefault: Model = { ...compatibleAudio, defaults: { voice: 'alloy' } };
+    assert.doesNotThrow(
+      () => validateGenerationOptions(withDefault, resolveGenerationParameters(withDefault, {})),
+    );
+    // Blank or non-string caller override over saved default rejects
+    assert.throws(
+      () => validateGenerationOptions(withDefault, resolveGenerationParameters(withDefault, { voice: '   ' })),
+      /Invalid Voice ID: voice/,
+    );
+    assert.throws(
+      () => validateGenerationOptions(withDefault, resolveGenerationParameters(withDefault, { voice: 42 })),
+      /Invalid Voice ID: voice/,
+    );
+  }
+
+  // Compatible image models stay schema-free (no guessed schema)
+  const compatibleImage: Model = {
+    id: 'custom-img:flux-local',
+    provider: 'custom-img',
+    modelId: 'flux-local',
+    label: 'Custom Image',
+    modality: 'image',
+    mode: 'text-to-image',
+    source: 'custom',
+  };
+  assert.equal(generationOptions(compatibleImage), undefined);
+});

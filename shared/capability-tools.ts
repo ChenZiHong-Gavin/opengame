@@ -1,7 +1,11 @@
 import { brandKitToolArguments } from './brand-kit-tool.ts';
 
 const uuid = { type: 'string', pattern: '^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$' };
-const requestId = { type: 'string', pattern: '^[\\w-]{1,100}$' };
+const requestId = {
+  type: 'string',
+  pattern: '^[\\w-]{1,100}$',
+  description: 'Unique idempotency key for this specific request. Generate a fresh unique requestId (such as a new UUID) for every new generation, edit, or variant; only reuse the exact same requestId when retrying an identical call after a timeout.',
+};
 const projectId = { type: 'string', pattern: '^(project|[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12})$' };
 const capabilityId = { type: 'string', pattern: '^[a-z0-9][a-z0-9-]{0,80}$' };
 const object = <T extends Record<string, unknown>>(properties: T, required: string[] = []) => ({
@@ -66,7 +70,7 @@ export const capabilityRunTool = {
   name: 'openmotion_capability_run',
   title: 'OpenMotion · Capability Run',
   description:
-    'Execute a registered capability from the Unified Capability Center (preferred: supply capabilityId such as remove-background, relight, character, camera-control, multi-shot, native-audio, text-to-image, image-edit, text-to-video, image-to-video, music, sound-effects, speech, asr-transcribe, 3d-asset, or 3d-world) or run a configured model directly when no dedicated capability fits. Routes transparently to the active executor (OpenDesign Cloud/account model, BYOK model, dedicated small model, domain service or local script) while recording capabilityId, options, model and pinned asset version provenance in Workspace Assets. Requires a stable requestId; never resubmit a paid task with a new requestId on timeout—for async job capabilities poll or recover through openmotion_job_manage, and for long-running script capabilities (3d-asset, 3d-world) re-invoke openmotion_capability_run with the exact same requestId and inputs to resume from its saved remote task checkpoint without re-billing.',
+    'Execute a registered capability from the Unified Capability Center (preferred: supply capabilityId such as remove-background, relight, character, camera-control, multi-shot, native-audio, text-to-image, image-edit, text-to-video, image-to-video, music, sound-effects, speech, asr-transcribe, 3d-asset, or 3d-world) or run a configured model directly when no dedicated capability fits. Routes transparently to the active executor (OpenDesign Cloud/account model, BYOK model, dedicated small model, domain service or local script) while recording capabilityId, options, model and pinned asset version provenance in Workspace Assets. Requires a unique requestId for every distinct generation, edit, or variant (generate a fresh UUID when changing prompt, references, or options); never resubmit an identical timed-out paid task with a new requestId—for async job capabilities poll or recover through openmotion_job_manage, and for long-running script capabilities (3d-asset, 3d-world) re-invoke openmotion_capability_run with the exact same requestId and inputs to resume from its saved remote task checkpoint without re-billing.',
   inputSchema: object(
     {
       action: { enum: [...capabilityRunActions] },

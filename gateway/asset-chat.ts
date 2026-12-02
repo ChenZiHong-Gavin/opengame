@@ -11,16 +11,58 @@ import { AssetLibrary, assetHash, atomicAssetJson, libraryId } from './asset-lib
 import { assetOperation } from './asset-operations.ts';
 import { gatewayFor } from './service.ts';
 import { resolveAgent } from './agents.ts';
-import { adoptAgentProcess, agentInvocation, type AgentInvocation } from './agent-discovery.ts';
+import { adoptAgentProcess, agentInvocation, withCallerSurfaceEnv, type AgentInvocation } from './agent-discovery.ts';
 
 export const codexAppServerArgs = ['app-server', '--listen', 'stdio://'];
 
-/** Line-delimited app-server JSON-RPC; stderr is deliberately never returned to the browser. */
+/**
+ * Maps an unexpected Agent RPC process failure to a safe, bounded user message without ever exposing raw stderr text.
+ */
+export function classifyAgentCloseError(details: {
+  spawnError?: NodeJS.ErrnoException;
+  exitCode?: number | null;
+  signal?: NodeJS.Signals | null;
+  privateStderr?: string;
+  intentional?: boolean;
+}): Error {
+  if (details.intentional) return new Error('Agent connection closed');
+  if (details.spawnError) {
+    const code = typeof details.spawnError.code === 'string' && details.spawnError.code ? details.spawnError.code : 'spawn_failed';
+    const err = new Error(`Could not start Agent process (${code})`);
+    return Object.assign(err, { code });
+  }
+  const lower = (details.privateStderr || '').toLowerCase();
+  if (lower) {
+    if (/(?:\b401\b|\b403\b|unauthorized|not logged in|login required|please (?:log|sign) in|authentication|invalid api key|expired token|missing.*api.?key)/i.test(lower)) {
+      return new Error('Agent authentication required. Sign in to the local Agent CLI and try again.');
+    }
+    if (/(?:\b429\b|rate limit|too many requests|quota|insufficient_quota)/i.test(lower)) {
+      return new Error('Agent rate limit reached. Wait a moment and try again.');
+    }
+    if (/(?:econnreset|econnrefused|enotfound|etimedout|socket hang up|fetch failed|network|proxy|tls|ssl|\b50[234]\b)/i.test(lower)) {
+      return new Error('Agent network connection failed. Check your network or proxy and try again.');
+    }
+    if (/(?:model not found|invalid model|unsupported model|does not have access to model|context_length|context length)/i.test(lower)) {
+      return new Error('Agent rejected the selected model. Switch models and try again.');
+    }
+  }
+  if (typeof details.exitCode === 'number' && details.exitCode !== 0) {
+    return new Error(`Agent process exited unexpectedly (code ${details.exitCode})`);
+  }
+  if (details.signal) {
+    return new Error(`Agent process terminated unexpectedly (${details.signal})`);
+  }
+  return new Error('Agent connection closed');
+}
+
+/** Line-delimited app-server JSON-RPC; raw stderr is buffered privately for classification and never returned to the browser. */
 export class AssetAgentRpc {
   private sequence = 0;
   private pending = new Map<number, { resolve: (value: any) => void; reject: (error: Error) => void; timer: NodeJS.Timeout }>();
   private buffer = '';
+  private privateStderr = '';
   private exited = false;
+  private intentionalClose = false;
   private killTimer?: NodeJS.Timeout;
   private readonly exitPromise: Promise<void>;
   readonly child: ChildProcessWithoutNullStreams;
@@ -28,7 +70,10 @@ export class AssetAgentRpc {
     let resolveExit!: () => void;
     this.exitPromise = new Promise<void>(resolve => { resolveExit = resolve; });
     this.child = adoptAgentProcess(spawn(bin, args, { ...spawnOptions, cwd, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true }), spawnOptions);
-    this.child.stderr.resume();
+    this.child.stderr.setEncoding('utf8');
+    this.child.stderr.on('data', (chunk: string) => {
+      this.privateStderr = (this.privateStderr + chunk).slice(-4096);
+    });
     this.child.stdout.setEncoding('utf8');
     this.child.stdout.on('data', (chunk: string) => {
       this.buffer += chunk;
@@ -41,24 +86,30 @@ export class AssetAgentRpc {
           const message = JSON.parse(line), pending = this.pending.get(message.id);
           if (!message.method && pending) {
             this.pending.delete(message.id); clearTimeout(pending.timer);
-            if (message.error) pending.reject(new Error(message.error.message || 'Agent request failed')); else pending.resolve(message.result);
+            if (message.error) pending.reject(Object.assign(new Error(message.error.message || 'Agent request failed'), Number.isSafeInteger(message.error.code) ? { rpcCode: message.error.code } : {})); else pending.resolve(message.result);
           } else onMessage(message);
         } catch { onClose(new Error('Invalid Agent protocol response')); this.close(); }
       }
     });
     let closed = false;
-    const close = () => {
+    const settleClose = (details: { spawnError?: NodeJS.ErrnoException; exitCode?: number | null; signal?: NodeJS.Signals | null }) => {
       if (closed) return;
       closed = true;
       this.exited = true;
       if (this.killTimer) { clearTimeout(this.killTimer); this.killTimer = undefined; }
-      const error = new Error('Agent connection closed');
+      const error = classifyAgentCloseError({
+        ...details,
+        privateStderr: this.privateStderr,
+        intentional: this.intentionalClose,
+      });
       for (const pending of this.pending.values()) { clearTimeout(pending.timer); pending.reject(error); }
       this.pending.clear();
       resolveExit();
       onClose(error);
     };
-    this.child.once('error', close); this.child.once('exit', close);
+    this.child.once('error', spawnError => settleClose({ spawnError: spawnError as NodeJS.ErrnoException }));
+    // Wait for `close` instead of `exit` so private stderr finishes draining before classification.
+    this.child.once('close', (exitCode, signal) => settleClose({ exitCode, signal }));
   }
   send(value: unknown) { if (!this.child.stdin.destroyed) this.child.stdin.write(JSON.stringify(value) + '\n'); }
   request(method: string, params: unknown): Promise<any> {
@@ -69,6 +120,7 @@ export class AssetAgentRpc {
     });
   }
   close() {
+    this.intentionalClose = true;
     if (this.exited || this.child.exitCode !== null || this.child.signalCode !== null) return;
     try { this.child.stdin.end(); } catch {}
     try { this.child.kill(); } catch {}
@@ -200,7 +252,7 @@ export class AssetConversations {
     if (active.stopped) return;
     const rpc = new (this.options.rpc ?? AssetAgentRpc)(command.bin, cwd, message => {
       if (!active.stopped) void this.receive(active, message).catch(error => this.stop(active.chat.id, String(error)));
-    }, error => { if (!active.stopped) void this.stop(active.chat.id, error.message); }, command.args, command.spawnOptions);
+    }, error => { if (!active.stopped) void this.stop(active.chat.id, error.message); }, command.args, withCallerSurfaceEnv(command.spawnOptions, 'studio_asset_chat'));
     active.rpc = rpc;
     await rpc.request('initialize', { clientInfo: { name: 'openmotion_assets', title: 'OpenMotion Assets', version: '1.0.0' }, capabilities: { experimentalApi: true } });
     rpc.send({ method: 'initialized' });

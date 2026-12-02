@@ -20,6 +20,8 @@ import {
   resolveGameArtifactPreviewUrl,
   superAgentConversations,
 } from '../gateway/super-agent.ts';
+import { superAgentHostContext, validHostContext } from '../tracking/host.ts';
+import { normalizeTrackingHost } from '../gateway/media-telemetry.ts';
 import {
   captureWorkspaceSnapshot,
   collectTaskProjectRoots,
@@ -43,6 +45,8 @@ import { execute } from '../hyperframes.ts';
 import { verificationBinaries } from '../scripts/verify-export.ts';
 import { AssetAgentRpc } from '../gateway/asset-chat.ts';
 import { buildSuperAgentHandoff } from '../shared/capability-hub.ts';
+import { createTracker, type PendingEvent } from '../tracking/core.ts';
+import { omEvents } from '../tracking/events.ts';
 import { fixture } from './fixtures.ts';
 import { transport } from './http.ts';
 
@@ -1112,10 +1116,20 @@ test('SuperAgentConversations supports game intent, initial game artifact, openm
   assert.match((await gameProjectsFor(store.directory).read(gameId, 'index.html')).content, /<title>新游戏名<\/title>/);
   assert.equal((await service.get(chat.id)).artifacts.find(item => item.id === gameArtifact.id)?.title, renamed.title);
 
+  // Authoritative artifact hydration clears stale playableAd=true and syncs scenario/subtitle after updateMeta.
+  await gameProjectsFor(store.directory).updateMeta(gameId, { playableAd: false, orientation: 'landscape' });
+  const clearedArtifact = (await service.get(chat.id)).artifacts.find(item => item.id === gameArtifact.id);
+  assert.equal(clearedArtifact?.playableAd, false);
+  assert.equal(clearedArtifact?.scenario, 'landscape');
+  assert.equal(clearedArtifact?.subtitle, 'shooter · Game Studio');
+
+  assert.match(SUPER_AGENT_INSTRUCTIONS, /Treat UI composer selections .* as neutral metadata, never hard overrides/);
+  assert.match(CLAUDE_SUPER_AGENT_INSTRUCTIONS, /Treat UI composer selections .* as neutral metadata, never hard overrides/);
+
   await service.close();
 }));
 
-test('game generation suppresses premature starter-kit artifacts during building and auto-presents on ready or turn completion', () => fixture(async store => {
+test('game generation opens the waiting stage without delivering starter files and still presents ready games', () => fixture(async store => {
   const phase1 = new Phase1Service(store, pluginRoot, {
     origin: () => 'http://127.0.0.1:4173',
     nativeUrl: () => undefined,
@@ -1133,7 +1147,7 @@ test('game generation suppresses premature starter-kit artifacts during building
   assert.equal(draftA.game.status, 'draft');
 
   let turnCount = 0;
-  let capturedSnapshots: Array<{ step: string; count: number; active?: string }> = [];
+  let capturedSnapshots: Array<{ step: string; phase?: string; active?: string; presentedAt?: number }> = [];
   let serviceRef!: SuperAgentConversations;
   let chatIdA = '';
 
@@ -1185,7 +1199,13 @@ test('game generation suppresses premature starter-kit artifacts during building
     send(payload: any) {
       const recordAndSend = async (step: string, nextMsg: any) => {
         const snap = await serviceRef.get(chatIdA);
-        capturedSnapshots.push({ step, count: snap.artifacts.length, active: snap.activeArtifactId });
+        const artifact = snap.artifacts.find(item => item.id === `game:${gameIdA}`);
+        capturedSnapshots.push({
+          step,
+          phase: artifact?.buildPhase,
+          active: snap.activeArtifactId,
+          presentedAt: artifact?.presentedAt,
+        });
         this.onNotification(nextMsg);
       };
       if (payload.id === 301) {
@@ -1280,12 +1300,16 @@ test('game generation suppresses premature starter-kit artifacts during building
 
   const afterTurn1 = await serviceRef.get(chatIdA);
   assert.equal(afterTurn1.state, 'idle');
-  assert.equal(afterTurn1.artifacts.length, 0, 'design/style.md and building status must not prematurely register starter kit');
-  assert.equal(afterTurn1.activeArtifactId, undefined);
-  for (const snap of capturedSnapshots) {
-    assert.equal(snap.count, 0, `expected 0 artifacts at ${snap.step}`);
-    assert.equal(snap.active, undefined, `expected no activeArtifactId at ${snap.step}`);
-  }
+  assert.equal((await gameProjectsFor(store.directory).get(gameIdA)).status, 'building');
+  assert.equal(afterTurn1.artifacts.length, 1);
+  assert.equal(afterTurn1.artifacts[0].buildPhase, 'building');
+  assert.equal(afterTurn1.artifacts[0].playableRevision, undefined);
+  assert.equal(afterTurn1.activeArtifactId, `game:${gameIdA}`);
+  assert.deepEqual(capturedSnapshots.map(({ step, phase, active, presentedAt }) => [step, phase, active, presentedAt]), [
+    ['after_read', undefined, undefined, undefined],
+    ['after_building', 'building', `game:${gameIdA}`, undefined],
+    ['after_style_md', 'building', `game:${gameIdA}`, undefined],
+  ]);
 
   // Turn 2: write runnable code -> update meta -> set status=ready -> must auto-present immediately
   capturedSnapshots = [];
@@ -1306,8 +1330,8 @@ test('game generation suppresses premature starter-kit artifacts during building
 
   const afterTurn2 = await serviceRef.get(chatIdA);
   assert.equal(afterTurn2.state, 'idle');
-  assert.equal(capturedSnapshots.find(s => s.step === 'after_code_still_building')?.count, 0);
-  assert.equal(capturedSnapshots.find(s => s.step === 'after_meta_still_building')?.count, 0);
+  assert.equal(capturedSnapshots.find(s => s.step === 'after_code_still_building')?.phase, 'building');
+  assert.equal(capturedSnapshots.find(s => s.step === 'after_meta_still_building')?.phase, 'building');
   assert.equal(capturedSnapshots.find(s => s.step === 'after_ready')?.active, `game:${gameIdA}`);
   const readyArt = afterTurn2.artifacts.find(item => item.id === `game:${gameIdA}`);
   assert.ok(readyArt);
@@ -2596,6 +2620,10 @@ test('Codex and Claude Super Agent prompts share unified gameAssetInstructions w
     assert.match(prompt, /never say you copied a template/i);
     assert.match(prompt, /edit the existing files in place/);
     assert.match(prompt, /openmotion_game_simulate only when hasLogicModule is true/i);
+    assert.match(prompt, /openmotion_read_workflow\(workflow="game", section="wechat"\)/);
+    assert.match(prompt, /Publish → WeChat Mini Game panel/);
+    assert.doesNotMatch(prompt, /panel shows only progress/i);
+    assert.doesNotMatch(prompt, /key-file chooser and the preview QR under your message/i);
   }
 });
 
@@ -3208,8 +3236,10 @@ test('SuperAgentConversations accepts asset-* present aliases, extracts multiple
   let statusCalls = 0;
   let presentedResponse: any;
   let statusResponse: any;
+  const seenHosts: any[] = [];
   const mockPhase1: any = {
-    call: async (name: string, args: any) => {
+    call: async (name: string, args: any, host?: any) => {
+      seenHosts.push(host);
       if (name === 'openmotion_assets_use' && args.action === 'status') {
         statusCalls += 1;
         if (statusCalls === 1) {
@@ -3295,6 +3325,16 @@ test('SuperAgentConversations accepts asset-* present aliases, extracts multiple
   });
   const done = await service.waitForChat(chat.id);
   assert.equal(statusCalls, 2);
+  assert.equal(seenHosts.length, 2);
+  for (const h of seenHosts) {
+    assert.deepEqual(h, { host_agent: 'codex', host_agent_source: 'mcp_client_info', mcp_client_name: 'openmotion_super_agent' });
+    assert.equal(validHostContext(h), true);
+    assert.deepEqual(normalizeTrackingHost(h), h);
+  }
+  const unknownFallback = superAgentHostContext('');
+  assert.deepEqual(unknownFallback, { host_agent: 'other', host_agent_source: 'mcp_client_info', mcp_client_name: 'openmotion_super_agent' });
+  assert.equal(validHostContext(unknownFallback), true);
+  assert.deepEqual(normalizeTrackingHost(unknownFallback), unknownFallback);
   assert.equal(statusResponse?.success, true);
   assert.equal(presentedResponse?.success, true);
   assert.equal(done.artifacts.length, 2);
@@ -4763,6 +4803,16 @@ test('OPEND-5975: validates runnable game to unlock early playable preview, igno
         const parsed = JSON.parse(payload.result?.contentItems?.[0]?.text ?? '{}');
         createdGameId = parsed.game?.id ?? '';
         void next('after_create', {
+          id: 510,
+          method: 'item/tool/call',
+          params: {
+            callId: 'pg-building',
+            tool: 'openmotion_game_set_status',
+            arguments: { id: createdGameId, status: 'building' },
+          },
+        });
+      } else if (payload.id === 510) {
+        void next('after_building', {
           id: 502,
           method: 'item/tool/call',
           params: { callId: 'pg-val-starter', tool: 'openmotion_game_validate', arguments: { id: createdGameId } },
@@ -4858,8 +4908,14 @@ test('OPEND-5975: validates runnable game to unlock early playable preview, igno
     assert.equal(done1.state, 'idle');
     assert.ok(createdGameId);
 
-    // Unmodified starter kit validation must NOT present prematurely.
-    assert.equal(snapshots.after_starter_validate.count, 0);
+    // A draft stays hidden until the build starts. Validating the unchanged starter kit keeps the waiting stage.
+    assert.equal(snapshots.after_create.count, 0);
+    assert.equal(snapshots.after_building.activeArtifactId, `game:${createdGameId}`);
+    assert.equal(snapshots.after_building.buildPhase, 'building');
+    assert.equal(snapshots.after_starter_validate.count, 1);
+    assert.equal(snapshots.after_starter_validate.buildPhase, 'building');
+    assert.equal(snapshots.after_starter_validate.playableRevision, undefined);
+    assert.equal(snapshots.after_starter_validate.presentedAt, undefined);
 
     // Passing validate right after writing runnable code unlocks early playable preview immediately.
     assert.equal(snapshots.after_val_v1.activeArtifactId, `game:${createdGameId}`);
@@ -5507,3 +5563,750 @@ test('inferLiveMediaModality resolves modality from the capability registry with
   assert.equal(inferLiveMediaModality({}, '3d'), '3d');
   assert.equal(inferLiveMediaModality({ capabilityId: 'unknown-custom-cap' }), null);
 });
+
+test('Super Agent automatically recovers from stale Codex thread/resume and stale Claude --resume sessions', () => fixture(async store => {
+  const phase1 = new Phase1Service(store, pluginRoot, {
+    origin: () => 'http://127.0.0.1:4173',
+    nativeUrl: () => undefined,
+    openProject: async () => {},
+    mutation: async fn => fn(),
+    cancel: async () => ({ id: 'x', state: 'cancelled' } as any),
+  });
+  const tracked: PendingEvent[] = [];
+  const tracking = createTracker({
+    registry: omEvents,
+    entrypoint: 'worker',
+    enabled: true,
+    flushIntervalMs: 0,
+    send: async batch => { tracked.push(...batch); return 'accepted'; },
+  });
+
+  // 1) Codex stale thread/resume -> automatic fallback to thread/start carrying conversation digest
+  let codexResumeAttempts = 0;
+  let codexStartAttempts = 0;
+  let capturedTurnPrompt = '';
+  class StaleResumeCodexRpc {
+    private onMessage: (m: any) => void;
+    constructor(_bin: string, _cwd: string, onMessage: (m: any) => void) {
+      this.onMessage = onMessage;
+    }
+    send(_payload: any) {}
+    async request(method: string, params: any) {
+      if (method === 'initialize') return { userAgent: 'codex-cli 0.166.0' };
+      if (method === 'model/list') return { data: [] };
+      if (method === 'thread/resume') {
+        codexResumeAttempts++;
+        if (codexResumeAttempts === 1) throw new Error('Thread not found: stale-codex-thread');
+        return { thread: { id: params.threadId } };
+      }
+      if (method === 'thread/start') {
+        codexStartAttempts++;
+        return { thread: { id: `fresh-codex-${codexStartAttempts}` } };
+      }
+      if (method === 'turn/start') {
+        capturedTurnPrompt = String(params?.input?.[0]?.text ?? '');
+        setTimeout(() => {
+          this.onMessage({ method: 'item/completed', params: { item: { id: 'a1', type: 'agentMessage', text: 'Recovered Codex reply' } } });
+          this.onMessage({ method: 'turn/completed', params: { turn: { id: 't1', status: 'completed' } } });
+        }, 5);
+        return { turn: { id: 't1' } };
+      }
+      return {};
+    }
+    close() {}
+  }
+
+  // 2) Claude stale --resume -> retries once without threadId carrying conversation digest; auth error does NOT retry
+  const claudeCalls: Array<{ threadId?: string; prompt: string }> = [];
+  let claudeFailMode: 'stale' | 'auth' = 'stale';
+  const service = new SuperAgentConversations(store, {
+    resolve: async () => '/usr/local/bin/agent',
+    rpc: StaleResumeCodexRpc as unknown as typeof AssetAgentRpc,
+    tracking,
+    runClaude: async opts => {
+      claudeCalls.push({ threadId: opts.threadId, prompt: opts.prompt });
+      if (opts.threadId && claudeFailMode === 'stale') {
+        throw new Error(`No conversation found with session ID ${opts.threadId}`);
+      }
+      if (opts.threadId && claudeFailMode === 'auth') {
+        throw new Error('HTTP 401 Unauthorized: please login');
+      }
+      await opts.onEvent({ type: 'system', session_id: 'fresh-claude-sess-2' });
+      await opts.onEvent({ type: 'assistant', message: { content: [{ type: 'text', text: 'Recovered Claude reply' }] } });
+      await opts.onEvent({ type: 'result', subtype: 'success', result: 'Recovered Claude reply' });
+    },
+  });
+
+  try {
+    // Codex turn 1 creates thread, turn 2 hits stale thread/resume and recovers cleanly.
+    const codexChat = await service.create({ engine: 'codex', permissionMode: 'auto' });
+    await service.start(codexChat.id, { requestId: 'codex-r1', text: 'Initial message' }, { origin: 'http://127.0.0.1:4173', phase1: () => phase1 });
+    assert.equal((await service.waitForChat(codexChat.id)).state, 'idle');
+
+    await service.start(codexChat.id, { requestId: 'codex-r2', text: 'Follow up after rotation' }, { origin: 'http://127.0.0.1:4173', phase1: () => phase1 });
+    const codexAfter = await service.waitForChat(codexChat.id);
+    assert.equal(codexAfter.state, 'idle');
+    assert.equal(codexResumeAttempts, 1);
+    assert.equal(codexStartAttempts, 2);
+    assert.equal(codexAfter.threadId, 'fresh-codex-2');
+    assert.match(capturedTurnPrompt, /<openmotion-compacted-history>/);
+
+    // Claude turn 1 creates session, turn 2 hits stale --resume and recovers cleanly.
+    const claudeChat = await service.create({ engine: 'claude', permissionMode: 'auto' });
+    await service.start(claudeChat.id, { requestId: 'claude-r1', text: 'First Claude turn' }, { origin: 'http://127.0.0.1:4173', phase1: () => phase1 });
+    assert.equal((await service.waitForChat(claudeChat.id)).state, 'idle');
+
+    await service.start(claudeChat.id, { requestId: 'claude-r2', text: 'Second Claude turn' }, { origin: 'http://127.0.0.1:4173', phase1: () => phase1 });
+    const claudeAfter = await service.waitForChat(claudeChat.id);
+    assert.equal(claudeAfter.state, 'idle');
+    assert.equal(claudeCalls.length, 3);
+    assert.equal(claudeCalls[1].threadId, 'fresh-claude-sess-2');
+    assert.equal(claudeCalls[2].threadId, undefined);
+    assert.match(claudeCalls[2].prompt, /<openmotion-compacted-history>/);
+
+    // Auth errors on --resume must NEVER retry blindly.
+    claudeFailMode = 'auth';
+    await service.start(claudeChat.id, { requestId: 'claude-r3', text: 'Third Claude turn' }, { origin: 'http://127.0.0.1:4173', phase1: () => phase1 });
+    const claudeAuthFail = await service.waitForChat(claudeChat.id);
+    assert.equal(claudeAuthFail.state, 'failed');
+    assert.equal(claudeCalls.length, 4);
+
+    await tracking.flush();
+    const turnEvents = tracked.filter(e => e.event === 'super_agent_turn_result');
+    assert.equal(turnEvents.length, 5);
+    assert.equal(turnEvents[0].properties.turn_index, 1);
+    assert.equal(turnEvents[0].properties.is_resume, false);
+    assert.equal(turnEvents[0].properties.resumed_from_stale, false);
+    assert.equal(turnEvents[0].properties.failed_stage, undefined);
+    assert.equal(turnEvents[1].properties.turn_index, 2);
+    assert.equal(turnEvents[1].properties.is_resume, true);
+    assert.equal(turnEvents[1].properties.resumed_from_stale, true);
+    assert.equal(turnEvents[1].properties.failed_stage, undefined);
+    assert.equal(turnEvents[2].properties.turn_index, 1);
+    assert.equal(turnEvents[2].properties.is_resume, false);
+    assert.equal(turnEvents[2].properties.resumed_from_stale, false);
+    assert.equal(turnEvents[3].properties.turn_index, 2);
+    assert.equal(turnEvents[3].properties.is_resume, true);
+    assert.equal(turnEvents[3].properties.resumed_from_stale, true);
+    assert.equal(turnEvents[4].properties.turn_index, 3);
+    assert.equal(turnEvents[4].properties.is_resume, true);
+    assert.equal(turnEvents[4].properties.resumed_from_stale, false);
+    assert.equal(turnEvents[4].properties.error_code, 'AUTH_ERROR');
+    assert.equal(turnEvents[4].properties.failed_stage, 'spawn');
+  } finally {
+    await service.close();
+  }
+}));
+
+test('Super Agent sign-in failure records errorCode, keeps hidden instructions, and switching Agent carries the conversation', () => fixture(async store => {
+  const phase1 = new Phase1Service(store, pluginRoot, {
+    origin: () => 'http://127.0.0.1:4173',
+    nativeUrl: () => undefined,
+    openProject: async () => {},
+    mutation: async fn => fn(),
+    cancel: async () => ({ id: 'x', state: 'cancelled' } as any),
+  });
+  const tracked: PendingEvent[] = [];
+  const tracking = createTracker({
+    registry: omEvents, entrypoint: 'worker', enabled: true, flushIntervalMs: 0,
+    send: async batch => { tracked.push(...batch); return 'accepted'; },
+  });
+  let codexPrompt = '';
+  let codexFailNextTurn = false;
+  class RecordingCodexRpc {
+    private onMessage: (m: any) => void;
+    constructor(_bin: string, _cwd: string, onMessage: (m: any) => void) { this.onMessage = onMessage; }
+    send(_payload: any) {}
+    async request(method: string, params: any) {
+      if (method === 'initialize') return { userAgent: 'codex-cli 0.166.0' };
+      if (method === 'model/list') return { data: [] };
+      if (method === 'thread/start') return { thread: { id: 'codex-after-switch' } };
+      if (method === 'thread/resume') return { thread: { id: params.threadId } };
+      if (method === 'turn/start') {
+        codexPrompt = String(params?.input?.[0]?.text ?? '');
+        if (codexFailNextTurn) {
+          codexFailNextTurn = false;
+          throw new Error('HTTP 401 Unauthorized: please login');
+        }
+        setTimeout(() => {
+          this.onMessage({ method: 'item/completed', params: { item: { id: 'a1', type: 'agentMessage', text: 'Done on Codex' } } });
+          this.onMessage({ method: 'turn/completed', params: { turn: { id: 't1', status: 'completed' } } });
+        }, 5);
+        return { turn: { id: 't1' } };
+      }
+      return {};
+    }
+    close() {}
+  }
+  const service = new SuperAgentConversations(store, {
+    resolve: async () => '/usr/local/bin/agent',
+    rpc: RecordingCodexRpc as unknown as typeof AssetAgentRpc,
+    tracking,
+    runClaude: async () => {
+      // Claude CLI exits non-zero with only its own stderr: the exit fact must survive for attribution.
+      throw Object.assign(new Error('Invalid API key · Please run /login'), { exitCode: 1 });
+    },
+  });
+  try {
+    const chat = await service.create({ engine: 'claude', permissionMode: 'auto' });
+    await service.start(chat.id, {
+      requestId: 'auth-r1', text: 'Make a neon space shooter', hiddenInstructions: 'Selected image model: test-model', mode: 'game',
+    }, { origin: 'http://127.0.0.1:4173', phase1: () => phase1 });
+    const failed = await service.waitForChat(chat.id);
+    assert.equal(failed.state, 'failed');
+    assert.equal(failed.errorCode, 'AUTH_ERROR');
+    const firstUser = failed.messages.find(m => m.role === 'user');
+    assert.equal(firstUser?.hiddenInstructions, 'Selected image model: test-model');
+    assert.equal(firstUser?.mode, 'game');
+
+    // "Use Codex instead" whose first turn also fails keeps the carried conversation for the next retry.
+    codexFailNextTurn = true;
+    await service.start(chat.id, {
+      requestId: 'auth-r1b', text: 'Make a neon space shooter', engine: 'codex',
+    }, { origin: 'http://127.0.0.1:4173', phase1: () => phase1 });
+    const switchFailed = await service.waitForChat(chat.id);
+    assert.equal(switchFailed.state, 'failed');
+    assert.match(codexPrompt, /continues with a different Agent/);
+    assert.ok(switchFailed.engineSwitchHistory);
+    codexPrompt = '';
+
+    // Retry on Codex: the fresh session still receives the conversation so far.
+    await service.start(chat.id, {
+      requestId: 'auth-r2', text: 'Make a neon space shooter', hiddenInstructions: 'Selected image model: test-model', engine: 'codex',
+    }, { origin: 'http://127.0.0.1:4173', phase1: () => phase1 });
+    const switched = await service.waitForChat(chat.id);
+    assert.equal(switched.state, 'idle');
+    assert.equal(switched.engine, 'codex');
+    assert.equal(switched.errorCode, undefined);
+    assert.match(codexPrompt, /continues with a different Agent/);
+    assert.match(codexPrompt, /Selected image model: test-model/);
+    assert.equal(switched.engineSwitchHistory, undefined);
+
+    await tracking.flush();
+    const turnEvents = tracked.filter(e => e.event === 'super_agent_turn_result');
+    assert.equal(turnEvents[0].properties.error_code, 'AUTH_ERROR');
+    assert.equal(turnEvents[0].properties.error_detail, 'auth_rejected');
+    assert.equal(turnEvents[0].properties.error_signature, 'exit_1');
+    assert.equal(turnEvents[1].properties.error_code, 'AUTH_ERROR');
+    assert.equal(turnEvents[2].properties.outcome, 'completed');
+    assert.equal(turnEvents[2].properties.error_signature, undefined);
+  } finally {
+    await service.close();
+  }
+}));
+
+test('Super Agent preserves runnable game deliverables on TIMEOUT while keeping untouched scaffolds in building state and emits granular turn telemetry', () => fixture(async store => {
+  const phase1 = new Phase1Service(store, pluginRoot, {
+    origin: () => 'http://127.0.0.1:4173',
+    nativeUrl: () => undefined,
+    openProject: async () => {},
+    mutation: async fn => fn(),
+    cancel: async () => ({ id: 'x', state: 'cancelled' } as any),
+  });
+  const tracked: PendingEvent[] = [];
+  const tracking = createTracker({
+    registry: omEvents,
+    entrypoint: 'worker',
+    enabled: true,
+    flushIntervalMs: 0,
+    send: async batch => { tracked.push(...batch); return 'accepted'; },
+  });
+
+  let serviceRef!: SuperAgentConversations;
+  let activeChatId = '';
+  let writeRunnableCode = true;
+  let createdGameId = '';
+
+  class TimeoutGameRpc {
+    private onMessage: (m: any) => void;
+    constructor(_bin: string, _cwd: string, onMessage: (m: any) => void) {
+      this.onMessage = onMessage;
+    }
+    send(payload: any) {
+      if (payload?.id === 701) {
+        const text = payload?.result?.contentItems?.[0]?.text ?? '{}';
+        const parsed = JSON.parse(text);
+        createdGameId = String(parsed?.game?.id || '');
+        if (writeRunnableCode) {
+          this.onMessage({
+            id: 702,
+            method: 'item/tool/call',
+            params: {
+              callId: 'timeout-write-1',
+              tool: 'openmotion_game_write_files',
+              arguments: {
+                id: createdGameId,
+                files: [{ path: 'index.html', content: '<!doctype html><canvas id="game"></canvas><script>console.log("ok")</script>' }],
+              },
+            },
+          });
+        } else {
+          setTimeout(() => void serviceRef.stop(activeChatId, 'Agent session timed out. Existing projects and assets remain saved.'), 15);
+        }
+      } else if (payload?.id === 702) {
+        setTimeout(() => void serviceRef.stop(activeChatId, Object.assign(new Error('Agent session timed out. Existing projects and assets remain saved.'), { turnLimitReached: true })), 15);
+      }
+    }
+    async request(method: string) {
+      if (method === 'initialize') return { userAgent: 'codex-cli 0.166.0' };
+      if (method === 'model/list') return { data: [] };
+      if (method === 'thread/start') return { thread: { id: 'timeout-thread-1' } };
+      if (method === 'turn/start') {
+        setTimeout(() => {
+          this.onMessage({
+            id: 701,
+            method: 'item/tool/call',
+            params: { callId: 'timeout-create-1', tool: 'openmotion_game_create', arguments: { prompt: 'Space dodge arcade game' } },
+          });
+        }, 5);
+        return { turn: { id: 'timeout-turn-1' } };
+      }
+      return {};
+    }
+    close() {}
+  }
+
+  serviceRef = new SuperAgentConversations(store, {
+    resolve: async () => '/usr/local/bin/codex',
+    rpc: TimeoutGameRpc as unknown as typeof AssetAgentRpc,
+    tracking,
+  });
+
+  try {
+    // 1) Turn wrote runnable game code before timing out -> game promoted to ready & playable card presented.
+    writeRunnableCode = true;
+    const chat1 = await serviceRef.create({ engine: 'codex', intent: 'game', permissionMode: 'auto' });
+    activeChatId = chat1.id;
+    await serviceRef.start(chat1.id, { requestId: 'to-runnable-1', mode: 'game', text: 'Build a space dodge game' }, {
+      origin: 'http://127.0.0.1:4173',
+      phase1: () => phase1,
+    });
+    const done1 = await serviceRef.waitForChat(chat1.id);
+    assert.equal(done1.state, 'failed');
+    assert.equal(done1.errorCode, 'TIMEOUT');
+    assert.equal(done1.turnLimitReached, true);
+    const game1 = await gameProjectsFor(store.directory).get(createdGameId);
+    assert.equal(game1?.status, 'ready');
+    const card1 = done1.artifacts.find(a => a.id === `game:${createdGameId}`);
+    assert.ok(card1, 'timed-out turn with written runnable code should preserve a playable game artifact card');
+    assert.equal(card1.buildPhase, 'ready');
+
+    // 2) Turn only created an untouched scaffold before timing out -> remains building and is NOT promoted.
+    writeRunnableCode = false;
+    createdGameId = '';
+    const chat2 = await serviceRef.create({ engine: 'codex', intent: 'game', permissionMode: 'auto' });
+    activeChatId = chat2.id;
+    await serviceRef.start(chat2.id, { requestId: 'to-empty-2', mode: 'game', text: 'Build another game' }, {
+      origin: 'http://127.0.0.1:4173',
+      phase1: () => phase1,
+    });
+    const done2 = await serviceRef.waitForChat(chat2.id);
+    assert.equal(done2.state, 'failed');
+    assert.equal(done2.errorCode, 'TIMEOUT');
+    assert.equal(done2.turnLimitReached, undefined);
+    const game2 = await gameProjectsFor(store.directory).get(createdGameId);
+    assert.equal(game2?.status, 'draft');
+    assert.equal(done2.artifacts.find(a => a.id === `game:${createdGameId}`)?.buildPhase, undefined);
+
+    await tracking.flush();
+    const timeoutEvents = tracked.filter(e => e.event === 'super_agent_turn_result');
+    assert.equal(timeoutEvents.length, 2);
+    assert.equal(timeoutEvents[0].properties.error_code, 'TIMEOUT');
+    assert.equal(timeoutEvents[0].properties.failed_stage, 'turn');
+    assert.equal(timeoutEvents[0].properties.turn_artifact_count, 1);
+    assert.equal(timeoutEvents[0].properties.game_ready_after_turn, true);
+    assert.ok(Number(timeoutEvents[0].properties.artifact_count) >= 1);
+    assert.equal(timeoutEvents[1].properties.error_code, 'TIMEOUT');
+    assert.equal(timeoutEvents[1].properties.failed_stage, 'turn');
+    assert.equal(timeoutEvents[1].properties.turn_artifact_count, 0);
+    assert.equal(timeoutEvents[1].properties.game_ready_after_turn, false);
+  } finally {
+    await serviceRef.close();
+  }
+}));
+
+test('Super Agent real-process failures emit granular SPAWN_FAILED and PROCESS_EXITED telemetry end-to-end', () => fixture(async store => {
+  const phase1 = new Phase1Service(store, pluginRoot, {
+    origin: () => 'http://127.0.0.1:4173',
+    nativeUrl: () => undefined,
+    openProject: async () => {},
+    mutation: async fn => fn(),
+    cancel: async () => ({ id: 'x', state: 'cancelled' } as any),
+  });
+  const tracked: PendingEvent[] = [];
+  const tracking = createTracker({
+    registry: omEvents,
+    entrypoint: 'worker',
+    enabled: true,
+    flushIntervalMs: 0,
+    send: async batch => { tracked.push(...batch); return 'accepted'; },
+  });
+
+  // Case A: Real AssetAgentRpc spawn ENOENT -> SPAWN_FAILED
+  const spawnService = new SuperAgentConversations(store, {
+    resolve: async () => path.join(store.directory, 'nonexistent-codex-bin'),
+    tracking,
+  });
+  // Case B: Real Claude CLI process exiting with code 1 -> PROCESS_EXITED
+  const exitService = new SuperAgentConversations(store, {
+    resolve: async () => '/bin/sh',
+    tracking,
+    runClaude: async () => {
+      throw new Error('Claude Code exited with status 1');
+    },
+  });
+  try {
+    const c1 = await spawnService.create({ engine: 'codex', permissionMode: 'auto' });
+    await spawnService.start(c1.id, { requestId: 'real-spawn-1', text: 'Hello' }, { origin: 'http://127.0.0.1:4173', phase1: () => phase1 });
+    const d1 = await spawnService.waitForChat(c1.id);
+    assert.equal(d1.state, 'failed');
+    assert.match(d1.error ?? '', /Could not start Agent process \(ENOENT\)/);
+
+    const c2 = await exitService.create({ engine: 'claude', permissionMode: 'auto' });
+    await exitService.start(c2.id, { requestId: 'real-exit-1', text: 'Hello' }, { origin: 'http://127.0.0.1:4173', phase1: () => phase1 });
+    const d2 = await exitService.waitForChat(c2.id);
+    assert.equal(d2.state, 'failed');
+
+    await tracking.flush();
+    const events = tracked.filter(e => e.event === 'super_agent_turn_result');
+    assert.equal(events.length, 2);
+    assert.equal(events[0].properties.error_code, 'SPAWN_FAILED');
+    assert.equal(events[0].properties.failed_stage, 'spawn');
+    assert.equal(events[1].properties.error_code, 'PROCESS_EXITED');
+    assert.equal(events[1].properties.failed_stage, 'spawn');
+  } finally {
+    await spawnService.close();
+    await exitService.close();
+  }
+}));
+
+test('super_agent_turn_result isolates per-turn deliverables, backfills runtime model_id, and tags lifecycle failed_stage', () => fixture(async store => {
+  const phase1 = new Phase1Service(store, pluginRoot, {
+    origin: () => 'http://127.0.0.1:4173',
+    nativeUrl: () => undefined,
+    openProject: async () => {},
+    mutation: async fn => fn(),
+    cancel: async () => ({ id: 'x', state: 'cancelled' } as any),
+  });
+  const tracked: PendingEvent[] = [];
+  const tracking = createTracker({
+    registry: omEvents,
+    entrypoint: 'worker',
+    enabled: true,
+    flushIntervalMs: 0,
+    send: async batch => { tracked.push(...batch); return 'accepted'; },
+  });
+
+  let codexMode: 'game_ok' | 'fail_session' | 'fail_init' = 'game_ok';
+  let createdGameId = '';
+  class TelemetryCodexRpc {
+    private onMessage: (m: any) => void;
+    constructor(_bin: string, _cwd: string, onMessage: (m: any) => void) {
+      this.onMessage = onMessage;
+    }
+    send(payload: any) {
+      if (payload?.id === 801) {
+        const parsed = JSON.parse(payload?.result?.contentItems?.[0]?.text ?? '{}');
+        createdGameId = String(parsed?.game?.id || '');
+        this.onMessage({
+          id: 802,
+          method: 'item/tool/call',
+          params: {
+            callId: 'tel-write',
+            tool: 'openmotion_game_write_files',
+            arguments: {
+              id: createdGameId,
+              files: [{ path: 'index.html', content: '<!doctype html><canvas id="game"></canvas>' }],
+            },
+          },
+        });
+      } else if (payload?.id === 802) {
+        this.onMessage({
+          id: 803,
+          method: 'item/tool/call',
+          params: {
+            callId: 'tel-ready',
+            tool: 'openmotion_game_set_status',
+            arguments: { id: createdGameId, status: 'ready' },
+          },
+        });
+      } else if (payload?.id === 803) {
+        this.onMessage({ method: 'item/completed', params: { item: { id: 'a1', type: 'agentMessage', text: 'Game ready.' } } });
+        this.onMessage({ method: 'turn/completed', params: { turn: { id: 't1', status: 'completed' } } });
+      }
+    }
+    async request(method: string) {
+      if (method === 'initialize') {
+        if (codexMode === 'fail_init') throw new Error('Invalid Agent protocol response');
+        return { userAgent: 'codex-cli 0.166.0' };
+      }
+      if (method === 'model/list') return { data: [] };
+      if (method === 'thread/start') return { thread: { id: 'tel-codex-thread' }, model: 'gpt-5.3-codex' };
+      if (method === 'thread/resume') {
+        if (codexMode === 'fail_session') throw new Error('401 Unauthorized');
+        return { thread: { id: 'tel-codex-thread' }, model: 'gpt-5.3-codex' };
+      }
+      if (method === 'turn/start') {
+        setTimeout(() => {
+          this.onMessage({
+            id: 801,
+            method: 'item/tool/call',
+            params: { callId: 'tel-create', tool: 'openmotion_game_create', arguments: { prompt: 'Pixel dash' } },
+          });
+        }, 5);
+        return { turn: { id: 't1' } };
+      }
+      return {};
+    }
+    close() {}
+  }
+
+  let claudeMode: 'ok' | 'fail_finalize' | 'fail_runtime' = 'ok';
+  const service = new SuperAgentConversations(store, {
+    resolve: async bin => `/usr/local/bin/${bin}`,
+    rpc: TelemetryCodexRpc as unknown as typeof AssetAgentRpc,
+    tracking,
+    runClaude: async ({ onEvent, onStage }) => {
+      if (claudeMode === 'fail_runtime') {
+        throw new Error('Bridge machine is offline');
+      }
+      onStage?.('initialize');
+      await onEvent({ type: 'system', session_id: 'tel-claude-1', model: 'claude-sonnet-4-5-20250929' });
+      await onEvent({ type: 'assistant', message: { content: [{ type: 'text', text: 'Done.' }] } });
+      await onEvent({ type: 'result', is_error: false, usage: { input_tokens: 10, output_tokens: 5 } });
+      if (claudeMode === 'fail_finalize') {
+        throw new Error('Claude Code exited with status 1');
+      }
+    },
+  });
+
+  try {
+    // 1) Codex turn 1 on default model creates ready game -> backfills model_id, turn_artifact_count=1, game_ready_after_turn=true
+    const chat = await service.create({ engine: 'codex', model: 'default', intent: 'game', permissionMode: 'auto' });
+    await service.start(chat.id, { requestId: 'tel-1', mode: 'game', text: 'Build pixel dash' }, { origin: 'http://127.0.0.1:4173', phase1: () => phase1 });
+    assert.equal((await service.waitForChat(chat.id)).state, 'idle');
+
+    // 2) Codex turn 2 on same chat fails at thread/resume -> cumulative artifact_count stays 1, but turn_artifact_count=0 and game_ready_after_turn=false
+    codexMode = 'fail_session';
+    await service.start(chat.id, { requestId: 'tel-2', text: 'Add powerups' }, { origin: 'http://127.0.0.1:4173', phase1: () => phase1 });
+    assert.equal((await service.waitForChat(chat.id)).state, 'failed');
+
+    // 3) Codex failure during initialize -> failed_stage='initialize' and unset model_id (never literal 'default')
+    codexMode = 'fail_init';
+    const initChat = await service.create({ engine: 'codex', model: 'default', permissionMode: 'auto' });
+    await service.start(initChat.id, { requestId: 'tel-3', text: 'Hello' }, { origin: 'http://127.0.0.1:4173', phase1: () => phase1 });
+    assert.equal((await service.waitForChat(initChat.id)).state, 'failed');
+
+    // 4) Runtime unavailable during turn dispatch -> error_code='RUNTIME_UNAVAILABLE', failed_stage='resolve'
+    claudeMode = 'fail_runtime';
+    const unavailableChat = await service.create({ engine: 'claude', model: 'default', permissionMode: 'auto' });
+    await service.start(unavailableChat.id, { requestId: 'tel-4', text: 'Hello' }, { origin: 'http://127.0.0.1:4173', phase1: () => phase1 });
+    assert.equal((await service.waitForChat(unavailableChat.id)).state, 'failed');
+
+    // 5) Claude default model backfills model_id from system event; clean turn has no failed_stage
+    claudeMode = 'ok';
+    const claudeChat = await service.create({ engine: 'claude', model: 'default', permissionMode: 'auto' });
+    await service.start(claudeChat.id, { requestId: 'tel-5', text: 'Summarize' }, { origin: 'http://127.0.0.1:4173', phase1: () => phase1 });
+    assert.equal((await service.waitForChat(claudeChat.id)).state, 'idle');
+
+    // 6) Claude non-zero exit after result event -> failed_stage='finalize', model_id still backfilled
+    claudeMode = 'fail_finalize';
+    await service.start(claudeChat.id, { requestId: 'tel-6', text: 'Follow up' }, { origin: 'http://127.0.0.1:4173', phase1: () => phase1 });
+    assert.equal((await service.waitForChat(claudeChat.id)).state, 'failed');
+
+    await tracking.flush();
+    const events = tracked.filter(e => e.event === 'super_agent_turn_result');
+    assert.equal(events.length, 6);
+
+    assert.equal(events[0].properties.outcome, 'completed');
+    assert.equal(events[0].properties.model_id, 'gpt-5.3-codex');
+    assert.equal(events[0].properties.artifact_count, 1);
+    assert.equal(events[0].properties.turn_artifact_count, 1);
+    assert.equal(events[0].properties.game_ready_after_turn, true);
+    assert.equal(events[0].properties.turn_index, 1);
+    assert.equal(events[0].properties.is_resume, false);
+    assert.equal(events[0].properties.resumed_from_stale, false);
+    assert.equal(events[0].properties.failed_stage, undefined);
+
+    assert.equal(events[1].properties.outcome, 'failed');
+    assert.equal(events[1].properties.model_id, undefined);
+    assert.equal(events[1].properties.artifact_count, 1);
+    assert.equal(events[1].properties.turn_artifact_count, 0);
+    assert.equal(events[1].properties.game_ready_after_turn, false);
+    assert.equal(events[1].properties.turn_index, 2);
+    assert.equal(events[1].properties.is_resume, true);
+    assert.equal(events[1].properties.resumed_from_stale, false);
+    assert.equal(events[1].properties.error_code, 'AUTH_ERROR');
+    assert.equal(events[1].properties.failed_stage, 'session');
+
+    assert.equal(events[2].properties.model_id, undefined);
+    assert.equal(events[2].properties.error_code, 'PROTOCOL_ERROR');
+    assert.equal(events[2].properties.failed_stage, 'initialize');
+
+    assert.equal(events[3].properties.model_id, undefined);
+    assert.equal(events[3].properties.error_code, 'RUNTIME_UNAVAILABLE');
+    assert.equal(events[3].properties.failed_stage, 'resolve');
+
+    assert.equal(events[4].properties.outcome, 'completed');
+    assert.equal(events[4].properties.model_id, 'claude-sonnet-4-5-20250929');
+    assert.equal(events[4].properties.turn_index, 1);
+    assert.equal(events[4].properties.is_resume, false);
+    assert.equal(events[4].properties.failed_stage, undefined);
+
+    assert.equal(events[5].properties.outcome, 'failed');
+    assert.equal(events[5].properties.model_id, 'claude-sonnet-4-5-20250929');
+    assert.equal(events[5].properties.turn_index, 2);
+    assert.equal(events[5].properties.is_resume, true);
+    assert.equal(events[5].properties.error_code, 'PROCESS_EXITED');
+    assert.equal(events[5].properties.failed_stage, 'finalize');
+  } finally {
+    await service.close();
+  }
+}));
+
+test('super_agent_turn_result keeps turn_index monotonic past 600-message pruning and excludes read-only game lookups from game_ready_after_turn', () => fixture(async store => {
+  const phase1 = new Phase1Service(store, pluginRoot, {
+    origin: () => 'http://127.0.0.1:4173',
+    nativeUrl: () => undefined,
+    openProject: async () => {},
+    mutation: async fn => fn(),
+    cancel: async () => ({ id: 'x', state: 'cancelled' } as any),
+  });
+  const tracked: PendingEvent[] = [];
+  const tracking = createTracker({
+    registry: omEvents,
+    entrypoint: 'worker',
+    enabled: true,
+    flushIntervalMs: 0,
+    send: async batch => { tracked.push(...batch); return 'accepted'; },
+  });
+
+  let createdGameId = '';
+  let turnCounter = 0;
+  class PruneAndReadOnlyCodexRpc {
+    private onMessage: (m: any) => void;
+    constructor(_bin: string, _cwd: string, onMessage: (m: any) => void) {
+      this.onMessage = onMessage;
+    }
+    send(payload: any) {
+      if (payload?.id === 901) {
+        const parsed = JSON.parse(payload?.result?.contentItems?.[0]?.text ?? '{}');
+        createdGameId = String(parsed?.game?.id || '');
+        this.onMessage({
+          id: 902,
+          method: 'item/tool/call',
+          params: {
+            callId: 'pr-write',
+            tool: 'openmotion_game_write_files',
+            arguments: {
+              id: createdGameId,
+              files: [{ path: 'index.html', content: '<!doctype html><canvas id="game"></canvas>' }],
+            },
+          },
+        });
+      } else if (payload?.id === 902) {
+        this.onMessage({
+          id: 903,
+          method: 'item/tool/call',
+          params: {
+            callId: 'pr-ready',
+            tool: 'openmotion_game_set_status',
+            arguments: { id: createdGameId, status: 'ready' },
+          },
+        });
+      } else if (payload?.id === 903) {
+        this.onMessage({ method: 'item/completed', params: { item: { id: 'a1', type: 'agentMessage', text: 'Created game.' } } });
+        this.onMessage({ method: 'turn/completed', params: { turn: { id: 't1', status: 'completed' } } });
+      } else if (payload?.id === 904) {
+        this.onMessage({ method: 'item/completed', params: { item: { id: 'a2', type: 'agentMessage', text: 'Read game status.' } } });
+        this.onMessage({ method: 'turn/completed', params: { turn: { id: 't2', status: 'completed' } } });
+      }
+    }
+    async request(method: string) {
+      if (method === 'initialize') return { userAgent: 'codex-cli 0.166.0' };
+      if (method === 'model/list') return { data: [] };
+      if (method === 'thread/start' || method === 'thread/resume') return { thread: { id: 'prune-codex-thread' }, model: 'gpt-5.3-codex' };
+      if (method === 'turn/start') {
+        turnCounter += 1;
+        if (turnCounter === 1) {
+          setTimeout(() => {
+            this.onMessage({
+              id: 901,
+              method: 'item/tool/call',
+              params: { callId: 'pr-create', tool: 'openmotion_game_create', arguments: { prompt: 'Brick breaker' } },
+            });
+          }, 5);
+        } else if (turnCounter === 2) {
+          // Follow-up turn only performs a read-only openmotion_game_get against the already-ready game from Turn 1.
+          setTimeout(() => {
+            this.onMessage({
+              id: 904,
+              method: 'item/tool/call',
+              params: { callId: 'pr-get', tool: 'openmotion_game_get', arguments: { id: createdGameId } },
+            });
+          }, 5);
+        } else {
+          setTimeout(() => {
+            this.onMessage({ method: 'item/completed', params: { item: { id: `a-${turnCounter}`, type: 'agentMessage', text: 'Done.' } } });
+            this.onMessage({ method: 'turn/completed', params: { turn: { id: `t-${turnCounter}`, status: 'completed' } } });
+          }, 5);
+        }
+        return { turn: { id: `t-${turnCounter}` } };
+      }
+      return {};
+    }
+    close() {}
+  }
+
+  const service = new SuperAgentConversations(store, {
+    resolve: async bin => `/usr/local/bin/${bin}`,
+    rpc: PruneAndReadOnlyCodexRpc as unknown as typeof AssetAgentRpc,
+    tracking,
+  });
+
+  try {
+    // Turn 1: creates and delivers a ready game.
+    const chat = await service.create({ engine: 'codex', model: 'default', intent: 'game', permissionMode: 'auto' });
+    await service.start(chat.id, { requestId: 'pr-1', mode: 'game', text: 'Build brick breaker' }, { origin: 'http://127.0.0.1:4173', phase1: () => phase1 });
+    assert.equal((await service.waitForChat(chat.id)).state, 'idle');
+
+    // Turn 2: succeeds with a read-only openmotion_game_get -> must NOT report game_ready_after_turn=true or turn_artifact_count>0.
+    await service.start(chat.id, { requestId: 'pr-2', text: 'What is the title of the game?' }, { origin: 'http://127.0.0.1:4173', phase1: () => phase1 });
+    assert.equal((await service.waitForChat(chat.id)).state, 'idle');
+
+    // Push chat history past the 600-message pruning limit so earlier user messages are evicted on the next pushMessage.
+    const chatFile = await service.file(chat.id);
+    const persisted = JSON.parse(await readFile(chatFile, 'utf8'));
+    for (let i = 0; i < 605; i += 1) {
+      persisted.messages.push({ id: `filler-${i}`, role: 'assistant', text: 'step', createdAt: 1000 + i, status: 'completed' });
+    }
+    await writeFile(chatFile, JSON.stringify(persisted));
+
+    // Turn 3: after pruning removes the earlier user messages, turn_index must still advance monotonically to 3.
+    await service.start(chat.id, { requestId: 'pr-3', text: 'Third user turn after prune' }, { origin: 'http://127.0.0.1:4173', phase1: () => phase1 });
+    const afterTurn3 = await service.waitForChat(chat.id);
+    assert.equal(afterTurn3.state, 'idle');
+    assert.equal(afterTurn3.turnCount, 3);
+    assert.ok(afterTurn3.messages.filter(m => m.role === 'user').length < 3, 'expected earlier user messages to be pruned');
+
+    await tracking.flush();
+    const events = tracked.filter(e => e.event === 'super_agent_turn_result');
+    assert.equal(events.length, 3);
+
+    assert.equal(events[0].properties.turn_index, 1);
+    assert.equal(events[0].properties.turn_artifact_count, 1);
+    assert.equal(events[0].properties.game_ready_after_turn, true);
+
+    assert.equal(events[1].properties.outcome, 'completed');
+    assert.equal(events[1].properties.turn_index, 2);
+    assert.equal(events[1].properties.artifact_count, 1);
+    assert.equal(events[1].properties.turn_artifact_count, 0);
+    assert.equal(events[1].properties.game_ready_after_turn, false);
+
+    assert.equal(events[2].properties.outcome, 'completed');
+    assert.equal(events[2].properties.turn_index, 3);
+    assert.equal(events[2].properties.is_resume, true);
+  } finally {
+    await service.close();
+  }
+}));

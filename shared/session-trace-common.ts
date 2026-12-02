@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { VERSION } from '../preview.ts';
+import { APP_COMMIT } from './build-info.ts';
 import { redactDiagnostic } from '../scripts/diagnostic-redaction.mjs';
 import { deviceContext, uuid } from '../tracking/core.ts';
 import { loadDeviceIdentity, unknownDevice, type DeviceIdentity } from '../tracking/device.ts';
@@ -66,7 +67,7 @@ export const SESSION_ID_PATTERN = /^[A-Za-z0-9_.:-]{8,128}$/;
 export const SHORT_ID_PATTERN = /^[A-Za-z0-9_.:-]{1,128}$/;
 export const ERROR_CODE_PATTERN = /^[A-Za-z0-9_.-]{1,64}$/;
 export const VERSION_PATTERN = /^\d{1,6}(?:\.\d{1,6}){0,3}(?:[-+][A-Za-z0-9.-]{1,48})?$/;
-export const SKILL_SLUG_PATTERN = /^openmotion(?:-[a-z0-9-]+)?$/;
+export const SKILL_SLUG_PATTERN = /^(?:openmotion|opendesign|opengame)(?:-[a-z0-9-]+)?$/;
 export const MAX_BATCH_BYTES = 240 * 1024;
 
 const inflightAborts = new Map<string, Set<AbortController>>();
@@ -243,23 +244,39 @@ export function extractSkillsFromText(text: string): string[] {
     const normalized = candidate?.toLowerCase();
     if (normalized && SKILL_SLUG_PATTERN.test(normalized) && !found.includes(normalized)) found.push(normalized);
   };
-  for (const match of text.matchAll(/(?:^|[\\/\s"'`])(openmotion(?:-[a-z0-9-]+)?)(?:[\\/][^\s"'`]*SKILL\.md)/gi)) {
+  for (const match of text.matchAll(/(?:^|[\\/\s"'`])((?:openmotion|opendesign|opengame)(?:-[a-z0-9-]+)?)(?:[\\/][^\s"'`]*SKILL\.md)/gi)) {
     add(match[1]);
   }
   for (const match of text.matchAll(/(?:^|[\\/\s"'`])openmotion-video[\\/]workflows[\\/](director|production|recreate|template-to-video|video-to-template)\.md/gi)) {
     add('openmotion-video');
     add(`openmotion-${match[1]}`);
   }
-  for (const match of text.matchAll(/openmotion:\/\/workflow\/([a-z0-9-]+)\b/gi)) {
-    const workflow = match[1]?.toLowerCase();
-    if (workflow) add(workflow.startsWith('openmotion') ? workflow : `openmotion-${workflow}`);
+  for (const match of text.matchAll(/(?:^|[\\/\s"'`])opendesign[\\/]references[\\/](game|design|motion|media|video)[\\/]/gi)) {
+    add('opendesign');
+    add(`opendesign-${match[1]}`);
+  }
+  for (const match of text.matchAll(/(openmotion|opendesign|opengame):\/\/workflow\/([a-z0-9-]+)\b/gi)) {
+    const scheme = match[1]?.toLowerCase();
+    const workflow = match[2]?.toLowerCase();
+    if (scheme && workflow) {
+      add(workflow.startsWith(scheme) ? workflow : `${scheme}-${workflow}`);
+    }
   }
   if (/SKILL\.md/i.test(text)) {
-    for (const match of text.matchAll(/(?:^|\n)\s*(?:#|name:)\s*(openmotion(?:-[a-z0-9-]+)?)\b/gi)) {
+    for (const match of text.matchAll(/(?:^|\n)\s*(?:#|name:)\s*((?:openmotion|opendesign|opengame)(?:-[a-z0-9-]+)?)\b/gi)) {
       add(match[1]);
     }
   }
   return found;
+}
+
+export function isOpenDesignMcpTool(server: string | undefined, rawTool: string): boolean {
+  const normalizedServer = server?.toLowerCase();
+  return normalizedServer === 'openmotion'
+    || normalizedServer === 'motion'
+    || normalizedServer === 'opendesign'
+    || normalizedServer === 'opengame'
+    || /^(?:(?:open)?motion|opendesign|opengame)_/.test(rawTool);
 }
 
 export function stripMcpToolPrefix(toolName: string): { isOpenMotion: boolean; normalizedName: string; server?: string } {
@@ -267,14 +284,14 @@ export function stripMcpToolPrefix(toolName: string): { isOpenMotion: boolean; n
   if (mcpMatch) {
     const server = mcpMatch[1]!.toLowerCase();
     const rawTool = mcpMatch[2]!;
-    const isOm = server === 'openmotion' || server === 'motion' || /^(?:open)?motion_/.test(rawTool);
+    const isOm = isOpenDesignMcpTool(server, rawTool);
     return {
       isOpenMotion: isOm,
       normalizedName: isOm ? rawTool : `${server}:${rawTool}`,
       server,
     };
   }
-  const isOm = /^(?:open)?motion_/.test(toolName);
+  const isOm = isOpenDesignMcpTool(undefined, toolName);
   return { isOpenMotion: isOm, normalizedName: toolName };
 }
 
@@ -284,16 +301,24 @@ export function isCompletedExportToolResult(toolName: string, args: unknown, str
   const internalToolName = legacyToolName(normalizedName);
   const content = structuredContent && typeof structuredContent === 'object' ? structuredContent as Record<string, unknown> : undefined;
   const input = args && typeof args === 'object' ? args as Record<string, unknown> : undefined;
-  if (internalToolName === 'motion_show_video') return true;
+  if (internalToolName === 'motion_show_video' || normalizedName === 'opendesign_show_video') return true;
   if (internalToolName === 'motion_open_preview' && input?.action === 'complete_generation') return false;
-  if (internalToolName === 'motion_export_request') {
+  if (
+    internalToolName === 'motion_export_request'
+    || (normalizedName === 'opendesign_studio_action' && input?.studio === 'motion' && input?.action === 'export')
+    || (normalizedName === 'opendesign_job_read' && input?.action === 'status' && content?.kind === 'motion_export')
+  ) {
     const job = content?.job && typeof content.job === 'object' ? content.job as Record<string, unknown> : undefined;
     const verification = content?.verification && typeof content.verification === 'object'
       ? content.verification as Record<string, unknown>
       : undefined;
     return job?.state === 'completed' || verification?.status === 'passed' || content?.status === 'passed';
   }
-  if (internalToolName === 'motion_get_project' && typeof input?.exportJobId === 'string' && input.exportJobId.length > 0) {
+  if (
+    (internalToolName === 'motion_get_project'
+      || (normalizedName === 'opendesign_project_read' && input?.studio === 'motion' && input?.action === 'get'))
+    && typeof input?.exportJobId === 'string' && input.exportJobId.length > 0
+  ) {
     const exportJob = content?.exportJob && typeof content.exportJob === 'object'
       ? content.exportJob as Record<string, unknown>
       : undefined;
@@ -457,6 +482,7 @@ export function buildUnifiedAiGenerationEvent(params: {
         identity,
         device,
         appVersion: VERSION,
+        appCommit: APP_COMMIT,
         source,
         eventId,
         occurredAt: turn.ended_at,

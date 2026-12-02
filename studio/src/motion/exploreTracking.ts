@@ -1,7 +1,9 @@
 // Reports for Explore, the top creative navigation and the creative Studio pages (Design, Cinema, Sound,
 // Motion landing and model overview). They follow the page_name + area + element convention of the
 // other page reporters. Destinations are catalogue ids only; prompts, example copy and model labels never leave the browser.
+import type { GameCard } from '../../../shared/game-contract';
 import type { StudioDestination } from './creativeStudios';
+import { gameFields } from './game/gameTracking';
 import { embeddedView, modelFields, newTrackingId, optionId, send, slugField, type Fields } from './reporting';
 
 type Click = Fields<'ui_click'>;
@@ -59,16 +61,27 @@ export function reportCreativePageView(page: ViewPage, hasProject: boolean, targ
 
 
 
+export function reportExploreCollectionBannerView(collectionId: string) {
+  send('surface_view', {
+    page_name: 'explore',
+    area: 'explore_collection',
+    element: 'banner',
+    ...slugField('collection_id', collectionId),
+    ...slugField('hub_id', collectionId),
+  });
+}
+
 // ---------- Model hub ----------
 type HubArea = Extract<Click['area'], `hub_${string}`>;
 /** A model hub click. Video titles, creators and search text never become fields; a scene filter is sent as a stable id. */
 export function reportHubClick(hub: string, area: HubArea, element: Click['element'],
-  fields: { video?: string; position?: number; model?: string; signedIn?: boolean; filter?: string; action?: Click['template_action']; hookId?: Click['hook_id']; entryId?: string; campaignId?: Click['campaign_id'] } = {}) {
-  const { video, position, model, signedIn, filter, action, hookId, entryId, campaignId } = fields;
+  fields: { video?: string; position?: number; model?: string; signedIn?: boolean; filter?: string; action?: Click['template_action']; hookId?: Click['hook_id']; entryId?: string; campaignId?: Click['campaign_id']; collection?: string; game?: GameCard | null; destination?: Click['destination'] } = {}) {
+  const { video, position, model, signedIn, filter, action, hookId, entryId, campaignId, collection, game, destination } = fields;
   const filterId = filter === undefined ? {} : optionId(filter);
-  send('ui_click', { page_name: 'model_hub', area, element, ...slugField('hub_id', hub), ...slugField('hub_video_id', video), ...modelFields(model),
+  send('ui_click', { page_name: 'model_hub', area, element, ...slugField('hub_id', hub), ...slugField('collection_id', collection), ...slugField('hub_video_id', video), ...modelFields(model),
+    ...(game ? gameFields(game) : {}),
     ...(position === undefined ? {} : { position }), ...(signedIn === undefined ? {} : { signed_in: signedIn }), ...filterId, ...(action ? { template_action: action } : {}),
-    ...(hookId ? { hook_id: hookId } : {}), ...(entryId ? { entry_id: entryId } : {}), ...(campaignId ? { campaign_id: campaignId } : {}) });
+    ...(hookId ? { hook_id: hookId } : {}), ...(entryId ? { entry_id: entryId } : {}), ...(campaignId ? { campaign_id: campaignId } : {}), ...(destination ? { destination } : {}) });
 }
 export function reportHubPageView(hub: string, hasProject: boolean, signedIn: boolean) {
   send('page_view', { page_name: 'model_hub', view_id: newTrackingId(), embedded: embeddedView(), has_project: hasProject, ...slugField('hub_id', hub), signed_in: signedIn });

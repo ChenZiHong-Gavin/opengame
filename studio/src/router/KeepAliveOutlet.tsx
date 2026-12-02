@@ -88,7 +88,7 @@ export function KeepAliveSlot({
 
   return (
     <div
-      className={className ? `${className} om-route-surface` : 'om-route-surface'}
+      className={className ? `${className} om-keep-alive-slot` : 'om-keep-alive-slot'}
       hidden={!active}
       aria-hidden={!active}
       inert={!active}

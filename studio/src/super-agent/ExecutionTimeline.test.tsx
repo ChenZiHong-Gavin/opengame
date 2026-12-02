@@ -226,6 +226,91 @@ describe('ExecutionTimeline inline action cards', () => {
 });
 
 describe('ExecutionTimeline creator-first progressive disclosure', () => {
+  it.each([
+    {
+      scenario: 'a complete asset management import',
+      directory: 'taptap-store-images',
+      tool: 'mcp__openmotion__openmotion_asset_manage',
+      files: ['screenshot-3.png', 'promo-1920x1080.jpg', 'screenshot-1.png', 'overview.jpg', 'screenshot-2.jpg'],
+      expected: ['Gameplay 1', 'Gameplay 2', 'Gameplay 3', 'Store main image'],
+    },
+    {
+      scenario: 'a complete import from a legacy directory',
+      directory: 'taptap-game/OpenDesign preview',
+      tool: 'openmotion_assets_use',
+      files: ['screenshot-3.png', 'promo-1920x1080.jpg', 'screenshot-1.png', 'overview.jpg', 'screenshot-2.jpg'],
+      expected: ['Gameplay 1', 'Gameplay 2', 'Gameplay 3', 'Store main image'],
+    },
+    {
+      scenario: 'an incomplete set with an overview and an icon',
+      directory: 'taptap-store-images',
+      tool: 'openmotion_assets_use',
+      files: ['promo-1920x1080.jpg', 'icon-512.png', 'screenshot-1.png', 'overview.jpg'],
+      expected: ['Gameplay 1', 'Store main image'],
+    },
+    {
+      scenario: 'a store directory containing only an icon',
+      directory: 'taptap-store-images',
+      tool: 'openmotion_assets_use',
+      files: ['icon-512.png'],
+      expected: ['Source screenshot', 'Generated background', 'App icon'],
+    },
+  ])('renders TapTap image cards for $scenario', async ({ directory, tool, files, expected }) => {
+    const chat = chatWithCards([]);
+    chat.intent = 'game';
+    const titles: Record<string, string> = {
+      'screenshot-1.png': 'Gameplay 1',
+      'screenshot-2.jpg': 'Gameplay 2',
+      'screenshot-3.png': 'Gameplay 3',
+      'promo-1920x1080.jpg': 'Store main image',
+      'overview.jpg': 'Collage',
+      'icon-512.png': 'App icon',
+    };
+    const inputs = [
+      ['/work/reference.png', 'Source screenshot'],
+      ['/work/background.png', 'Generated background'],
+      ...files.map(file => [`/work/${directory}/${file}`, titles[file]]),
+    ];
+    for (const [index, [sourcePath, title]] of inputs.entries()) {
+      const id = `asset:${index}`;
+      const createdAt = chat.createdAt + index + 1;
+      chat.artifacts.push({
+        id, kind: 'asset-image', title, url: `/assets/${index}.png`, createdAt, updatedAt: createdAt,
+        ...(title === 'Collage' ? { assetPresentationAt: createdAt, presentedAt: createdAt } : {}),
+      });
+      chat.messages.splice(-1, 0, {
+        id: `tool:${index}`, role: 'tool', text: title, createdAt,
+        toolEvent: {
+          callId: String(index), tool, label: title, status: 'completed',
+          inputPreview: JSON.stringify({ action: 'import', sourcePath }), artifactId: id, startedAt: createdAt,
+        },
+      });
+      if (title === 'Collage') {
+        chat.messages.splice(-1, 0, {
+          id: `presentation:${id}`, role: 'assistant', text: '', artifactIds: [id], createdAt,
+        });
+      }
+    }
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    await act(async () => {
+      root!.render(
+        <I18nProvider initialLocale="en">
+          <ExecutionTimeline chat={chat} busy={false} sending={false} engineLabel="Codex"
+            onOpenArtifactId={vi.fn()} onPreviewAttachment={vi.fn()} onCopyText={vi.fn()} onApprove={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+    const cards = [...container.querySelectorAll('.om-sa-deliverable-card[data-kind="asset-image"]')];
+    expect(cards).toHaveLength(expected.length);
+    expected.forEach((title, index) => {
+      expect(cards[index].textContent).toContain(title);
+    });
+    expect(container.querySelector('.om-sa-presented-assets')).toBeNull();
+  });
+
   it('collapses noisy startup prep traces into a calm L1 digest while running and groups/sanitizes them on expand', async () => {
     const now = Date.now();
     const guideSections = ['start', 'craft', 'controls', 'lookup', 'flow', 'playable', 'gates', 'genres', 'brief', 'audio', 'style', 'review'];
@@ -1962,5 +2047,284 @@ describe('ExecutionTimeline creator-first progressive disclosure', () => {
     expect(workItems.compareDocumentPosition(shelfAfterExpand) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(container.querySelectorAll('.om-sa-live-commentary-item')).toHaveLength(0);
     expect(container.querySelectorAll('.om-sa-progress-note-row')).toHaveLength(2);
+  });
+
+
+  it('uses structured healKey to isolate opendesign_verify(validate) failures from simulate successes', async () => {
+    const now = Date.now();
+    const unhealedChat: SuperAgentChat = {
+      id: 'chat-kernel-healkey-unhealed',
+      title: 'Kernel verify isolation',
+      intent: 'game',
+      engine: 'codex',
+      model: 'default',
+      permissionMode: 'auto',
+      state: 'idle',
+      createdAt: now - 5_000,
+      updatedAt: now,
+      artifacts: [],
+      approvals: [],
+      messages: [
+        { id: 'u1', role: 'user', text: 'Verify the game', createdAt: now - 5_000 },
+        {
+          id: 't1',
+          role: 'tool',
+          text: 'opendesign_verify',
+          createdAt: now - 4_000,
+          toolEvent: {
+            callId: 'c-val-fail',
+            tool: 'opendesign_verify',
+            label: 'Validate game',
+            status: 'completed',
+            domain: 'game',
+            operation: 'verify.validate',
+            readOnly: true,
+            progressKey: 'verify.validate',
+            healKey: 'verify:validate',
+            validation: { kind: 'validate', passed: false },
+            outputPreview: JSON.stringify({ passed: false }),
+            startedAt: now - 4_000,
+            finishedAt: now - 3_500,
+          },
+        },
+        {
+          id: 't2',
+          role: 'tool',
+          text: 'opendesign_verify',
+          createdAt: now - 3_000,
+          toolEvent: {
+            callId: 'c-sim-pass',
+            tool: 'opendesign_verify',
+            label: 'Simulate game',
+            status: 'completed',
+            domain: 'game',
+            operation: 'verify.simulate',
+            readOnly: true,
+            progressKey: 'verify.simulate',
+            healKey: 'verify:simulate',
+            validation: { kind: 'simulate', passed: true },
+            outputPreview: JSON.stringify({ passed: true }),
+            startedAt: now - 3_000,
+            finishedAt: now - 2_500,
+          },
+        },
+      ],
+    };
+
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+
+    await act(async () => {
+      root!.render(
+        <I18nProvider initialLocale="en">
+          <ExecutionTimeline
+            chat={unhealedChat}
+            busy={false}
+            sending={false}
+            engineLabel="Codex"
+            onOpenArtifactId={vi.fn()}
+            onPreviewAttachment={vi.fn()}
+            onApprove={vi.fn()}
+            onCopyText={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+
+    // Different healKey (verify:simulate) must NOT heal verify:validate failure: danger pill stays visible.
+    const unhealedDangerPill = container.querySelector('.om-sa-work-pill[data-tone="danger"]');
+    expect(unhealedDangerPill).toBeTruthy();
+
+    const healedChat: SuperAgentChat = {
+      ...unhealedChat,
+      messages: [
+        ...unhealedChat.messages,
+        {
+          id: 't3',
+          role: 'tool',
+          text: 'opendesign_verify',
+          createdAt: now - 2_000,
+          toolEvent: {
+            callId: 'c-val-pass',
+            tool: 'opendesign_verify',
+            label: 'Validate game',
+            status: 'completed',
+            domain: 'game',
+            operation: 'verify.validate',
+            readOnly: true,
+            progressKey: 'verify.validate',
+            healKey: 'verify:validate',
+            validation: { kind: 'validate', passed: true },
+            outputPreview: JSON.stringify({ passed: true }),
+            startedAt: now - 2_000,
+            finishedAt: now - 1_500,
+          },
+        },
+      ],
+    };
+
+    await act(async () => {
+      root!.render(
+        <I18nProvider initialLocale="en">
+          <ExecutionTimeline
+            chat={healedChat}
+            busy={false}
+            sending={false}
+            engineLabel="Codex"
+            onOpenArtifactId={vi.fn()}
+            onPreviewAttachment={vi.fn()}
+            onApprove={vi.fn()}
+            onCopyText={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+
+    // Same healKey (verify:validate) passing heals the earlier validation failure.
+    expect(container.querySelector('.om-sa-work-pill[data-tone="danger"]')).toBeNull();
+  });
+});
+
+describe('failed turn recovery cards', () => {
+  function failedChat(errorCode: SuperAgentChat['errorCode'], error: string, turnLimitReached?: boolean): SuperAgentChat {
+    const now = Date.now();
+    return {
+      id: 'chat-failed-turn',
+      title: 'Space shooter',
+      engine: 'codex',
+      model: 'default',
+      reasoning: 'default',
+      permissionMode: 'on-request',
+      state: 'failed',
+      createdAt: now,
+      updatedAt: now,
+      messages: [{ id: 'u1', role: 'user', text: 'Make a space shooter', createdAt: now }],
+      artifacts: [],
+      approvals: [],
+      turnChangedFiles: { u1: [
+        { action: 'create', path: 'games/g1/index.html' },
+        { action: 'create', path: 'games/g1/main.js' },
+      ] },
+      error,
+      errorCode,
+      ...(turnLimitReached ? { turnLimitReached } : {}),
+    };
+  }
+
+  async function render(node: React.ReactNode) {
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    await act(async () => {
+      root!.render(<I18nProvider initialLocale="en">{node}</I18nProvider>);
+    });
+  }
+
+  it('names the signed-out Agent, shows its sign-in command, and offers retry or a ready alternative', async () => {
+    const onSignInAgent = vi.fn();
+    const onSwitchAgent = vi.fn();
+    const onRetryTurn = vi.fn();
+    const onCopyText = vi.fn();
+    const onContinue = vi.fn();
+    await render(
+      <ExecutionTimeline
+        chat={failedChat('AUTH_ERROR', 'Agent authentication required. Sign in to the local Agent CLI and try again.')}
+        busy={false}
+        sending={false}
+        engineLabel="Codex"
+        agentRecovery={{ agentLabel: 'Codex', loginCommand: 'codex login', alternatives: [{ id: 'claude', label: 'Claude Code' }] }}
+        onOpenArtifactId={vi.fn()}
+        onPreviewAttachment={vi.fn()}
+        onCopyText={onCopyText}
+        onApprove={vi.fn()}
+        onContinue={onContinue}
+        onSignInAgent={onSignInAgent}
+        onSwitchAgent={onSwitchAgent}
+        onRetryTurn={onRetryTurn}
+      />,
+    );
+    const card = container!.querySelector('[data-recovery="auth"]')!;
+    expect(card).toBeTruthy();
+    expect(card.textContent).toContain('Codex is not signed in');
+    expect(card.querySelector('code')?.textContent).toBe('codex login');
+    expect(container!.textContent).not.toContain('Conversation paused');
+
+    await act(async () => (card.querySelector('.om-sa-recovery-copy') as HTMLButtonElement).click());
+    expect(onCopyText).toHaveBeenCalledWith('codex login');
+    const buttons = [...card.querySelectorAll('button')] as HTMLButtonElement[];
+    await act(async () => buttons.find(b => b.textContent === 'Sign in to Codex')!.click());
+    expect(onSignInAgent).toHaveBeenCalledTimes(1);
+    await act(async () => buttons.find(b => b.textContent === 'Retry')!.click());
+    expect(onRetryTurn).toHaveBeenCalledTimes(1);
+    await act(async () => (card.querySelector('[data-switch-engine="claude"]') as HTMLButtonElement).click());
+    expect(onSwitchAgent).toHaveBeenCalledWith('claude');
+    expect(onContinue).not.toHaveBeenCalled();
+  });
+
+  it('keeps saved work after a turn timeout and continues in the same conversation', async () => {
+    const onContinue = vi.fn();
+    await render(
+      <ExecutionTimeline
+        chat={failedChat('TIMEOUT', 'Agent session timed out. Existing projects and assets remain saved.', true)}
+        busy={false}
+        sending={false}
+        engineLabel="Codex"
+        onOpenArtifactId={vi.fn()}
+        onPreviewAttachment={vi.fn()}
+        onCopyText={vi.fn()}
+        onApprove={vi.fn()}
+        onContinue={onContinue}
+      />,
+    );
+    const card = container!.querySelector('[data-recovery="timeout"]')!;
+    expect(card).toBeTruthy();
+    expect(card.textContent).toContain('This turn reached the 30-minute limit');
+    expect(card.textContent).toContain('2 files changed');
+    await act(async () => (card.querySelector('.om-sa-continue-btn') as HTMLButtonElement).click());
+    expect(onContinue).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps idle or request timeouts on the generic paused card', async () => {
+    await render(
+      <ExecutionTimeline
+        chat={failedChat('TIMEOUT', 'OpenCode ACP "session/prompt" timed out (no activity)')}
+        busy={false}
+        sending={false}
+        onOpenArtifactId={vi.fn()}
+        onPreviewAttachment={vi.fn()}
+        onCopyText={vi.fn()}
+        onApprove={vi.fn()}
+        onContinue={vi.fn()}
+      />,
+    );
+    expect(container!.textContent).toContain('Conversation paused');
+    expect(container!.querySelector('[data-recovery="timeout"]')).toBeNull();
+  });
+
+  it('uses singular wording for one changed file', async () => {
+    const chat = failedChat('TIMEOUT', 'Agent session timed out. Existing projects and assets remain saved.', true);
+    chat.turnChangedFiles = { u1: [{ action: 'create', path: 'games/g1/index.html' }] };
+    await render(
+      <ExecutionTimeline chat={chat} busy={false} sending={false} onOpenArtifactId={vi.fn()} onPreviewAttachment={vi.fn()} onCopyText={vi.fn()} onApprove={vi.fn()} onContinue={vi.fn()} />,
+    );
+    expect(container!.textContent).toContain('1 file changed');
+  });
+
+  it('keeps the generic paused card for other failures', async () => {
+    await render(
+      <ExecutionTimeline
+        chat={failedChat('TURN_FAILED', 'Unexpected internal glitch')}
+        busy={false}
+        sending={false}
+        onOpenArtifactId={vi.fn()}
+        onPreviewAttachment={vi.fn()}
+        onCopyText={vi.fn()}
+        onApprove={vi.fn()}
+        onContinue={vi.fn()}
+      />,
+    );
+    expect(container!.textContent).toContain('Conversation paused');
+    expect(container!.querySelector('[data-recovery]')).toBeNull();
   });
 });

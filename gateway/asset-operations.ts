@@ -59,7 +59,6 @@ export async function assetOperation(
           effectiveParameters = buildCapabilityParameters(preflight.capability, preflight.options, args.parameters ?? {});
         }
       }
-      await requireNativeRuntime(pluginRoot, 'media');
       enteredGatewaySubmit = true;
       const job = await gateway.submit({ modality: args.modality, prompt: args.prompt, model: args.model, mode: args.mode,
         idempotencyKey: args.requestId, parameters: effectiveParameters,

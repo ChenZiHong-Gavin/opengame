@@ -6,6 +6,11 @@ import {
   type GameGenre,
 } from '../../../../shared/game-contract';
 import {
+  fetchExternalPlayableCatalog,
+  getExternalPlayableGamesSnapshot,
+  isExternalEmbedRemixBlocked,
+} from './externalPlayableGames';
+import {
   bundledGames,
   communityGames,
   coverUrl,
@@ -148,11 +153,11 @@ export function isGameFeedEligible(game: GameCard): boolean {
   return Boolean(game.id && game.playUrl);
 }
 
-/** Merge live service catalog with bundled templates and embeddable community games. */
+/** Merge live service catalog with bundled templates, community games, and verified external H5 embeds. */
 export function mergeCatalogIntoPool(
   liveGames: readonly GameCard[] | null | undefined,
   fallbackBundled: readonly GameCard[] = bundledGames,
-  community: readonly GameCard[] = communityGames,
+  community: readonly GameCard[] = [...communityGames, ...getExternalPlayableGamesSnapshot()],
 ): GameCard[] {
   const byId = new Map<string, GameCard>();
   for (const item of liveGames ?? []) {
@@ -179,6 +184,7 @@ export function computeGameQualityScore(game: GameCard): {
 } {
   const curatedRank = CURATED_RANK_MAP.get(game.id) ?? null;
   const topEarning = isTopEarningGame(game);
+  const verifiedExternalEmbed = isExternalEmbedRemixBlocked(game.id) && Boolean(game.external?.embeddable);
   let score = 46;
   if (curatedRank !== null) {
     if (curatedRank < 30) score += 34;
@@ -186,6 +192,9 @@ export function computeGameQualityScore(game: GameCard): {
     else score += 18;
   } else if (topEarning) {
     score += 20;
+  } else if (verifiedExternalEmbed) {
+    // Give verified external H5 embeds balanced visibility alongside OpenGame's top templates.
+    score += 26;
   }
   if (game.plays > 0) {
     score += Math.min(12, Math.log10(game.plays + 1) * 4);
@@ -201,7 +210,7 @@ export function computeGameQualityScore(game: GameCard): {
     score += 4;
   }
   const clamped = Math.max(10, Math.min(100, Math.round(score)));
-  const featured = Boolean((curatedRank !== null && curatedRank < 45) || topEarning);
+  const featured = Boolean((curatedRank !== null && curatedRank < 45) || topEarning || verifiedExternalEmbed);
   return { curatedRank, isTopEarning: topEarning, featured, qualityScore: clamped };
 }
 
@@ -407,26 +416,6 @@ export function selectRandomGameFeed(
   };
 }
 
-export function buildCuratedSurpriseCoverUrls(
-  pool: GameFeedPoolIndex,
-  count = 3,
-): string[] {
-  const seenUrls = new Set<string>();
-  const covers: string[] = [];
-  const ordered = [
-    ...pool.items.filter(item => item.curatedRank !== null).sort((a, b) => a.curatedRank! - b.curatedRank!),
-    ...pool.items.filter(item => item.curatedRank === null),
-  ];
-  for (const item of ordered) {
-    const url = coverUrl(item.game);
-    if (!url || seenUrls.has(url)) continue;
-    seenUrls.add(url);
-    covers.push(url);
-    if (covers.length >= count) break;
-  }
-  return covers;
-}
-
 /**
  * Deterministic seeded community baseline like count so every title displays active,
  * tiered engagement that ticks up organically when the player clicks Like.
@@ -479,7 +468,6 @@ export interface GameFeedController {
   totalPoolCount: number;
   transitionDirection: FeedTransitionDirection;
   cycledNotice: boolean;
-  previewCovers: string[];
   syncExternalGame: (game: GameCard) => void;
   pickSurpriseGame: (avoidGameId?: string | null) => GameCard | null;
   goNext: () => GameCard | null;
@@ -495,7 +483,7 @@ export function useGameFeedController({
   currentGameId: string | null;
 }): GameFeedController {
   const [poolGames, setPoolGames] = useState<GameCard[]>(() =>
-    mergeCatalogIntoPool(null, bundledGames, communityGames),
+    mergeCatalogIntoPool(null, bundledGames, [...communityGames, ...getExternalPlayableGamesSnapshot()]),
   );
   const poolIndex = useMemo(() => indexGameFeedPool(poolGames), [poolGames]);
   const poolIndexRef = useRef(poolIndex);
@@ -593,15 +581,19 @@ export function useGameFeedController({
     }
   }, []);
 
-  // Hydrate full local + custom workspace library once active so covers, tags, and plays are live.
+  // Hydrate full local + custom workspace library and external playable H5 feed once active.
   useEffect(() => {
     if (!enabled) return;
     let cancelled = false;
-    void gameApi
-      .catalog()
-      .then(res => {
-        if (cancelled || !Array.isArray(res.games)) return;
-        const merged = mergeCatalogIntoPool(res.games, bundledGames, communityGames);
+    void Promise.allSettled([gameApi.catalog(), fetchExternalPlayableCatalog()])
+      .then(([catalogResult]) => {
+        if (cancelled) return;
+        const liveGames =
+          catalogResult.status === 'fulfilled' && Array.isArray(catalogResult.value?.games)
+            ? catalogResult.value.games
+            : null;
+        const externalGames = getExternalPlayableGamesSnapshot();
+        const merged = mergeCatalogIntoPool(liveGames, bundledGames, [...communityGames, ...externalGames]);
         setPoolGames(merged);
         const byId = new Map(merged.map(g => [g.id, g]));
         historyRef.current = historyRef.current.map(item => byId.get(item.id) ?? item);
@@ -901,11 +893,6 @@ export function useGameFeedController({
     return () => window.clearTimeout(timer);
   }, [enabled, currentGameId, poolIndex.totalCount, adjacentGames.next?.id, adjacentGames.prev?.id]);
 
-  const previewCovers = useMemo(
-    () => buildCuratedSurpriseCoverUrls(poolIndex, 3),
-    [poolIndex],
-  );
-
   return {
     poolIndex,
     currentGame,
@@ -916,7 +903,6 @@ export function useGameFeedController({
     totalPoolCount: poolIndex.totalCount,
     transitionDirection,
     cycledNotice,
-    previewCovers,
     syncExternalGame,
     pickSurpriseGame,
     goNext,

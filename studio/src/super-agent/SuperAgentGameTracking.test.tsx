@@ -50,6 +50,7 @@ afterEach(() => {
 it('reports Super Agent game market open, filter, search, and remix events matching the studio telemetry schema', async () => {
   const onPlayGame = vi.fn();
   const onRemixGame = vi.fn(async () => null);
+  const onOpenModelHub = vi.fn();
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
@@ -64,6 +65,7 @@ it('reports Super Agent game market open, filter, search, and remix events match
           onToggleAttachment={() => {}}
           onPlayGame={onPlayGame}
           onRemixGame={onRemixGame}
+          onOpenModelHub={onOpenModelHub}
           composer={<div />}
           onApplyTemplate={() => {}}
           onPickPrompt={() => {}}
@@ -76,6 +78,11 @@ it('reports Super Agent game market open, filter, search, and remix events match
 
   // Flush initial catalog fetch microtasks.
   await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+
+  const fableCta = container.querySelector<HTMLButtonElement>('.om-fable-spotlight-cta');
+  expect(fableCta).toBeTruthy();
+  await act(async () => { fableCta!.click(); });
+  expect(onOpenModelHub).toHaveBeenCalledWith('fable-5-2');
 
   const tileCover = container.querySelector<HTMLButtonElement>('.om-sa-game-tile-cover');
   expect(tileCover).toBeTruthy();
@@ -103,6 +110,7 @@ it('reports Super Agent game market open, filter, search, and remix events match
   await act(async () => { vi.advanceTimersByTime(450); });
 
   const clicks = sent.filter(row => row.event === 'ui_click').map(row => row.properties);
+  expect(clicks.some(row => row.area === 'game_market' && row.element === 'open_collection' && row.collection_id === 'fable-5-2' && row.hub_id === 'fable-5-2')).toBe(true);
   expect(clicks.some(row => row.area === 'game_market' && row.element === 'open_game' && typeof row.game_id === 'string')).toBe(true);
   expect(clicks.some(row => row.area === 'game_market' && row.element === 'remix_game' && typeof row.game_id === 'string')).toBe(true);
   expect(clicks.some(row => row.area === 'game_market' && row.element === 'search_focus')).toBe(true);

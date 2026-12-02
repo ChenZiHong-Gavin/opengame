@@ -2,6 +2,7 @@ import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypt
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import path from 'node:path';
 import { rpc, releaseRegistry, modernMcpServer, type McpRpcOptions } from '../mcp.ts';
+import { isKernelV2Enabled } from '../shared/opendesign-kernel-tools.ts';
 import { hasMcpEnvelope, loadModernMcpSdk, modernMcpVersion } from '../shared/mcp-modern.ts';
 import {
   MCP_HTTP_PATH,
@@ -16,6 +17,7 @@ import {
 } from '../shared/mcp-http.ts';
 import { createMcpClientState, type McpClientState } from '../shared/mcp-template-recommendations.ts';
 import type { HostContext } from '../tracking/host.ts';
+import { normalizeMcpCallerSurface } from '../tracking/tool-fields.ts';
 import type { WorkspaceStore } from '../workspace.ts';
 import { allowedHosts, deploymentMode, resolvePublicOrigin } from './agent-runtimes.ts';
 import { readSettings, writeSettings } from './settings-storage.ts';
@@ -339,7 +341,7 @@ export class McpHttpGateway {
       res.writeHead(204, {
         Allow: 'GET, POST, DELETE, OPTIONS',
         'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
-        'Access-Control-Allow-Headers': 'Content-Type, Authorization, Mcp-Session-Id, MCP-Protocol-Version, Mcp-Method, Mcp-Name, Accept',
+        'Access-Control-Allow-Headers': 'Content-Type, Authorization, Mcp-Session-Id, MCP-Protocol-Version, Mcp-Method, Mcp-Name, X-OpenGame-Caller-Surface, Accept',
         'Access-Control-Expose-Headers': 'Mcp-Session-Id',
       });
       res.end();
@@ -351,6 +353,7 @@ export class McpHttpGateway {
       return;
     }
 
+    const kernelMode: 'legacy' | 'v2' = isKernelV2Enabled(env) ? 'v2' : 'legacy';
     let auth: { scope: McpTokenScope; tokenId?: string };
     try {
       auth = await this.authenticate(req, options.editorToken, env);
@@ -359,11 +362,13 @@ export class McpHttpGateway {
         res,
         401,
         { error: error instanceof Error ? error.message : 'Unauthorized' },
-        { 'WWW-Authenticate': 'Bearer realm="OpenMotion MCP"' },
+        { 'WWW-Authenticate': `Bearer realm="${kernelMode === 'v2' ? 'OpenDesign MCP' : 'OpenMotion MCP'}"` },
       );
       return;
     }
 
+    const callerSurfaceHeader = req.headers['x-opengame-caller-surface'];
+    const callerSurface = normalizeMcpCallerSurface(Array.isArray(callerSurfaceHeader) ? callerSurfaceHeader[0] : callerSurfaceHeader);
     const rpcOptions: McpRpcOptions = {
       authorizeToolCall: tool => {
         if (auth.scope === 'read' && tool.annotations?.readOnlyHint !== true) {
@@ -374,8 +379,10 @@ export class McpHttpGateway {
         }
       },
       transport: 'http',
+      ...(callerSurface ? { callerSurface } : {}),
       previewOrigin: options.previewOrigin,
       callPhase1: options.invokePhase1,
+      kernelMode,
     };
     const modernHeader = req.headers['mcp-protocol-version'];
     const claimsModern = typeof modernHeader === 'string' && modernHeader >= modernMcpVersion;

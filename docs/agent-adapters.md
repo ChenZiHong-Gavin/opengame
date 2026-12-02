@@ -31,10 +31,13 @@ Codex、Claude Code、DeepSeek Harness（DSH）与 WorkBuddy 从同一份已安�
 
 ```sh
 npx skills add ./skills --list
+# 推荐（OpenDesign Kernel v2 默认）：仅安装唯一顶层 opendesign Skill
+npx skills add ./skills --skill opendesign
+# 兼容旧版 39 工具（OPENDESIGN_MCP_KERNEL=legacy）：按需选择四个分域 Skill
 npx skills add ./skills --skill openmotion-video openmotion-game openmotion-design openmotion-media
 ```
 
-显式选择四个对称域 Skill（五条视频工作流统一通过 `openmotion-video/workflows/` 按需进入），保留同级目录结构。选择目标宿主后按 CLI 提示安装，不使用 `--all` 扩大安装范围。Skills CLI 有自己的 Node 要求；README 使用 CI 固定的 Node 26.11.1。
+安装器托管的宿主（Codex / Claude Code / WorkBuddy / DeepSeek Harness / 通用 Agent）现已默认注册 `opendesign` MCP（15 个 `opendesign_*` 工具）并只安装唯一顶层 `opendesign` Skill（4 个域手册收口在内部 `references/` 下）；老版本升级会自动迁移并清理托管的旧 `openmotion` MCP 与旧 `openmotion-*` / `openmotion-workflows` Skill。选择目标宿主后按 CLI 提示安装，不使用 `--all` 扩大安装范围。Skills CLI 有自己的 Node 要求；README 使用 CI 固定的 Node 26.11.1。
 
 此路径仅复制制作指引及 Skill 内参考，不安装运行时、浏览器或媒体工具，也不注册 MCP。需另按下文连接已安装应用，保留源码 checkout 的共享文档，并按运行时返回的路径读取固定引擎指南。完整安装与配置保护使用[源码安装指南](install.md)。本机验证的发现/文件安装不代表宿主模型已完成创作。
 

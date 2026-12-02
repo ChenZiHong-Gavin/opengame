@@ -4,6 +4,9 @@ on:
     branches: [main]
     paths:
       - 'templates/games/**'
+      - 'templates/game-edits/**'
+      - 'scripts/game-template-edits.ts'
+      - 'shared/game-contract.ts'
       - 'templates/game-downloads.json'
       - 'scripts/game-template-publication.ts'
       - 'scripts/zip.mjs'
@@ -37,4 +40,10 @@ jobs:
           AWS_PAGER: ''
           MOTION_R2_ENDPOINT: ${{ vars.OPENGAME_R2_ENDPOINT }}
           MOTION_R2_BUCKET: ${{ vars.OPENGAME_R2_BUCKET }}
-        run: node scripts/game-template-publication.ts --publish
+        run: node scripts/game-template-publication.ts --publish "$RUNNER_TEMP/game-templates.json"
+      - name: Attach the verified catalog for internal dev deployment
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: game-templates-${{ github.sha }}
+          path: ${{ runner.temp }}/game-templates.json
+          if-no-files-found: error

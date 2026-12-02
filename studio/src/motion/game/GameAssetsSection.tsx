@@ -6,9 +6,10 @@ import { findTechniqueStudio } from '../../../../shared/studio-catalog';
 import { useI18n } from '../../i18n/I18n';
 import { RemixIcon } from '../../icons/RemixIcons';
 import { Skeleton } from '../../components/ui/Skeleton';
+import { isClientCacheEnabled } from '../../utils/clientCacheMode';
 import { initializeWorkspaceHistory, workspaceHistoryIndex, writeWorkspaceHistory } from '../../utils/workspaceHistory';
 import { workspacePageHref } from '../workspacePageRouting';
-import { coverUrl, gameApi, genreCovers, genreLabels, settingLabels, styleLabels } from './gameCatalog';
+import { coverUrl, gameApi, genreCovers, genreLabels } from './gameCatalog';
 import { reportGameAssetClick } from './gameTracking';
 
 /**
@@ -19,9 +20,28 @@ export type MyGames = { games: GameCard[] | null; error: boolean; retry: () => v
 
 // Drafts change state while the Agent builds them, so the list refreshes while Assets is visible.
 const refreshMs = 5000;
+const HAS_MY_GAMES_KEY = 'openmotion.assets.has-my-games';
+
+let cachedMyGames: GameCard[] | null = null;
+
+function readCachedHasMyGames(): boolean {
+  if (!isClientCacheEnabled() || typeof sessionStorage === 'undefined') return false;
+  try {
+    return sessionStorage.getItem(HAS_MY_GAMES_KEY) !== '0';
+  } catch {
+    return true;
+  }
+}
+
+function writeCachedHasMyGames(hasGames: boolean): void {
+  if (!isClientCacheEnabled() || typeof sessionStorage === 'undefined') return;
+  try {
+    sessionStorage.setItem(HAS_MY_GAMES_KEY, hasGames ? '1' : '0');
+  } catch { /* ignore unavailable storage */ }
+}
 
 export function useMyGames(active: boolean): MyGames {
-  const [games, setGames] = useState<GameCard[] | null>(null);
+  const [games, setGames] = useState<GameCard[] | null>(() => (isClientCacheEnabled() ? cachedMyGames : null));
   const [error, setError] = useState(false);
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
@@ -33,6 +53,10 @@ export function useMyGames(active: boolean): MyGames {
         const { games: all } = await gameApi.catalog();
         if (cancelled) return;
         const mine = all.filter(game => game.source === 'mine').sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+        if (isClientCacheEnabled()) {
+          cachedMyGames = mine;
+          writeCachedHasMyGames(mine.length > 0);
+        }
         setGames(current => JSON.stringify(current) === JSON.stringify(mine) ? current : mine);
         setError(false);
       } catch { if (!cancelled) setError(true); } finally { pending = false; }
@@ -62,14 +86,33 @@ export function openGameStudio(id?: string) {
   writeWorkspaceHistory(target, false, { page: index === null ? null : { href: location.href, index }, settings: null });
 }
 
+function GameAssetTileSkeleton() {
+  return <div className="om-asset-tile om-card om-asset-skeleton-tile" aria-hidden="true">
+    <div className="om-asset-open">
+      <span className="om-asset-preview om-media-surface" data-kind="game">
+        <Skeleton className="om-asset-poster-skeleton" />
+      </span>
+      <span className="om-asset-tile-caption">
+        <Skeleton className="om-asset-skeleton-line" style={{ width: '72%' }} />
+        <Skeleton className="om-asset-skeleton-subline" style={{ width: '44%' }} />
+      </span>
+    </div>
+  </div>;
+}
+
 function GameAssetTile({ game }: { game: GameCard }) {
   const { t } = useI18n();
   const title = useGameTitle()(game);
   const cover = coverUrl(game) ?? genreCovers[game.genre];
+  const imgRef = useRef<HTMLImageElement>(null);
+  const [loaded, setLoaded] = useState(false);
+  useLayoutEffect(() => {
+    if (imgRef.current?.complete && imgRef.current.naturalWidth > 0) setLoaded(true);
+  }, [cover]);
   return <div className="om-asset-tile om-card">
     <Button variant="plain" className="om-nav-item om-asset-open" aria-label={t('Open {title} in Game Studio', { title })} onClick={() => { reportGameAssetClick('open_game', game); openGameStudio(game.id); }}>
       <span className="om-asset-preview om-media-surface" data-kind="game">
-        {cover ? <img src={cover} alt="" loading="lazy" decoding="async" /> : <RemixIcon name="gamepad-line" size={32} />}
+        {cover ? <>{!loaded && <Skeleton className="om-asset-poster-skeleton" />}<img ref={imgRef} src={cover} alt="" loading="lazy" decoding="async" onLoad={() => setLoaded(true)} onError={() => setLoaded(true)} /></> : <RemixIcon name="gamepad-line" size={32} />}
         <span className="om-asset-game-status" data-tone={game.status}>{game.status === 'building' && <RemixIcon name="loader-4-line" size={13} />}{t(statusLabels[game.status])}</span>
       </span>
       <span className="om-asset-tile-caption"><strong title={title}>{title}</strong><span className="om-muted">{t(genreLabels[game.genre])}{game.multiplayer ? ` · ${t('Multiplayer')}` : ''}</span></span>
@@ -97,7 +140,7 @@ export function GameAssetsGrid({ data, query }: { data: MyGames; query: string }
     [data.games, query, title, t],
   );
   if (data.error && !data.games) return <div className="om-empty"><RemixIcon name="error-warning-line" size={32} /><p>{t('Could not load games')}</p><Button variant="ghost" className="om-button h-auto" onClick={data.retry}>{t('Retry')}</Button></div>;
-  if (!data.games) return <div className="om-asset-grid">{Array.from({ length: 4 }, (_, i) => <Skeleton key={i} className="om-asset-loading-card" />)}</div>;
+  if (!data.games) return <div className="om-asset-grid">{Array.from({ length: estimateGameRowColumns() }, (_, i) => <GameAssetTileSkeleton key={i} />)}</div>;
   if (!data.games.length) return <div className="om-empty om-asset-empty"><RemixIcon name="gamepad-line" size={40} /><h2 className="om-subtitle">{t('No games yet')}</h2>
     <p className="om-muted">{t('Games you make in Game Studio appear here, including drafts your Agent is still building.')}</p>
     <Button variant="ghost" className="om-button h-auto" data-primary onClick={() => { reportGameAssetClick('open_game_studio'); openGameStudio(); }}><RemixIcon name="gamepad-line" size={16} />{t('Go to Game Studio')}</Button></div>;
@@ -108,25 +151,50 @@ export function GameAssetsGrid({ data, query }: { data: MyGames; query: string }
 // Matches the gallery grid in assets.css: 200px minimum columns with a 20px gap.
 const tileMin = 200, tileGap = 20;
 
+function estimateGameRowColumns(): number {
+  if (typeof window === 'undefined') return 4;
+  // Approximate .om-assets-main inner width (viewport minus desktop sidebar 248px and 48px horizontal padding).
+  const sidebarWidth = window.innerWidth >= 768 ? 248 : 0;
+  const approxWidth = Math.max(tileMin, window.innerWidth - sidebarWidth - 56);
+  return Math.max(1, Math.floor((approxWidth + tileGap) / (tileMin + tileGap)));
+}
+
 /** The All category: one row of the newest games above the library, hidden when there are none. */
 export function GameAssetsRow({ data, onViewAll }: { data: MyGames; onViewAll: () => void }) {
   const { t } = useI18n();
   const row = useRef<HTMLDivElement>(null);
-  const [columns, setColumns] = useState(4);
+  const [columns, setColumns] = useState(estimateGameRowColumns);
+  const loadingSkeleton = data.games === null && !data.error && readCachedHasMyGames();
   const count = data.games?.length ?? 0;
+  const visible = loadingSkeleton || count > 0;
   useLayoutEffect(() => {
     const element = row.current;
     if (!element) return;
-    const measure = () => setColumns(Math.max(1, Math.floor((element.clientWidth + tileGap) / (tileMin + tileGap))));
+    const measure = () => {
+      if (element.clientWidth <= 0) return;
+      const next = Math.max(1, Math.floor((element.clientWidth + tileGap) / (tileMin + tileGap)));
+      setColumns(prev => (prev === next ? prev : next));
+    };
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(element);
     return () => observer.disconnect();
-  }, [count > 0]);
-  if (!data.games?.length) return null;
+  }, [visible]);
+  if (!visible) return null;
+  if (loadingSkeleton) {
+    return <section className="om-asset-games om-asset-games-skeleton" aria-busy="true" aria-label={t('Games')}>
+      <header className="om-asset-games-heading">
+        <h2 className="om-subtitle">{t('Games')}</h2>
+        <Skeleton style={{ width: 64, height: 22 }} />
+      </header>
+      <div ref={row} className="om-asset-grid">
+        {Array.from({ length: columns }, (_, index) => <GameAssetTileSkeleton key={index} />)}
+      </div>
+    </section>;
+  }
   return <section className="om-asset-games" aria-label={t('Games')}>
     <header className="om-asset-games-heading"><h2 className="om-subtitle">{t('Games')}</h2>
       <Button variant="plain" className="om-nav-item" data-compact onClick={() => { reportGameAssetClick('view_all_games'); onViewAll(); }}>{t('View all')}<RemixIcon name="arrow-right-s-line" size={14} /></Button></header>
-    <div ref={row} className="om-asset-grid">{data.games.slice(0, columns).map(game => <GameAssetTile key={game.id} game={game} />)}</div>
+    <div ref={row} className="om-asset-grid">{data.games!.slice(0, columns).map(game => <GameAssetTile key={game.id} game={game} />)}</div>
   </section>;
 }

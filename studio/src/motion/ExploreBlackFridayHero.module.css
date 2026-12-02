@@ -433,6 +433,10 @@
   animation: trackingExpand 920ms cubic-bezier(0.16, 1, 0.3, 1) 520ms both;
 }
 
+.modelName {
+  white-space: nowrap;
+}
+
 .hero[data-script="cjk"] .cnHeadline {
   --headline-tracking-start: 0.04em;
   --headline-tracking-end: 0.16em;

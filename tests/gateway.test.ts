@@ -274,7 +274,7 @@ test('Codex generation persists actual bytes in the originating project after sw
   const input = { modality: 'image' as const, prompt: 'lake', parameters: { aspect_ratio: '16:9' }, idempotencyKey: 'one-image' };
   const queued = await gateway.submit(input);
   assert.equal((await gateway.submit(input)).id, queued.id);
-  await assert.rejects(gateway.submit({ ...input, prompt: 'another' }), /Idempotency/);
+  await assert.rejects(gateway.submit({ ...input, prompt: 'another' }), /REQUEST_ID_CONFLICT/);
   const nextId = randomUUID();
   await cp(store.projectDirectory, store.projectDirectoryFor(nextId), { recursive: true });
   await store.lock(() => store.selectProject(nextId, { id: nextId, title: 'Another project' }));
@@ -711,11 +711,52 @@ test('generation queue accepts more than 20 queued jobs by default and enforces 
     }
     assert.equal(queued.length, 25);
 
-    const bounded = new ModelGateway(store, { detect: agents, maxQueueDepth: 25 });
+    const bounded = new ModelGateway(store, {
+      detect: agents,
+      maxQueueDepth: 25,
+      fetcher: (async (url: any) => {
+        if (String(url).includes('/api/v1/media/models')) {
+          return Response.json({ models: [{ model: 'gpt-image-2', kind: 'image', enabled: true, capabilities: {} }] });
+        }
+        return Response.json({});
+      }) as Fetcher,
+    });
     try {
       await assert.rejects(
         bounded.submit({ modality: 'image', model: 'fal:fal-ai/flux/schnell', prompt: 'Overflow', library: {} }),
-        /Generation queue is full \(25 jobs\)/,
+        /Generation queue is full \(25 jobs\)\. Nothing was submitted or charged; check existing jobs and retry once a slot opens\./,
+      );
+
+      // On resume(), the job already has a remoteId and may have been billed: never claim "Nothing was submitted or charged".
+      await bounded.configureProvider('opendesign', { apiKey: 'od-test-key', baseUrl: 'https://cloud.example' });
+      const resumableId = randomUUID();
+      const cloudOrigin = await bounded.cloudOrigin();
+      await writeFile(path.join(bounded.root, 'jobs', `${resumableId}.json`), JSON.stringify({
+        id: resumableId,
+        saveToLibrary: true,
+        library: { createNew: true, assetId: randomUUID() },
+        state: 'failed',
+        phase: 'polling',
+        modality: 'image',
+        prompt: 'Existing paid task',
+        model: { id: 'opendesign:gpt-image-2', provider: 'opendesign', modelId: 'gpt-image-2', label: 'GPT Image 2', modality: 'image', mode: 'text-to-image', source: 'live' },
+        providerOrigin: cloudOrigin,
+        parameters: {},
+        requestHash: 'resume-hash',
+        remoteId: 'mit_resume_queue_full_1',
+        remoteTerminal: false,
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+        assets: [],
+      }));
+      await assert.rejects(
+        bounded.resume(resumableId, 'resume-queue-full'),
+        (err: any) => {
+          const msg = String(err?.message ?? '');
+          assert.match(msg, new RegExp(`Generation queue is full \\(25 jobs\\)\\. This resume did not start; the original remote task is unchanged\\. Retry resume for job ${resumableId} once a slot opens\\.`));
+          assert.doesNotMatch(msg, /Nothing was submitted or charged/i);
+          return true;
+        },
       );
     } finally { await bounded.close(); }
   } finally { await gateway.close(); }

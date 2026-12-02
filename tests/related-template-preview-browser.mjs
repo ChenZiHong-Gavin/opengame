@@ -142,7 +142,7 @@ try {
 
   for (const [width, height] of [[640, 360], [568, 320], [390, 844]]) {
     await page.setViewport({ width, height });
-    await page.goto(`${origin}/settings/general?templates=1&brandStoriesPreview=1`, { waitUntil: 'domcontentloaded' });
+    await page.goto(`${origin}/settings/general?templates=1`, { waitUntil: 'domcontentloaded' });
     const brands = 'button[aria-label="TOP 100 brands"]';
     await page.waitForSelector(brands);
     await page.click(brands);

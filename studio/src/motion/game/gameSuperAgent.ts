@@ -139,8 +139,8 @@ export function buildGameHiddenInstructions(
     game.setting ? `setting=${game.setting}` : '',
     `multiplayer=${game.multiplayer}`,
     `orientation=${layout}`,
-    // The draft instruction already carries the ad recipe; repeating the format here keeps it visible in Super Agent turns.
-    game.playableAd ? 'format=playable ad (follow the openmotion-game playable-ad recipe: first-frame play with a hand tutorial, short progressive levels, win/fail end cards with a store CTA; standard OpenMotion runtime and generated media such as BGM are supported)' : '',
+    // Carry UI format as neutral metadata so explicit user intent overrides default composer flags.
+    game.playableAd ? 'format=playable ad (UI composer hint, non-binding — apply references/game-playable-ad.md only when the user actually wants a short buy-side interactive ad creative; for full/commercial mini-games or non-build questions follow the user\'s request and clear playableAd=false via openmotion_game_update_meta)' : '',
   ].filter(Boolean);
   if (options?.builtInTemplateRemix) {
     const locale = options.locale || 'en';
@@ -170,11 +170,11 @@ export function buildGameHiddenInstructions(
   }
 
   const assetNote = instruction.includes('openmotion_media_use') ? '' : ` ${gameAssetInstructions}`;
-  const consentNote = ' (except a single sign-in/subscription setup handoff when planned multimodal providers are unavailable, or a single batched spend-consent check when priced media generation is planned)';
+  const consentNote = ' (except a single sign-in/subscription setup handoff when planned multimodal providers are unavailable; Studio manages multimodal generation consent automatically via workspace settings or its built-in approval card, so skip redundant text spend-consent prompts when the asset plan is clear)';
   return [
     instruction,
     extraNotes,
-    `Game Studio context: ${contextParts.join(', ')}. Proceed directly to building and testing without unnecessary questions${consentNote}.${assetNote} Always finish by calling openmotion_present_artifact(kind="game-project", projectId="${game.id}") so the playable result opens in the Browser Artifact Viewer.`,
+    `Game Studio context: ${contextParts.join(', ')} (neutral UI metadata, non-binding). Prioritize the user's explicit request over any default UI metadata—if the user is only asking a question, evaluating feasibility, inspecting local code, or asking to align before starting, answer or inspect first without building; otherwise proceed directly to building and testing without unnecessary questions${consentNote}.${assetNote} Always finish built/edited games by calling openmotion_present_artifact(kind="game-project", projectId="${game.id}") so the playable result opens in the Browser Artifact Viewer.`,
   ].filter(Boolean).join('\n\n');
 }
 
@@ -237,6 +237,8 @@ export function readDirectGameBrief(text: string, gameId: string): string | unde
   }
   if (markerStart < 0 || briefStart < 0) return;
   const steps = Math.max(
+    text.lastIndexOf(`\nBuild a single-player game. ${gameAssetInstructions}`, instructionEnd),
+    text.lastIndexOf('\nBuild a single-player game. Follow openmotion-media routing', instructionEnd),
     text.lastIndexOf('\nBuild a single-player game. Ask for local-market publication consent only when missing.', instructionEnd),
     text.lastIndexOf('\nAsk whether to publish to the local market only when the decision is missing.', instructionEnd),
     text.lastIndexOf('\nAsk at most two short questions (multiplayer mode and local-market publication)', instructionEnd),

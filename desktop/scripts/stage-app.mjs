@@ -1,6 +1,8 @@
-import { cpSync, existsSync, lstatSync, mkdirSync, rmSync, symlinkSync } from 'node:fs';
+import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { resolveFullAppCommit } from '../../shared/build-info.ts';
+import { resolveNodeProductId } from '../../shared/product-identity.ts';
 import { buildDesktopIcons } from './build-icons.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -96,6 +98,24 @@ export function stageDesktopApp({
     mkdirSync(path.dirname(dest), { recursive: true });
     cpSync(src, dest, { recursive: true, filter: shouldIncludePath });
     copied.push(dir);
+  }
+
+  const buildInfoPath = path.join(targetDir, 'shared', 'build-info.json');
+  const resolvedCommit = resolveFullAppCommit({ rootDir: repoRoot }) ?? null;
+  if (existsSync(buildInfoPath) || resolvedCommit) {
+    let existingBuildInfo = {};
+    try {
+      existingBuildInfo = JSON.parse(readFileSync(buildInfoPath, 'utf8'));
+    } catch { /* Create fresh build metadata when staging from a minimal repo. */ }
+    mkdirSync(path.dirname(buildInfoPath), { recursive: true });
+    writeFileSync(
+      buildInfoPath,
+      JSON.stringify({
+        ...existingBuildInfo,
+        commit: resolvedCommit ?? existingBuildInfo.commit ?? null,
+        product: resolveNodeProductId({ rootDir: repoRoot }),
+      }, null, 2) + '\n',
+    );
   }
 
   if (existsSync(studioBuildSrc)) {

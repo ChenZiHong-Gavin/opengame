@@ -3,6 +3,7 @@ import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import type { AgentAuth, AgentDefinition, AgentModel } from '../shared/local-agents.ts';
+import type { McpCallerSurface } from '../tracking/tool-fields.ts';
 
 export type Probe = (bin: string, args: string[]) => Promise<{ ok: boolean; text: string }>;
 export type AcpDiscoveryOptions = {
@@ -21,13 +22,29 @@ const PI_THINKING_LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 
 export type AgentInvocation = {
   bin: string;
   args: string[];
-  /** Present only for the cmd.exe fallback; spread into spawn/execFile options. */
-  spawnOptions?: { windowsVerbatimArguments: true };
+  /** Extra options merged into spawn/execFile (e.g. cmd.exe fallback flags or inherited caller-surface env). */
+  spawnOptions?: { windowsVerbatimArguments?: true; env?: NodeJS.ProcessEnv };
 };
+
+export function withCallerSurfaceEnv(
+  spawnOptions: AgentInvocation['spawnOptions'] | undefined,
+  surface: McpCallerSurface,
+  baseEnv: NodeJS.ProcessEnv = process.env,
+): { windowsVerbatimArguments?: true; env: NodeJS.ProcessEnv } {
+  return {
+    ...spawnOptions,
+    env: {
+      ...baseEnv,
+      ...spawnOptions?.env,
+      OPENGAME_CALLER_SURFACE: surface,
+    },
+  };
+}
 
 const WINDOWS_BATCH_RE = /\.(?:cmd|bat)$/i;
 const NODE_FLAG_RE = /^--?[a-zA-Z0-9][\w-]*(?:=[\w.,:@/+-]*)?$/;
 const SHIM_SCRIPT_RE = /^%(?:~dp0|dp0%)\\?(.+)$/i;
+const WINDOWS_ABS_PATH_RE = /^[a-zA-Z]:[\\/]/;
 
 /** Splits a batch line into quoted and bare tokens, ignoring `@` echo suppression prefixes. */
 function batchTokens(line: string): { text: string; quoted: boolean }[] {
@@ -36,22 +53,44 @@ function batchTokens(line: string): { text: string; quoted: boolean }[] {
     : { text: match[2].replace(/^@+/, ''), quoted: false }).filter(token => token.quoted || token.text);
 }
 
-const isNodeProgram = (value: string) => /^(?:%(?:~dp0|dp0%)\\?)?node(?:\.exe)?$/i.test(value.trim());
+const isNodeProgram = (value: string) => {
+  const trimmed = value.trim();
+  if (/^(?:%(?:~dp0|dp0%)\\?)?node(?:\.exe)?$/i.test(trimmed)) return true;
+  // Support bundled Node runtimes inside relative or absolute shim directories (e.g. Cursor `%~dp0\versions\...\node.exe`).
+  if (/[%!"<>|]/.test(trimmed.replace(/^%(?:~dp0|dp0%)\\?/i, ''))) return false;
+  return /(?:^|[\\/])node(?:\.exe)?$/i.test(trimmed);
+};
+
+function resolveShimPath(shim: string, token: { text: string; quoted: boolean }): string | null {
+  if (!token.quoted) return null;
+  const relative = token.text.match(SHIM_SCRIPT_RE)?.[1];
+  if (relative) {
+    if (/[%!"<>|]/.test(relative)) return null;
+    return path.resolve(path.dirname(shim), ...relative.split(/[\\/]+/).filter(Boolean));
+  }
+  // Support Scoop and installer shims that point directly at an absolute executable/script without `%~dp0`.
+  if (path.isAbsolute(token.text) || WINDOWS_ABS_PATH_RE.test(token.text)) {
+    if (/[%!"<>|]/.test(token.text)) return null;
+    return token.text;
+  }
+  return null;
+}
 
 async function isFile(file: string) {
   try { return (await stat(file)).isFile(); } catch { return false; }
 }
 
 /**
- * Reads npm/pnpm/yarn cmd-shim wrappers and returns the real target, or null when the wrapper is not recognised.
+ * Reads npm/pnpm/yarn/scoop cmd-shim wrappers and returns the real target, or null when the wrapper is not recognised.
  * Supported forms include npm 7+ (`"%_prog%"  "%dp0%\node_modules\pkg\cli.js" %*`), npm 6 and yarn
  * (`"%~dp0\node.exe"  "%~dp0\node_modules\pkg\cli.js" %*` plus the `node` ELSE branch), pnpm
- * (`"%~dp0\..\global\5\node_modules\pkg\bin\tool" %*`) and shims that run a packaged executable directly.
+ * (`"%~dp0\..\global\5\node_modules\pkg\bin\tool" %*`), Scoop (`@"C:\...\tool.exe" %*`) and shims
+ * that invoke a bundled Node binary inside a subdirectory (`"%~dp0\versions\...\node.exe" "%~dp0\versions\...\cli.js" %*`).
  */
-export async function resolveCmdShim(shim: string, source: string): Promise<{ kind: 'node' | 'exe'; target: string; nodeArgs: string[] } | null> {
+export async function resolveCmdShim(shim: string, source: string): Promise<{ kind: 'node' | 'exe'; target: string; nodeArgs: string[]; nodeBin?: string } | null> {
   const programs = [...source.matchAll(/SET\s+"?_prog=([^"\r\n]*)"?/gi)].map(match => match[1]);
   const prefixIsNode = programs.length > 0 && programs.every(isNodeProgram);
-  let found: { kind: 'node' | 'exe'; target: string; nodeArgs: string[] } | null = null;
+  let found: { kind: 'node' | 'exe'; target: string; nodeArgs: string[]; nodeBin?: string } | null = null;
   for (const line of source.split(/\r?\n/)) {
     if (!line.includes('%*') || /^\s*@?\s*(?:rem\b|::|echo\b)/i.test(line)) continue;
     // npm 7+ chains its invocation after `endLocal & goto ... || title %COMSPEC% &`.
@@ -60,9 +99,8 @@ export async function resolveCmdShim(shim: string, source: string): Promise<{ ki
     const end = tokens.findIndex(token => !token.quoted && token.text === '%*');
     if (end < 1) continue;
     const script = tokens[end - 1];
-    const relative = script.quoted ? script.text.match(SHIM_SCRIPT_RE)?.[1] : undefined;
-    if (!relative || /[%!"<>|]/.test(relative) || isNodeProgram(script.text)) continue;
-    const target = path.resolve(path.dirname(shim), ...relative.split(/[\\/]+/).filter(Boolean));
+    const target = resolveShimPath(shim, script);
+    if (!target || isNodeProgram(script.text)) continue;
     let index = end - 2;
     const nodeArgs: string[] = [];
     while (index >= 0 && !tokens[index].quoted && NODE_FLAG_RE.test(tokens[index].text)) nodeArgs.unshift(tokens[index--].text);
@@ -71,7 +109,13 @@ export async function resolveCmdShim(shim: string, source: string): Promise<{ ki
     const program = index === 0 ? tokens[0].text : undefined;
     let candidate: typeof found = null;
     if (program !== undefined && (isNodeProgram(program) || (/^%_prog%$/i.test(program) && prefixIsNode))) {
-      candidate = { kind: 'node', target, nodeArgs };
+      const choices = isNodeProgram(program) ? [program] : programs;
+      let nodeBin: string | undefined;
+      for (const choice of choices) {
+        const bundled = resolveShimPath(shim, { text: choice, quoted: true });
+        if (bundled && await isFile(bundled)) { nodeBin = bundled; break; }
+      }
+      candidate = { kind: 'node', target, nodeArgs, ...(nodeBin ? { nodeBin } : {}) };
     } else if (program === undefined && !nodeArgs.length && /\.(?:exe|com)$/i.test(target)) {
       candidate = { kind: 'exe', target, nodeArgs };
     } else if (program === undefined && !nodeArgs.length && /\.[cm]?js$/i.test(target)) {
@@ -79,8 +123,9 @@ export async function resolveCmdShim(shim: string, source: string): Promise<{ ki
       candidate = { kind: 'node', target, nodeArgs };
     }
     if (!candidate || !(await isFile(candidate.target))) continue;
-    if (found && (found.target !== candidate.target || found.kind !== candidate.kind)) return null;
-    found = candidate;
+    if (found && (found.target !== candidate.target || found.kind !== candidate.kind
+      || (found.nodeBin && candidate.nodeBin && found.nodeBin !== candidate.nodeBin))) return null;
+    if (!found?.nodeBin) found = candidate;
   }
   return found;
 }
@@ -140,10 +185,35 @@ export async function agentInvocation(bin: string, args: string[], options: { al
   if (!WINDOWS_BATCH_RE.test(bin)) return { bin, args };
   const source = await readFile(bin, 'utf8');
   const shim = await resolveCmdShim(bin, source);
-  if (shim?.kind === 'node') return { bin: process.execPath, args: [...shim.nodeArgs, shim.target, ...args] };
+  if (shim?.kind === 'node') return { bin: shim.nodeBin ?? process.execPath, args: [...shim.nodeArgs, shim.target, ...args] };
   if (shim?.kind === 'exe') return { bin: shim.target, args };
   if (options.allowShell) return cmdShellInvocation(bin, args);
   throw new Error(`Unsupported CLI shim ${path.basename(bin)}; use the official executable`);
+}
+
+/**
+ * Resolves a Claude CLI launch and moves multi-line `--append-system-prompt` text to stdin when a custom Windows
+ * `.cmd`/`.bat` wrapper requires the `cmd.exe` fallback, which cannot carry newlines or long command lines safely.
+ */
+export async function claudeCliInvocation(
+  bin: string,
+  baseArgs: string[],
+  instructions: string,
+  prompt: string,
+): Promise<{ command: AgentInvocation; stdinPrompt: string }> {
+  const argsWithInstructions = instructions ? [...baseArgs, '--append-system-prompt', instructions] : baseArgs;
+  try {
+    const command = await agentInvocation(bin, argsWithInstructions, { allowShell: true });
+    return { command, stdinPrompt: prompt };
+  } catch (error) {
+    // Only fall back to stdin instructions when an unrecognised Windows batch wrapper rejected the multi-line CLI flag.
+    if (!WINDOWS_BATCH_RE.test(bin) || !instructions) throw error;
+    const command = await agentInvocation(bin, baseArgs, { allowShell: true });
+    return {
+      command,
+      stdinPrompt: `<openmotion-system-instructions>\n${instructions}\n</openmotion-system-instructions>\n\n${prompt}`,
+    };
+  }
 }
 
 export const probeAgent: Probe = async (bin, args) => {

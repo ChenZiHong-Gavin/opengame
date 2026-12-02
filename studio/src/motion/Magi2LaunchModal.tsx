@@ -13,7 +13,9 @@ import {
   isMagi2PreviewForced,
   isMagi2SuppressedByFatigue,
   markMagi2ModalSeen,
+  modalArmHookId,
   readMagi2CountdownParts,
+  resolveMagi2ModalArm,
   resolveMagi2ModalCopy,
   setMagi2ModalOpenSignal,
 } from './magi2LaunchModalConfig';
@@ -43,10 +45,12 @@ export function Magi2LaunchModal({
   const [open, setOpen] = useState(false);
   const [playing, setPlaying] = useState(false);
   const [entryId, setEntryId] = useState(newCampaignEntryId);
+  const [arm] = useState(() => resolveMagi2ModalArm());
+  const hookId = modalArmHookId(arm);
 
   const externallySuppressed = suppressed || (!forcePreview && !blackFridayActive());
   const canOpen = !dismissed && !externallySuppressed;
-  const markCheckoutReturn = useCheckoutReturnRefresh(trackingPage, 'bf_banner');
+  const markCheckoutReturn = useCheckoutReturnRefresh(trackingPage, hookId);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const hrsRef = useRef<HTMLSpanElement | null>(null);
@@ -85,7 +89,7 @@ export function Magi2LaunchModal({
           area: 'campaign_banner',
           element: 'close_banner',
           campaign_id: MAGI2_MODAL_CAMPAIGN_ID,
-          hook_id: 'bf_banner',
+          hook_id: hookId,
           interaction_method: method,
         });
       }
@@ -99,7 +103,7 @@ export function Magi2LaunchModal({
         prefersReducedMotion() ? 0 : 280,
       );
     },
-    [forcePreview, trackingPage],
+    [forcePreview, hookId, trackingPage],
   );
 
   useEffect(() => {
@@ -139,10 +143,10 @@ export function Magi2LaunchModal({
         area: 'campaign_banner',
         element: 'modal',
         campaign_id: MAGI2_MODAL_CAMPAIGN_ID,
-        hook_id: 'bf_banner',
+        hook_id: hookId,
       });
     }
-  }, [canOpen, forcePreview, mounted, trackingPage]);
+  }, [canOpen, forcePreview, hookId, mounted, trackingPage]);
 
   useEffect(() => {
     setMagi2ModalOpenSignal(mounted);
@@ -237,7 +241,7 @@ export function Magi2LaunchModal({
     return null;
   }
 
-  const copy = resolveMagi2ModalCopy(locale, t);
+  const copy = resolveMagi2ModalCopy(locale, t, arm);
   const ctaHref = buildMagi2ConsolePlanUrl(entryId);
   if (!initialCountdownRef.current) {
     initialCountdownRef.current = readMagi2CountdownParts(Date.now(), forcePreview);
@@ -254,7 +258,7 @@ export function Magi2LaunchModal({
       element: 'claim_offer',
       campaign_id: MAGI2_MODAL_CAMPAIGN_ID,
       entry_id: clickedEntryId,
-      hook_id: 'bf_banner',
+      hook_id: hookId,
       interaction_method: method,
     });
     event.currentTarget.href = buildMagi2ConsolePlanUrl(clickedEntryId);
@@ -287,6 +291,7 @@ export function Magi2LaunchModal({
             data-script={copy.script}
             data-playing={playing ? 'true' : 'false'}
             data-testid="magi2-launch-modal"
+            data-modal-arm={arm}
             aria-label={copy.dialogLabel}
           >
             <div className={styles.mediaPane}>

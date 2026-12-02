@@ -23,7 +23,7 @@ import { validateReviewAnnotation } from './shared/review-comments.ts';
 import { injectPreviewBridgeHtml, isValidPreviewBridgeToken } from './shared/preview-bridge.ts';
 import { DESIGN_DECK_INACTIVE_ATTRIBUTE, DESIGN_DECK_ISOLATION_CSS, DESIGN_DECK_SLIDE_SELECTOR } from './shared/design-deck-bridge.ts';
 import { designCatalog } from './shared/design-catalog.ts';
-import { designDeployFor } from './gateway/design-deploy.ts';
+import { DesignDeployService, designDeployFor } from './gateway/design-deploy.ts';
 import { buildMediaSettingsHandoff } from './gateway/media-use.ts';
 import {
   designEditorHref, designExportFormats, designRoutes, designScenarios, findDesignScenario, isDesignScenario,
@@ -2288,6 +2288,7 @@ export async function dispatchDesignTool(
   dataDirectory: string,
   origin: string,
   resolveAsset?: DesignAssetResolver,
+  deployServiceOverride?: DesignDeployService,
 ): Promise<unknown> {
   const service = designProjectsFor(dataDirectory);
   const catalog = designCatalog();
@@ -2398,8 +2399,9 @@ export async function dispatchDesignTool(
       case 'deploy': {
         if (!args.projectId) throw new DesignError('INVALID_ARGUMENT', 'projectId is required');
         const project = await service.get(args.projectId, origin);
+        const deployService = deployServiceOverride ?? designDeployFor(dataDirectory);
         try {
-          return await designDeployFor(dataDirectory).deploy(project, project.path, {
+          return await deployService.deploy(project, project.path, {
             filePath: args.filePath,
             workspaceId: args.workspaceId,
             mode: args.deployMode,
@@ -2419,7 +2421,7 @@ export async function dispatchDesignTool(
       }
       case 'deploy_status': {
         if (!args.projectId) throw new DesignError('INVALID_ARGUMENT', 'projectId is required');
-        const deployService = designDeployFor(dataDirectory);
+        const deployService = deployServiceOverride ?? designDeployFor(dataDirectory);
         let project: { id: string; entry: string; path?: string; title?: string };
         try {
           project = await service.get(args.projectId, origin);
@@ -2446,7 +2448,7 @@ export async function dispatchDesignTool(
       }
       case 'unpublish': {
         if (!args.projectId) throw new DesignError('INVALID_ARGUMENT', 'projectId is required');
-        const deployService = designDeployFor(dataDirectory);
+        const deployService = deployServiceOverride ?? designDeployFor(dataDirectory);
         let project: { id: string; entry: string };
         try {
           project = await service.get(args.projectId, origin);

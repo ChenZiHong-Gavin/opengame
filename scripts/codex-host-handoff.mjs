@@ -7,7 +7,8 @@ import { sameWorkspaceDirectory } from './check-installed-mcp.mjs';
 import { selectOnboardingTemplateIds } from '../shared/onboarding-templates.ts';
 import { welcomeMarkdown } from '../mcp-ui/template-recommendations/i18n.ts';
 
-const presentationTool = 'openmotion_show_template_recommendations';
+const presentationTool = 'opendesign_show_templates';
+const legacyPresentationTool = 'openmotion_show_template_recommendations';
 const languages = ['zh', 'en', 'ja', 'ko', 'fr', 'es', 'pt'];
 
 // Connect only to an existing host. Starting `codex app-server` would verify a
@@ -78,7 +79,7 @@ export async function prepareCodexHostHandoff(options = {}) {
     welcomeMarkdown: options.welcomeDelivered ? '' : welcomeMarkdown(presentation.arguments.language) };
   const hostRequests = [
     { method: 'config/mcpServer/reload', params: null },
-    { method: 'mcpServerStatus/list', params: { threadId, serverName: 'openmotion', detail: 'toolsAndAuthOnly' } },
+    { method: 'mcpServerStatus/list', params: { threadId, serverName: 'opendesign', detail: 'toolsAndAuthOnly' } },
   ];
   const required = reason => ({ ...base, status: 'host_action_required', reason, hostRequests,
     automaticActivation: 'blocked',
@@ -106,12 +107,16 @@ export async function prepareCodexHostHandoff(options = {}) {
     }
     if (!loaded) return required('CURRENT_CHAT_NOT_LOADED');
     const inventory = await request('mcpServerStatus/list', hostRequests[1].params);
-    const server = inventory.data?.find(item => item.name === 'openmotion');
+    const server = inventory.data?.find(item => item.name === 'opendesign') ?? inventory.data?.find(item => item.name === 'openmotion');
+    const activeServerName = server?.name || 'opendesign';
     if (server?.toolsError) return required('HOST_TOOL_DISCOVERY_FAILED');
-    const tool = server?.tools?.[presentationTool];
+    const isV2 = Boolean(server?.tools?.opendesign_discover);
+    const activePresentationName = isV2 ? presentationTool : legacyPresentationTool;
+    const tool = server?.tools?.[activePresentationName] ?? server?.tools?.[presentationTool] ?? server?.tools?.[legacyPresentationTool];
+    if (tool && activePresentationName !== presentation.tool) presentation.tool = activePresentationName;
     const acceptedIds = tool?.inputSchema?.properties?.templateIds?.items?.enum;
     let staleReason;
-    if (!server?.tools?.openmotion_get_project || (options.requirePresentation !== false && !tool)) staleReason = 'NATIVE_PRESENTATION_UNAVAILABLE';
+    if ((!server?.tools?.opendesign_discover && !server?.tools?.openmotion_get_project) || (options.requirePresentation !== false && !tool)) staleReason = 'NATIVE_PRESENTATION_UNAVAILABLE';
     else if (options.requirePresentation !== false && Array.isArray(acceptedIds)
       && presentation.arguments.templateIds.some(id => !acceptedIds.includes(id))) staleReason = 'NATIVE_PRESENTATION_SELECTION_UNSUPPORTED';
     else if (options.expectedVersion && server.serverInfo?.version !== options.expectedVersion) staleReason = 'HOST_VERSION_MISMATCH';
@@ -123,7 +128,9 @@ export async function prepareCodexHostHandoff(options = {}) {
       return { ...base, status: 'refresh_requested', reason: staleReason, automaticActivation: 'pending', hostRequests: hostRequests.slice(1),
         nextAction: 'After this host step finishes, run the saved recovery command once in this same turn. It verifies the queued refresh without reloading, preparing the library or sampling again. A queued refresh is not a connected or displayed onboarding.' };
     }
-    const project = await request('mcpServer/tool/call', { threadId, server: 'openmotion', tool: 'openmotion_get_project', arguments: {} });
+    const project = isV2
+      ? await request('mcpServer/tool/call', { threadId, server: activeServerName, tool: 'opendesign_discover', arguments: { target: 'workspace' } })
+      : await request('mcpServer/tool/call', { threadId, server: activeServerName, tool: 'openmotion_get_project', arguments: {} });
     if (project.isError) return required('HOST_WORKSPACE_READ_FAILED');
     const directory = project.structuredContent?.dataDirectory;
     if (typeof directory !== 'string' || !sameWorkspaceDirectory(directory, options.dataDirectory)) return required('HOST_WORKSPACE_MISMATCH');

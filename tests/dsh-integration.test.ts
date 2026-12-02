@@ -162,9 +162,11 @@ test('DSH installation selects only an explicit profile and preserves unrelated 
   assert.equal(await workspacePatch(patch, root, data, process.execPath), patch, 'Repeated installation is idempotent');
   await assert.rejects(workspacePatch(patch, path.resolve('another checkout'), data, process.execPath), /another OpenMotion/);
   await assert.rejects(workspacePatch('- insert:\n    - id: mcp-openmotion\n      name: bridge\n', root, data, process.execPath), /existing mcp-openmotion/);
+  await assert.rejects(workspacePatch('- insert:\n    - id: mcp-opendesign\n      name: bridge\n', root, data, process.execPath), /existing mcp-opendesign/);
   await assert.rejects(workspacePatch('invalid: [', root, data, process.execPath), /Invalid existing/);
   const status = { applicationRoot: root, dataDirectory: data, tools: ['mcp__openmotion__openmotion_get_project', 'mcp__openmotion__openmotion_list_templates'] };
   assert(installationActive(status, root, data));
+  assert(installationActive({ ...status, tools: ['mcp__opendesign__opendesign_discover', 'mcp__opendesign__opendesign_catalog'] }, root, data));
   assert(!installationActive(status, root, path.resolve('another workspace')));
   assert(!installationActive({ ...status, tools: [] }, root, data));
 });

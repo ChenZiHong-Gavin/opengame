@@ -42,18 +42,27 @@ fs.appendFileSync(process.env.MOTION_GIT_LOG, JSON.stringify(args) + '\\n');
 if (args.includes('clone')) {
   const scripts = path.join(args.at(-1), 'scripts');
   fs.mkdirSync(scripts, { recursive: true });
-  fs.writeFileSync(path.join(scripts, 'install-motion.command'), '#!/bin/sh\\necho nested-motion-installer\\n');
+  fs.writeFileSync(path.join(scripts, 'install-motion.command'), '#!/bin/sh\\necho nested-motion-installer kernel=$OPENDESIGN_MCP_KERNEL\\n');
 }
 `, { mode: 0o755 });
     const destination = path.join(directory, 'selected install');
+    const cleanEnv = { ...process.env };
+    delete cleanEnv.OPENDESIGN_MCP_KERNEL;
     const result = spawnSync('bash', [fileURLToPath(new URL('../install.sh', import.meta.url))], {
-      encoding: 'utf8', env: { ...process.env, PATH: bin + path.delimiter + process.env.PATH,
+      encoding: 'utf8', env: { ...cleanEnv, PATH: bin + path.delimiter + process.env.PATH,
         MOTION_GIT_LOG: log, OPENMOTION_INSTALL_DIR: destination, OPENMOTION_REF: ref },
     });
     assert.equal(result.status, 0, result.stderr);
-    assert.match(result.stdout, /nested-motion-installer/);
+    assert.match(result.stdout, /nested-motion-installer kernel=v2/);
+    const legacyDestination = path.join(directory, 'legacy install');
+    const legacyResult = spawnSync('bash', [fileURLToPath(new URL('../install.sh', import.meta.url))], {
+      encoding: 'utf8', env: { ...cleanEnv, PATH: bin + path.delimiter + process.env.PATH,
+        MOTION_GIT_LOG: log, OPENMOTION_INSTALL_DIR: legacyDestination, OPENMOTION_REF: ref, OPENDESIGN_MCP_KERNEL: 'legacy' },
+    });
+    assert.equal(legacyResult.status, 0, legacyResult.stderr);
+    assert.match(legacyResult.stdout, /nested-motion-installer kernel=legacy/);
     const calls = (await readFile(log, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
     assert.deepEqual(calls[0], ['-c', 'filter.lfs.process=', '-c', 'filter.lfs.smudge=', '-c', 'filter.lfs.required=false', 'clone', '--depth', '1', '--single-branch', '--branch', ref || 'main', '--', 'https://github.com/nexu-io/opengame.git', destination]);
-    assert.deepEqual(calls.slice(1), [['lfs', 'version'], ['-C', destination, 'lfs', 'install', '--local', '--skip-smudge']]);
+    assert.deepEqual(calls.slice(1, 3), [['lfs', 'version'], ['-C', destination, 'lfs', 'install', '--local', '--skip-smudge']]);
   } finally { await rm(directory, { recursive: true, force: true }); }
 });

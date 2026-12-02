@@ -7,6 +7,8 @@ import path from 'node:path';
 import test from 'node:test';
 import { gunzipSync } from 'node:zlib';
 import { buildPublishBundle, clearPublishBundleCache, MAX_PUBLISH_FILES, stagePublishFiles } from '../gateway/web-publish-bundle.ts';
+import { GameProjects } from '../game-projects.ts';
+import { readProjectZip } from '../shared/project-zip.ts';
 import { browserAutomation, browserExecutable } from '../browser.ts';
 import { pluginRoot } from '../hyperframes.ts';
 
@@ -464,6 +466,57 @@ test('real Idle Big Boss template (>1000 files) packs under 500 files and boots 
   } finally {
     await browser?.close().catch(() => {});
     server.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('web publish bundles and offline game exports exclude wechat-minigame artifacts', async () => {
+  clearPublishBundleCache();
+  const root = await mkdtemp(path.join(os.tmpdir(), 'om-exclude-wechat-'));
+  try {
+    const workspace = path.join(root, 'workspace');
+    const games = new GameProjects(workspace);
+    const { game } = await games.create({
+      prompt: 'WeChat exclusion test game',
+      genre: 'casual',
+      setting: 'space',
+      style: 'pixel',
+      multiplayer: false,
+    });
+    const gameDir = path.join(workspace, 'games', game.id);
+    await mkdir(path.join(gameDir, 'wechat-minigame'), { recursive: true });
+    await writeFile(path.join(gameDir, 'index.html'), '<!doctype html><html><body><canvas></canvas></body></html>');
+    await writeFile(path.join(gameDir, 'wechat-minigame', 'mock-wx-test.js'), 'console.log("wx-only");');
+    await writeFile(path.join(gameDir, 'wechat-minigame', 'port-report.json'), '{"smokeTest":"passed"}');
+
+    const bundle = await buildPublishBundle({
+      dataDirectory: workspace,
+      kind: 'game',
+      targetId: game.id,
+      sourcePath: gameDir,
+      entryPath: 'index.html',
+    });
+    assert.ok(
+      !bundle.files.some(f => f.file.startsWith('wechat-minigame/')),
+      `wechat-minigame files must be excluded from web publish bundle: ${bundle.files.map(f => f.file).join(', ')}`,
+    );
+
+    const exported = await games.exportZip(game.id);
+    const exportedFiles = readProjectZip(exported.data);
+    assert.ok(
+      ![...exportedFiles.keys()].some(name => name.startsWith('wechat-minigame/')),
+      `wechat-minigame files must be excluded from offline export ZIP: ${[...exportedFiles.keys()].join(', ')}`,
+    );
+
+    // Also verify the fallback exportZip path when index.html is absent.
+    await rm(path.join(gameDir, 'index.html'));
+    const fallbackExported = await games.exportZip(game.id);
+    const fallbackFiles = readProjectZip(fallbackExported.data);
+    assert.ok(
+      ![...fallbackFiles.keys()].some(name => name.startsWith('wechat-minigame/')),
+      `wechat-minigame files must be excluded from fallback export ZIP: ${[...fallbackFiles.keys()].join(', ')}`,
+    );
+  } finally {
     await rm(root, { recursive: true, force: true });
   }
 });

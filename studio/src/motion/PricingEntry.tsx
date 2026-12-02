@@ -4,10 +4,17 @@ import { BLACK_FRIDAY_CAMPAIGN, campaignPricingUrl, newCampaignEntryId, pricingL
 import { useCheckoutReturnRefresh } from './entitlementAttribution';
 import type { CreativePage } from './exploreTracking';
 import { trackMotion } from './tracking';
+import { routeUpgradeClick } from './upgradeRouting';
 import { useAccountSummary } from './AccountSettings';
 import styles from './PricingEntry.module.css';
 
-export function PricingEntry({ trackingPage }: { trackingPage: CreativePage }) {
+export function PricingEntry({
+  trackingPage,
+  layout = 'header',
+}: {
+  trackingPage: CreativePage;
+  layout?: 'header' | 'sidebar';
+}) {
   const { locale, t } = useI18n();
   const gradientId = useId();
   // Each click is its own Pricing entry: its id is on the link and on the click event, then replaced.
@@ -24,16 +31,21 @@ export function PricingEntry({ trackingPage }: { trackingPage: CreativePage }) {
   function open(event: MouseEvent<HTMLAnchorElement>) {
     const clickedEntryId = entryId;
     markCheckoutReturn(clickedEntryId);
-    void trackMotion('ui_click', { page_name: trackingPage, area: 'header', element: 'open_pricing', ...(campaign ? { campaign_id: BLACK_FRIDAY_CAMPAIGN } : {}), hook_id: 'header_pricing', entry_id: clickedEntryId,
-      interaction_method: event.detail === 0 ? 'keyboard' : 'pointer' });
+    const interactionMethod = event.detail === 0 ? 'keyboard' as const : 'pointer' as const;
     // Stamp the click time on the address the browser is about to open, then replace the id for the next click.
     event.currentTarget.href = campaignPricingUrl(locale, 'openmotion_header_pricing', clickedEntryId, { studioId: 'header', modality: 'all' });
+    routeUpgradeClick(event, 'openmotion_header_pricing', clickedEntryId, {
+      context: { studioId: 'header', modality: 'all' },
+      report: destination => void trackMotion('ui_click', { page_name: trackingPage, area: 'header', element: 'open_pricing', ...(campaign ? { campaign_id: BLACK_FRIDAY_CAMPAIGN } : {}), hook_id: 'header_pricing', entry_id: clickedEntryId,
+        destination, interaction_method: interactionMethod }),
+    });
     window.setTimeout(() => setEntryId(newCampaignEntryId()), 0);
   }
 
   return (
     <a
-      className={styles.trigger}
+      className={layout === 'sidebar' ? `${styles.trigger} ${styles.sidebar}` : styles.trigger}
+      data-layout={layout}
       href={href}
       {...pricingLinkTargetProps()}
       aria-label={aria}

@@ -248,17 +248,15 @@
 
 @media (prefers-reduced-motion: no-preference) {
   .om-route-surface:not([hidden]) {
-    animation: om-route-surface-enter var(--motion-duration-fast) var(--motion-ease-out);
+    animation: om-route-surface-enter 90ms var(--motion-ease-out);
   }
 }
 
 @keyframes om-route-surface-enter {
   from {
-    opacity: 0;
-    transform: translateY(4px);
+    opacity: 0.85;
   }
   to {
     opacity: 1;
-    transform: translateY(0);
   }
 }

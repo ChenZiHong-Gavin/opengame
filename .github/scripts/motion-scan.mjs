@@ -60,7 +60,7 @@ export async function unpackChecked(archive, directory, run = runFile) {
 export function privacyFindings(name, text, kind = 'source') {
   const findings = [], add = rule => findings.push({ path: name, rule });
   // Public DEV routing and synthetic redaction fixtures are intentional, not credentials or employee paths.
-  if (name === 'prism-templates.ts' || name === './prism-templates.ts') text = text.replace(/https:\/\/r\.powerformer\.net/g, 'https://dev.example.invalid');
+  if (name === 'shared/prism-publication.ts' || name === './shared/prism-publication.ts') text = text.replace(/https:\/\/r\.powerformer\.net/g, 'https://dev.example.invalid');
   if (kind === 'source') {
     const fixtures = {
       'studio/src/components/feedback/projectProvenance.test.ts': /\/Users\/me\/x/g,

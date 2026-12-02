@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { constants } from 'node:fs';
 import { access, mkdir, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { packagedSkills } from '../shared/workflow.ts';
+import { opendesignKernelSkills, packagedSkills } from '../shared/workflow.ts';
 import { isMain } from '../shared/entry.ts';
 import { integrationConfig } from '../shared/integration.ts';
 import type { IntegrationInfo } from '../shared/integration.ts';
@@ -51,19 +51,21 @@ export async function exportAdapters(runtimePath: string, dataPath: string, outp
   const manifestShortDescription = manifestText(runtimeInterface?.shortDescription, 'interface.shortDescription');
   const profileFile = path.join(runtime, 'shared/mcp-release.json');
   const mcpProfile = await exists(profileFile) ? JSON.parse(await readFile(profileFile, 'utf8')).profile : 'legacy';
-  assert(['legacy', 'phase1'].includes(mcpProfile), 'Invalid runtime MCP release profile.');
+  assert(['legacy', 'phase1', 'opendesign'].includes(mcpProfile), 'Invalid runtime MCP release profile.');
   const bundledNode = path.join(runtime, 'runtime/node', process.platform === 'win32' ? 'node.exe' : 'bin/node');
   const command = await exists(bundledNode) ? bundledNode : process.execPath;
   await access(command, constants.X_OK);
   const bootstrap = path.join(runtime, 'bootstrap.mjs');
   const args = ['--experimental-strip-types', ...(await exists(bootstrap) ? ['--import', bootstrap] : []), entry];
-  const info: IntegrationInfo = { name: 'OpenMotion', version: pkg.version, previewUrl: '', dataDirectory: data,
-    transport: { type: 'stdio', command, args, cwd: runtime, env: { MOTION_DATA_DIR: data } }, tools: [] };
+  const info: IntegrationInfo = { name: mcpProfile === 'opendesign' ? 'OpenDesign' : 'OpenMotion', version: pkg.version, previewUrl: '', dataDirectory: data,
+    transport: { type: 'stdio', command, args, cwd: runtime, env: { MOTION_DATA_DIR: data, ...(mcpProfile === 'opendesign' ? { OPENDESIGN_MCP_KERNEL: 'v2' } : {}) } }, tools: [] };
   const documents: { name: string; data: Buffer }[] = [];
   async function readDocuments(directory: string) {
     for (const item of await readdir(path.join(runtime, directory), { withFileTypes: true })) {
       const filename = directory + '/' + item.name;
-      if (mcpProfile === 'phase1' && directory === 'skills' && !packagedSkills.includes(item.name)) continue;
+      if ((mcpProfile === 'phase1' || mcpProfile === 'opendesign') && directory === 'skills'
+        && !packagedSkills.includes(item.name)
+        && !(mcpProfile === 'opendesign' && (opendesignKernelSkills as readonly string[]).includes(item.name))) continue;
       if (item.isDirectory()) await readDocuments(filename);
       else {
         assert(item.isFile(), 'Adapter documents must be regular files: ' + filename);

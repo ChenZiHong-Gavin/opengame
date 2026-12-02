@@ -4,7 +4,7 @@ import * as tracking from './pageTracking';
 import { Tooltip } from "../components/ui/Tooltip";
 import { useEffect, useState } from 'react';
 import { editorProjectIdFromPath } from '../../../shared/spa-routes';
-import type { AgentChoice, AgentLaunch, LocalAgent } from '../../../shared/local-agents';
+import { agentSupportsOpenMotionTools, type AgentChoice, type AgentLaunch, type LocalAgent } from '../../../shared/local-agents';
 import { rankSearchResults } from '../../../shared/fuzzy-search';
 import { copyTextToClipboard } from '../utils/clipboard';
 import { useI18n } from '../i18n/I18n';
@@ -130,6 +130,7 @@ function AgentDetail({
   const selected = current?.agent === agent.id && current.model === model && (current.reasoning ?? '') === reasoning;
   return <div className="om-provider-detail-inner">
     <header className="om-settings-row"><div className="om-provider-heading"><ProviderAvatar name={agent.label} provider={agentIcon(agent)} /><div><h1 className="om-title">{agent.label}</h1><p className="om-muted">{t('Local Agent')}{agent.version ? ` · v${agent.version}` : ''}</p></div></div><span className="om-badge" data-active={agent.installed}>{t(agent.installed ? 'Installed' : 'Not installed')}</span></header>
+    {!agentSupportsOpenMotionTools(agent) && <p className="om-muted" data-agent-capability="no-media-tools">{t('This Agent can’t generate AI images, video or audio here. Switch to Codex, Claude Code or OpenCode to create media.')}</p>}
     {(!localDirectAvailable || providingRemoteRuntimes.length > 0) && (
       <section className="om-card om-card-stack">
         <div className="om-settings-row">

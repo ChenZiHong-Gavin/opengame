@@ -362,7 +362,8 @@
     "Subject meets atmosphere": "主体融合光影氛围",
     "Combine the subject from Image 1 with the dramatic lighting and backdrop of Image 2 into one cohesive editorial shot.": "将图 1 的主体与图 2 的戏剧化光影和背景融合为一张统一的杂志大片。",
     "Blend character and environment": "人物融入场景",
-    "Place the figure from Image 1 into the lunar landscape from Image 2 with matching rim light and shadows.": "将图 1 中的人物放入图 2 的月球场景，匹配边缘轮廓光和地面投影。"
+    "Place the figure from Image 1 into the lunar landscape from Image 2 with matching rim light and shadows.": "将图 1 中的人物放入图 2 的月球场景，匹配边缘轮廓光和地面投影。",
+    "Library": "库"
   },
   "ja": {
     "Open Motion Editor": "Motion エディターを開く",
@@ -727,7 +728,8 @@
     "Subject meets atmosphere": "被写体と雰囲気の融合",
     "Combine the subject from Image 1 with the dramatic lighting and backdrop of Image 2 into one cohesive editorial shot.": "画像1の被写体と画像2のドラマチックな光・背景を1枚のエディトリアル写真に融合してください。",
     "Blend character and environment": "人物と背景の合成",
-    "Place the figure from Image 1 into the lunar landscape from Image 2 with matching rim light and shadows.": "画像1の人物を画像2の月面風景に配置し、リムライトと影を自然に揃えてください。"
+    "Place the figure from Image 1 into the lunar landscape from Image 2 with matching rim light and shadows.": "画像1の人物を画像2の月面風景に配置し、リムライトと影を自然に揃えてください。",
+    "Library": "ライブラリ"
   },
   "ko": {
     "Open Motion Editor": "Motion 편집기 열기",
@@ -1092,7 +1094,8 @@
     "Subject meets atmosphere": "피사체와 분위기 합성",
     "Combine the subject from Image 1 with the dramatic lighting and backdrop of Image 2 into one cohesive editorial shot.": "이미지 1의 피사체와 이미지 2의 드라마틱한 조명 및 배경을 하나의 에디토리얼 컷으로 합성해 주세요.",
     "Blend character and environment": "인물과 배경 합성",
-    "Place the figure from Image 1 into the lunar landscape from Image 2 with matching rim light and shadows.": "이미지 1의 인물을 이미지 2의 달 표면 풍경에 배치하고 림 라이트와 그림자를 맞춰 주세요."
+    "Place the figure from Image 1 into the lunar landscape from Image 2 with matching rim light and shadows.": "이미지 1의 인물을 이미지 2의 달 표면 풍경에 배치하고 림 라이트와 그림자를 맞춰 주세요.",
+    "Library": "라이브러리"
   },
   "de": {
     "Open Motion Editor": "Motion-Editor öffnen",
@@ -1457,7 +1460,8 @@
     "Subject meets atmosphere": "Motiv trifft Atmosphäre",
     "Combine the subject from Image 1 with the dramatic lighting and backdrop of Image 2 into one cohesive editorial shot.": "Kombiniere das Motiv aus Bild 1 mit der dramatischen Beleuchtung und Kulisse aus Bild 2 zu einer stimmigen Editorial-Aufnahme.",
     "Blend character and environment": "Figur und Umgebung verbinden",
-    "Place the figure from Image 1 into the lunar landscape from Image 2 with matching rim light and shadows.": "Platziere die Figur aus Bild 1 in der Mondlandschaft aus Bild 2 mit passendem Gegenlicht und Schatten."
+    "Place the figure from Image 1 into the lunar landscape from Image 2 with matching rim light and shadows.": "Platziere die Figur aus Bild 1 in der Mondlandschaft aus Bild 2 mit passendem Gegenlicht und Schatten.",
+    "Library": "Bibliothek"
   },
   "fr": {
     "Open Motion Editor": "Ouvrir l’éditeur Motion",
@@ -1822,7 +1826,8 @@
     "Subject meets atmosphere": "Sujet et atmosphère",
     "Combine the subject from Image 1 with the dramatic lighting and backdrop of Image 2 into one cohesive editorial shot.": "Combinez le sujet de l’image 1 avec l’éclairage dramatique et l’arrière-plan de l’image 2 en un seul cliché éditorial cohérent.",
     "Blend character and environment": "Fusionner personnage et décor",
-    "Place the figure from Image 1 into the lunar landscape from Image 2 with matching rim light and shadows.": "Placez le personnage de l’image 1 dans le paysage lunaire de l’image 2 avec un contre-jour et des ombres assortis."
+    "Place the figure from Image 1 into the lunar landscape from Image 2 with matching rim light and shadows.": "Placez le personnage de l’image 1 dans le paysage lunaire de l’image 2 avec un contre-jour et des ombres assortis.",
+    "Library": "Bibliothèque"
   },
   "ru": {
     "Open Motion Editor": "Открыть редактор Motion",
@@ -2187,7 +2192,8 @@
     "Subject meets atmosphere": "Объект и атмосфера",
     "Combine the subject from Image 1 with the dramatic lighting and backdrop of Image 2 into one cohesive editorial shot.": "Объедини объект с изображения 1 с драматичным светом и фоном с изображения 2 в один цельный журнальный кадр.",
     "Blend character and environment": "Персонаж и окружение",
-    "Place the figure from Image 1 into the lunar landscape from Image 2 with matching rim light and shadows.": "Помести фигуру с изображения 1 в лунный пейзаж с изображения 2 с согласованным контровым светом и тенями."
+    "Place the figure from Image 1 into the lunar landscape from Image 2 with matching rim light and shadows.": "Помести фигуру с изображения 1 в лунный пейзаж с изображения 2 с согласованным контровым светом и тенями.",
+    "Library": "Библиотека"
   },
   "es": {
     "Open Motion Editor": "Abrir el editor de Motion",
@@ -2552,7 +2558,8 @@
     "Subject meets atmosphere": "Sujeto y atmósfera",
     "Combine the subject from Image 1 with the dramatic lighting and backdrop of Image 2 into one cohesive editorial shot.": "Combina el sujeto de la imagen 1 con la iluminación dramática y el fondo de la imagen 2 en una sola toma editorial coherente.",
     "Blend character and environment": "Fusionar personaje y entorno",
-    "Place the figure from Image 1 into the lunar landscape from Image 2 with matching rim light and shadows.": "Coloca la figura de la imagen 1 en el paisaje lunar de la imagen 2 con luz de contorno y sombras coherentes."
+    "Place the figure from Image 1 into the lunar landscape from Image 2 with matching rim light and shadows.": "Coloca la figura de la imagen 1 en el paisaje lunar de la imagen 2 con luz de contorno y sombras coherentes.",
+    "Library": "Biblioteca"
   },
   "pt-BR": {
     "Open Motion Editor": "Abrir o editor do Motion",
@@ -2917,7 +2924,8 @@
     "Subject meets atmosphere": "Assunto e atmosfera",
     "Combine the subject from Image 1 with the dramatic lighting and backdrop of Image 2 into one cohesive editorial shot.": "Combine o assunto da Imagem 1 com a iluminação dramática e o cenário da Imagem 2 em uma foto editorial coesa.",
     "Blend character and environment": "Mesclar personagem e cenário",
-    "Place the figure from Image 1 into the lunar landscape from Image 2 with matching rim light and shadows.": "Coloque a figura da Imagem 1 na paisagem lunar da Imagem 2 com luz de recorte e sombras coerentes."
+    "Place the figure from Image 1 into the lunar landscape from Image 2 with matching rim light and shadows.": "Coloque a figura da Imagem 1 na paisagem lunar da Imagem 2 com luz de recorte e sombras coerentes.",
+    "Library": "Biblioteca"
   },
   "it": {
     "Open Motion Editor": "Apri l’editor di Motion",
@@ -3282,7 +3290,8 @@
     "Subject meets atmosphere": "Soggetto e atmosfera",
     "Combine the subject from Image 1 with the dramatic lighting and backdrop of Image 2 into one cohesive editorial shot.": "Combina il soggetto dell’immagine 1 con l’illuminazione drammatica e lo sfondo dell’immagine 2 in un unico scatto editoriale coerente.",
     "Blend character and environment": "Unisci personaggio e ambiente",
-    "Place the figure from Image 1 into the lunar landscape from Image 2 with matching rim light and shadows.": "Inserisci la figura dell’immagine 1 nel paesaggio lunare dell’immagine 2 con controluce e ombre coerenti."
+    "Place the figure from Image 1 into the lunar landscape from Image 2 with matching rim light and shadows.": "Inserisci la figura dell’immagine 1 nel paesaggio lunare dell’immagine 2 con controluce e ombre coerenti.",
+    "Library": "Libreria"
   },
   "tr": {
     "Open Motion Editor": "Motion düzenleyicisini aç",
@@ -3647,6 +3656,7 @@
     "Subject meets atmosphere": "Özne ve atmosfer uyumu",
     "Combine the subject from Image 1 with the dramatic lighting and backdrop of Image 2 into one cohesive editorial shot.": "Görsel 1’deki özneyi Görsel 2’deki dramatik ışık ve arka planla tutarlı tek bir editoryal karede birleştir.",
     "Blend character and environment": "Karakter ve ortamı birleştir",
-    "Place the figure from Image 1 into the lunar landscape from Image 2 with matching rim light and shadows.": "Görsel 1’deki figürü Görsel 2’deki ay yüzeyine uyumlu kenar ışığı ve gölgelerle yerleştir."
+    "Place the figure from Image 1 into the lunar landscape from Image 2 with matching rim light and shadows.": "Görsel 1’deki figürü Görsel 2’deki ay yüzeyine uyumlu kenar ışığı ve gölgelerle yerleştir.",
+    "Library": "Kütüphane"
   }
 }

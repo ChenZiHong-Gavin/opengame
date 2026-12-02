@@ -1214,6 +1214,51 @@ describe('ArtifactBrowserPane Game Studio mode', () => {
     expect(onOpenWebUrl).not.toHaveBeenCalled();
   });
 
+  it('shows the waiting stage while building and the stopped card once the turn ends without a playable build', async () => {
+    const halfBuilt = {
+      id: 'half-built',
+      title: 'Half Built',
+      status: 'building',
+      source: 'mine',
+      genre: 'arcade',
+      orientation: 'landscape',
+      playUrl: '/api/games/half-built/play/index.html',
+      updatedAt: '2026-12-01T10:00:00.000Z',
+    };
+    vi.mocked(fetch).mockImplementation(async input => {
+      const url = String(input);
+      if (url.includes('/handoff')) return Response.json({ agentInstruction: 'continue half-built' });
+      if (url.includes('/games/half-built')) return Response.json(halfBuilt);
+      return Response.json({ games: [halfBuilt] });
+    });
+    const building: SuperAgentArtifact = {
+      id: 'game:half-built',
+      kind: 'game-project',
+      projectId: 'half-built',
+      title: 'Half Built',
+      url: '/motion-api/games/half-built/play/index.html',
+      revision: '2026-12-01T10:00:00.000Z',
+      buildPhase: 'building',
+      createdAt: 1000,
+      updatedAt: 1000,
+    };
+
+    const { rerenderOptions } = await renderViewer([building], building.id, { studioMode: 'game', chatRunning: true });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(container.querySelector('.om-sa-build-wait-track')).not.toBeNull();
+
+    await rerenderOptions({ studioMode: 'game', chatRunning: false }, [building]);
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(container.querySelector('.om-sa-build-wait-track')).toBeNull();
+    expect(container.querySelector('iframe[title="Half Built"]')).toBeNull();
+    expect(container.textContent).toContain('The Agent stopped before finishing this game.');
+  });
+
   it('OPEND-5975: unlocks early playable preview during building, auto-updates while untouched, and defers reload to topbar pill + toast after user interaction', async () => {
     const onNotify = vi.fn();
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input: RequestInfo | URL) => {

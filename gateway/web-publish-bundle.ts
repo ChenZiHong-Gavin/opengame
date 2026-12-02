@@ -336,7 +336,7 @@ async function computeSourceStatSignature(
         continue;
       }
       const relPosix = relDir ? `${relDir}/${entry.name}` : entry.name;
-      if (kind === 'game' && /^(?:trailer|design|publish|assets\/playtests|assets-raw)(?:\/|$)/i.test(relPosix)) {
+      if (kind === 'game' && /^(?:trailer|design|publish|wechat-minigame|assets\/playtests|assets-raw)(?:\/|$)/i.test(relPosix)) {
         continue;
       }
       const info = await lstat(path.join(resolvedRoot, relPosix));
@@ -398,7 +398,7 @@ async function collectSourceFiles(
         continue;
       }
       const relPosix = relDir ? `${relDir}/${entry.name}` : entry.name;
-      if (kind === 'game' && /^(?:game\.json$|(?:trailer|design|publish|assets\/playtests|assets-raw)(?:\/|$))/i.test(relPosix)) {
+      if (kind === 'game' && /^(?:game\.json$|(?:trailer|design|publish|wechat-minigame|assets\/playtests|assets-raw)(?:\/|$))/i.test(relPosix)) {
         continue;
       }
       const absPath = path.join(resolvedRoot, relPosix);
@@ -557,6 +557,7 @@ export async function buildPublishBundle(input: {
   };
 
   const stagedFiles: StagedPublishFile[] = [];
+  const unresolvedLocalAssetRefs: string[] = [];
   for (const file of rawFiles) {
     if (!REWRITABLE_TEXT_FILE.test(file.path)) {
       let data = file.data;
@@ -586,6 +587,8 @@ export async function buildPublishBundle(input: {
         const bundledPath = await resolveBundledAssetPath(match[1], match[2]);
         if (bundledPath) {
           replacements.set(full, relativePosixPath(runtimeBasePath, bundledPath));
+        } else if (unresolvedLocalAssetRefs.length < 10) {
+          unresolvedLocalAssetRefs.push(`${file.path}: ${full}`);
         }
       }
       if (replacements.size > 0) {
@@ -718,6 +721,11 @@ export async function buildPublishBundle(input: {
     .slice(0, 5)
     .map(item => ({ file: item.file, bytes: item.data.length }));
   const advisories: string[] = [...extraAdvisories];
+  if (unresolvedLocalAssetRefs.length > 0) {
+    advisories.push(
+      `Unresolved local asset URLs were not bundled and will fail on cloud share pages: ${unresolvedLocalAssetRefs.join(', ')}.`,
+    );
+  }
   if (advisories.length === 0 && totalBytes > 15 * 1024 * 1024) {
     advisories.push(`Bundle is ${(totalBytes / (1024 * 1024)).toFixed(2)} MiB; consider downscaling oversized textures or lazy-loading secondary assets for faster cold starts.`);
   }

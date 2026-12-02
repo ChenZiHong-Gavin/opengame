@@ -12,7 +12,7 @@
  *    (miniprogram-ci `ci.upload`, `cli upload`, tt-minigame-ide-cli `tmg upload`);
  *  - itch.io `butler push`, Telegram bot creation, review-status callbacks.
  */
-import { WebPublishApiError, webPublishClient } from '../../components/webPublishClient';
+import { webPublishClient, webPublishErrorKind } from '../../components/webPublishClient';
 
 export interface GamePublishLinkTarget {
   /** Game ID used by the toolbar Share button. */
@@ -28,11 +28,14 @@ export interface GamePublishLinkError {
   authRequired: boolean;
 }
 
-export async function publishGameLink(target: GamePublishLinkTarget): Promise<{ url: string; updated: boolean }> {
+export async function publishGameLink(
+  target: GamePublishLinkTarget,
+  deployMode: 'publish' | 'resume' = 'publish',
+): Promise<{ url: string; updated: boolean }> {
   const published = await webPublishClient.publish('game', target.targetId, {
     filePath: target.filePath,
     embedUrl: target.embedUrl,
-    deployMode: 'publish',
+    deployMode,
     name: target.title,
   });
   if (!published.url) throw new Error('Published, but no link came back');
@@ -40,6 +43,6 @@ export async function publishGameLink(target: GamePublishLinkTarget): Promise<{ 
 }
 
 export function describeLinkError(error: unknown): GamePublishLinkError {
-  const authRequired = error instanceof WebPublishApiError && (error.status === 401 || error.code === 'AUTH_REQUIRED');
+  const authRequired = webPublishErrorKind(error) === 'auth_required';
   return { message: error instanceof Error ? error.message : String(error), authRequired };
 }

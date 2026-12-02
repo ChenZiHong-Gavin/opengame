@@ -1335,6 +1335,9 @@ test('the subscription page opens in the system browser through a one-time accou
   assert.equal(new URL(attributed.url).searchParams.has('utm_source'), false);
   assert.equal(new URL(targets.at(-1)!, 'https://x.test').searchParams.get('od_entry_id'), attributedEntryId(entryId));
   assert.equal(new URL(targets.at(-1)!, 'https://x.test').searchParams.get('od_placement_id'), 'gui__studio__design__video');
+  // The model hub's placement keeps its underscore, matching the Pricing link it replaces.
+  const hub = await account.openSubscription(launch, { hookId: 'studio_free_gate', entryId: randomUUID(), studioId: 'model_hub', modality: 'all' });
+  assert.equal(new URL(hub.url).searchParams.get('od_placement_id'), 'gui__studio__model_hub__all');
   // A launcher failure hands the link back to Studio.
   response = () => Response.json({ intentId: 'intent-2' });
   assert.deepEqual(await account.openSubscription(async () => { throw new Error('no browser'); }), { url: 'https://open-design.ai/cloud/login?intentId=intent-2', opened: false });

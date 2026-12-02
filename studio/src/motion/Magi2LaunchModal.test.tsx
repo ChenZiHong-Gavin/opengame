@@ -10,11 +10,14 @@ import {
   MAGI2_MODAL_DISMISSED_STORAGE_NAME,
   MAGI2_MODAL_SEEN_COOKIE,
   MAGI2_MODAL_VIDEO_URL,
+  OPENGAME_MODAL_VARIANT_STORAGE_NAME,
   buildMagi2ConsolePlanUrl,
   endOfLocalDay,
   localDayKey,
   isMagi2ModalOpen,
   readMagi2CountdownParts,
+  readOpenGameModalVariant,
+  resolveMagi2ModalArm,
   resolveMagi2ModalCopy,
   shouldSkipExploreHeroIntro,
 } from './magi2LaunchModalConfig';
@@ -157,7 +160,13 @@ describe('OpenGame Magi2LaunchModal logic & assets', () => {
 describe('OpenGame Magi2LaunchModal runtime behavior', () => {
   it('opens for guests, writes shared od_bf_magi2_modal_seen cookie, uses remote video URL, and renders console plan CTA', () => {
     mockAccountState.account = { state: 'signed-out' };
-    renderWithI18n(<Magi2LaunchModal trackingPage="explore" />);
+    // The MAGI-2 arm remains on OpenMotion; OpenGame runs the A/B arms covered below.
+    (globalThis as { __OM_SOURCE_PRODUCT__?: unknown }).__OM_SOURCE_PRODUCT__ = 'openmotion';
+    try {
+      renderWithI18n(<Magi2LaunchModal trackingPage="explore" />);
+    } finally {
+      delete (globalThis as { __OM_SOURCE_PRODUCT__?: unknown }).__OM_SOURCE_PRODUCT__;
+    }
     const modal = document.querySelector('[data-testid="magi2-launch-modal"]');
     expect(modal).toBeTruthy();
     expect(document.querySelector('[data-testid="magi2-launch-modal-headline"]')?.textContent).toBe('全网首发 MAGI-2');
@@ -418,5 +427,81 @@ describe('MAGI-2 modal daily cap', () => {
     root = createRoot(host);
     renderWithI18n(<Magi2LaunchModal trackingPage="creative_studio" />);
     expect(document.querySelector('[data-testid="magi2-launch-modal"]')).toBeTruthy();
+  });
+});
+
+describe('OpenGame Black Friday modal A/B test', () => {
+  const productGlobal = globalThis as { __OM_SOURCE_PRODUCT__?: unknown };
+
+  beforeEach(() => {
+    window.localStorage.clear();
+    productGlobal.__OM_SOURCE_PRODUCT__ = 'opengame';
+  });
+
+  afterEach(() => {
+    delete productGlobal.__OM_SOURCE_PRODUCT__;
+    window.localStorage.clear();
+  });
+
+  it('keeps OpenMotion on the MAGI-2 arm and splits OpenGame into two sticky arms', () => {
+    expect(resolveMagi2ModalArm('openmotion')).toBe('magi2');
+    const memory = new Map<string, string>();
+    const storage = { getItem: (key: string) => memory.get(key) ?? null, setItem: (key: string, value: string) => void memory.set(key, value) };
+    expect(readOpenGameModalVariant({ search: '', storage, random: () => 0.2 })).toBe('image_unlimited');
+    // A stored arm wins over a new random draw.
+    expect(readOpenGameModalVariant({ search: '', storage, random: () => 0.9 })).toBe('image_unlimited');
+    expect(readOpenGameModalVariant({ search: '', storage: null, random: () => 0.9 })).toBe('annual_discount');
+    // A preview URL pins an arm without persisting it.
+    expect(readOpenGameModalVariant({ search: '?bf_modal_variant=annual_discount', storage })).toBe('annual_discount');
+    expect(memory.get(OPENGAME_MODAL_VARIANT_STORAGE_NAME)).toBe('image_unlimited');
+  });
+
+  it('provides complete localized copy for both OpenGame arms without the MAGI-2 benefit', () => {
+    for (const arm of ['image_unlimited', 'annual_discount'] as const) {
+      const en = resolveMagi2ModalCopy('en', (msg, values, context) => translate('en', msg, values, context), arm);
+      for (const { locale } of languages) {
+        const copy = resolveMagi2ModalCopy(locale, (msg, values, context) => translate(locale, msg, values, context), arm);
+        expect(copy.headline, `MAGI-2 leaked into ${arm} for ${locale}`).not.toContain('MAGI-2');
+        expect(copy.description.some(s => s.strong), `missing bold segments in ${arm} for ${locale}`).toBe(true);
+        expect(copy.closeLabel.trim().length, `empty closeLabel in ${arm} for ${locale}`).toBeGreaterThan(0);
+        if (locale !== 'en') {
+          expect(copy.headline, `untranslated headline in ${arm} for ${locale}`).not.toBe(en.headline);
+          expect(copy.description.map(s => s.text).join(''), `untranslated description in ${arm} for ${locale}`).not.toBe(
+            en.description.map(s => s.text).join(''),
+          );
+        }
+      }
+    }
+  });
+
+  it('tracks view, close and claim under the assigned arm hook and passes it to checkout attribution', () => {
+    window.history.replaceState({}, '', '/?bf_modal_variant=image_unlimited');
+    renderWithI18n(<Magi2LaunchModal trackingPage="creative_studio" />);
+    const modal = document.querySelector('[data-testid="magi2-launch-modal"]');
+    expect(modal?.getAttribute('data-modal-arm')).toBe('image_unlimited');
+    expect(document.querySelector('[data-testid="magi2-launch-modal-headline"]')?.textContent).toBe('做游戏素材，7 天无限生图');
+    expect(trackMotion).toHaveBeenCalledWith('surface_view', expect.objectContaining({ element: 'modal', hook_id: 'bf_modal_image' }));
+    const cta = document.querySelector<HTMLAnchorElement>('[data-testid="magi2-launch-modal-cta"]');
+    // Checkout keeps the AMR-registered entry source; the arm joins payments through the claim's entry_id.
+    expect(new URL(cta!.href).searchParams.get('od_entry_source')).toBe('bf_banner');
+    const pinned = new URL(
+      buildMagi2ConsolePlanUrl('11111111-2222-3333-4444-555555555555', {
+        locationHref: 'https://game.open-design.ai/?bf_modal_variant=image_unlimited&utm_source=x',
+      }),
+    );
+    expect(pinned.searchParams.has('bf_modal_variant')).toBe(false);
+    expect(pinned.searchParams.get('utm_source')).toBe('x');
+    act(() => {
+      document.querySelector<HTMLButtonElement>('[data-testid="magi2-launch-modal-close"]')?.click();
+    });
+    expect(trackMotion).toHaveBeenCalledWith('ui_click', expect.objectContaining({ element: 'close_banner', hook_id: 'bf_modal_image' }));
+  });
+
+  it('renders the discount arm for OpenGame devices assigned to it', () => {
+    window.localStorage.setItem(OPENGAME_MODAL_VARIANT_STORAGE_NAME, 'annual_discount');
+    renderWithI18n(<Magi2LaunchModal trackingPage="explore" />);
+    expect(document.querySelector('[data-testid="magi2-launch-modal"]')?.getAttribute('data-modal-arm')).toBe('annual_discount');
+    expect(document.querySelector('[data-testid="magi2-launch-modal-headline"]')?.textContent).toBe('做游戏不再被额度卡住');
+    expect(trackMotion).toHaveBeenCalledWith('surface_view', expect.objectContaining({ element: 'modal', hook_id: 'bf_modal_discount' }));
   });
 });

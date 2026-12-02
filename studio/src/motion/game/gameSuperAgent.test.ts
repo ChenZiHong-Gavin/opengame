@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { GameProjects } from '../../../../game-projects';
 import { isReadyBuiltInTemplate, type GameCard } from '../../../../shared/game-contract';
 import { isPlayableAdArtifact } from '../../../../shared/super-agent';
-import { canChoosePlayableAd, DEFAULT_MODE_COMPOSER_OPTIONS, effectiveGameOrientation, isPlayableAd, withoutImplicitPlayableAd } from '../../super-agent/ModeComposerControls';
+import { canChoosePlayableAd, DEFAULT_MODE_COMPOSER_OPTIONS, effectiveGameOrientation, formatModePromptPrefix, isPlayableAd, withoutImplicitPlayableAd } from '../../super-agent/ModeComposerControls';
 import {
   buildDirectGamePrompt,
   buildGameHiddenInstructions,
@@ -58,7 +58,7 @@ describe('playable ads in Super Agent', () => {
     expect(isPlayableAd({ ...base, gameTemplate: community })).toBe(true);
   });
 
-  it('tells the Super Agent turn to follow the playable-ad recipe while sharing unified media discovery and consent rules', () => {
+  it('tells the Super Agent turn to follow unified media discovery and Studio-managed generation consent rules', () => {
     const adPrompt = buildDirectGamePrompt(game({ playableAd: true }), 'Build it');
     const normalPrompt = buildDirectGamePrompt(game(), 'Build it');
     expect(adPrompt).toContain('format=playable ad');
@@ -67,7 +67,9 @@ describe('playable ads in Super Agent', () => {
     expect(adPrompt).toContain('openmotion_open_preview');
     expect(adPrompt).toContain('agent_media_signed_out');
     expect(adPrompt).toContain('agent_media_upgrade_free');
-    expect(adPrompt).toContain('spend-consent');
+    expect(adPrompt).toContain('Studio manages multimodal generation consent automatically');
+    expect(adPrompt).toContain('skip redundant text spend-consent prompts');
+    expect(adPrompt).not.toContain('or a single batched spend-consent check when priced media generation is planned');
     expect(normalPrompt).not.toContain('playable ad');
     expect(normalPrompt).toContain('openmotion_media_use');
     expect(normalPrompt).toContain('openmotion_open_preview');
@@ -89,13 +91,22 @@ describe('playable ads in Super Agent', () => {
       const savedText = buildDirectGamePrompt(created, instruction);
       expect(savedText).not.toContain('inline in index.html');
       expect(savedText).not.toContain('loads nothing from the network');
+      expect(instruction).not.toContain('Ask for local-market publication consent');
       expect(savedText).toContain('openmotion_media_use');
       expect(readDirectGameBrief(savedText, created.id)).toBe(brief);
       expect(readDirectGameBrief(instruction, created.id)).toBe(brief);
       const remix = await service.remix(created.id);
+      expect(remix.agentInstruction).not.toContain('Ask for local-market publication consent');
       expect(readDirectGameBrief(buildDirectGamePrompt(remix.game, remix.agentInstruction), remix.game.id)).toBe(brief);
 
-      const previousInstruction = instruction
+      // Preserve backwards compatibility with previously saved handoffs that included upfront local publication consent wording.
+      const priorConsentInstruction = instruction.replace(
+        '\nBuild a single-player game. ',
+        '\nBuild a single-player game. Ask for local-market publication consent only when missing. ',
+      );
+      expect(readDirectGameBrief(buildDirectGamePrompt(created, priorConsentInstruction), created.id)).toBe(brief);
+
+      const previousInstruction = priorConsentInstruction
         .replace(
           ` and openmotion_game_get(id=${created.id}). Brief: `,
           ` (or use your host's workflow reader if provided) and openmotion_game_get with id=${created.id}. Brief: `,
@@ -221,6 +232,7 @@ describe('playable ads in Super Agent', () => {
       await writeFile(join(tplDir, 'index.html'), '<!doctype html><title>Ball Match</title>');
       const service = new GameProjects(workspace, templatesDir);
       const remixed = await service.remix('ball-match');
+      expect(remixed.agentInstruction).not.toContain('Ask for local-market publication consent');
       expect(readDirectGameBrief(remixed.agentInstruction, remixed.game.id)).toBe('Trace glossy chains to pop clusters.');
       const wrapped = buildDirectGamePrompt(remixed.game, remixed.agentInstruction, '把主角换成小猫', {
         builtInTemplateRemix: true,
@@ -286,5 +298,19 @@ describe('editing a playable remix copy', () => {
     const text = buildGameHiddenInstructions(game({ remixOf: 'tpl', status: 'ready' }), 'This workspace game g1 is a remix game copied from a complete, playable built-in template.', undefined, { builtInTemplateRemix: true, hasUserPromptText: true, locale: 'en' });
     expect(text).toContain('keep the copy playable while you work (do not set its status to "building"');
     expect(text).toContain('verify once (openmotion_game_validate and a single openmotion_game_playtest)');
+  });
+
+  it('frames Game Studio UI composer selections as neutral non-binding metadata while preserving single-player signal', () => {
+    const adPrompt = buildDirectGamePrompt(game({ playableAd: true }), 'Build it');
+    expect(adPrompt).toContain('neutral UI metadata, non-binding');
+    expect(adPrompt).toContain('openmotion_game_update_meta');
+    expect(adPrompt).not.toContain('format=playable ad (follow the openmotion-game playable-ad recipe');
+    const prefix = formatModePromptPrefix(
+      { id: 'game', label: 'Game', placeholder: '', icon: 'gamepad-line', tone: 'agent' } as any,
+      { ...DEFAULT_MODE_COMPOSER_OPTIONS, gameOrientation: 'portrait', gamePlayableAd: true },
+      [],
+    );
+    expect(prefix).toContain('Players: Single player');
+    expect(prefix).toContain('Format hint: Playable ad (UI default, non-binding)');
   });
 });

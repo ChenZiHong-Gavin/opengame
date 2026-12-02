@@ -39,6 +39,9 @@ const IGNORED_UNTRACKED_PATHS = new Set([
 const MCP_SCHEMA_FILES = new Set([
   'shared/mcp-profiles.json',
   'shared/mcp-registry.ts',
+  'shared/opendesign-kernel-tools.ts',
+  'shared/registries/studio-registry.ts',
+  'kernel-dispatcher.ts',
   'shared/phase1-tools.ts',
   'shared/game-tools.ts',
   'shared/design-tools.ts',
@@ -55,6 +58,7 @@ function isStudioBuildInputPath(normalizedPath: string): boolean {
 }
 
 const SYNCABLE_SKILLS = [
+  'opendesign',
   'opengame',
   'openmotion',
   ...packagedSkills,
@@ -281,6 +285,10 @@ export function shouldAutoUpdateForToolCall(toolName: string, args: unknown): bo
     ? args as Record<string, unknown>
     : undefined;
   switch (toolName) {
+    case 'opendesign_project_write':
+      return input?.action === 'create';
+    case 'opendesign_capability_run':
+      return input?.dryRun !== true;
     case 'openmotion_game_create':
     case 'openmotion_create_project':
       return true;
@@ -695,16 +703,22 @@ export async function syncInstalledHostSkills(
       if (!info || info.isSymbolicLink() || !info.isDirectory()) continue;
       if (await isInsideDirectory(repoRoot, targetDir)) continue;
 
-      // Never overwrite npm-managed installer bundles.
-      const scopeRaw = await readFile(path.join(targetDir, 'scope.json'), 'utf8').catch(() => null);
-      if (scopeRaw) {
+      // Never overwrite npm-managed installer bundles or flat Skills.
+      let npmManaged = false;
+      for (const marker of ['scope.json', 'openmotion-install.json']) {
+        const scopeRaw = await readFile(path.join(targetDir, marker), 'utf8').catch(() => null);
+        if (!scopeRaw) continue;
         try {
           const scope = JSON.parse(scopeRaw);
-          if (scope?.managedBy === '@openmotion/installer') continue;
+          if (scope?.managedBy === '@openmotion/installer') {
+            npmManaged = true;
+            break;
+          }
         } catch {
           // Ignore malformed scope metadata and verify SKILL.md ownership below.
         }
       }
+      if (npmManaged) continue;
 
       // Only overwrite directories verified to contain this exact OpenMotion skill.
       const existingSkillMd = await readFile(path.join(targetDir, 'SKILL.md'), 'utf8').catch(() => '');

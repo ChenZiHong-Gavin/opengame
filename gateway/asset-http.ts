@@ -28,13 +28,20 @@ export async function assetHttp(req: IncomingMessage, res: ServerResponse, url: 
     const filename = path.join(staging, randomUUID()); let size = 0;
     try {
       const file = await open(filename, 'wx', 0o600);
-      await pipeline(req, new Transform({ transform(chunk, _encoding, callback) {
-        size += chunk.length; callback(size > MAX_ASSET_BYTES ? new Error('Asset exceeds 500 MB') : null, chunk);
-      } }), file.createWriteStream());
+      let sink: ReturnType<typeof file.createWriteStream> | undefined;
+      try {
+        sink = file.createWriteStream({ autoClose: false });
+        await pipeline(req, new Transform({ transform(chunk, _encoding, callback) {
+          size += chunk.length; callback(size > MAX_ASSET_BYTES ? new Error('Asset exceeds 500 MB') : null, chunk);
+        } }), sink);
+      } finally {
+        sink?.destroy();
+        await file.close();
+      }
       const asset = await library.importFile(filename, { requestId, name, expectedModality,
         assetId: url.searchParams.get('assetId') ?? undefined, parentVersionId: url.searchParams.get('parentVersionId') ?? undefined });
       res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ asset }));
-    } finally { await rm(filename, { force: true }); }
+    } finally { await rm(filename, { force: true }).catch(() => {}); }
     return true;
   }
   const media = url.pathname.match(/^\/api\/assets\/([^/]+)\/versions\/([^/]+)\/(?:file|media)$/);

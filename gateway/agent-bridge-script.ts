@@ -104,7 +104,7 @@ export function renderStandaloneBridgeScript(options: {
   const embeddedAgents = JSON.stringify(localAgents, null, 2);
 
   return `#!/usr/bin/env node
-import { execFile, spawn } from 'node:child_process';
+import { execFile, execFileSync, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
 import { access, mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
@@ -153,13 +153,26 @@ async function resolveBinary(bin) {
     path.join(os.homedir(), '.npm-global/bin'),
     '/opt/homebrew/bin',
     '/usr/local/bin',
-    ...(process.platform === 'win32' && process.env.APPDATA ? [path.join(process.env.APPDATA, 'npm')] : []),
+    ...(process.platform === 'win32'
+      ? [
+          ...(process.env.APPDATA ? [path.join(process.env.APPDATA, 'npm')] : []),
+          ...(process.env.LOCALAPPDATA
+            ? [
+                path.join(process.env.LOCALAPPDATA, 'pnpm'),
+                path.join(process.env.LOCALAPPDATA, 'Volta', 'bin'),
+                path.join(process.env.LOCALAPPDATA, 'cursor-agent'),
+                path.join(process.env.LOCALAPPDATA, 'Microsoft', 'WinGet', 'Links'),
+              ]
+            : []),
+          path.join(os.homedir(), 'scoop', 'shims'),
+        ]
+      : []),
   ];
   const candidates = [
     override,
     ...dirs.flatMap(dir =>
       names.flatMap(name =>
-        (process.platform === 'win32' ? ['.exe', '.cmd'] : ['']).map(ext => path.join(dir, name + ext)),
+        (process.platform === 'win32' ? ['.exe', '.cmd', '.bat'] : ['']).map(ext => path.join(dir, name + ext)),
       ),
     ),
   ];
@@ -175,23 +188,149 @@ async function resolveBinary(bin) {
   return null;
 }
 
-async function agentInvocation(bin, args) {
-  if (!/\\.cmd$/i.test(bin)) return { bin, args };
-  const source = await readFile(bin, 'utf8');
-  const relative = source.match(/"%(?:dp0|~dp0)%?\\\\([^"\\r\\n]+\\.(?:[cm]?js))"/i)?.[1];
-  if (!relative || relative.includes('..') || /[%!]/.test(relative)) {
-    throw new Error('Unsupported CLI shim; use the official executable');
+const WINDOWS_BATCH_RE = /\\.(?:cmd|bat)$/i;
+const NODE_FLAG_RE = /^--?[a-zA-Z0-9][\\w-]*(?:=[\\w.,:@/+-]*)?$/;
+const SHIM_SCRIPT_RE = /^%(?:~dp0|dp0%)\\\\?(.+)$/i;
+const WINDOWS_ABS_PATH_RE = /^[a-zA-Z]:[\\\\/]/;
+const CMD_META_RE = /([()\\][%!^"\`<>&|;, *?])/g;
+
+function batchTokens(line) {
+  return [...line.matchAll(/"([^"]*)"|([^\\s"]+)/g)].map(match => match[1] !== undefined
+    ? { text: match[1], quoted: true }
+    : { text: match[2].replace(/^@+/, ''), quoted: false }).filter(token => token.quoted || token.text);
+}
+
+const isNodeProgram = value => {
+  const trimmed = value.trim();
+  if (/^(?:%(?:~dp0|dp0%)\\\\?)?node(?:\\.exe)?$/i.test(trimmed)) return true;
+  if (/[%!"<>|]/.test(trimmed.replace(/^%(?:~dp0|dp0%)\\\\?/i, ''))) return false;
+  return /(?:^|[\\\\/])node(?:\\.exe)?$/i.test(trimmed);
+};
+
+async function isFile(file) {
+  try { return (await stat(file)).isFile(); } catch { return false; }
+}
+
+function resolveShimPath(shim, token) {
+  if (!token.quoted) return null;
+  const relative = token.text.match(SHIM_SCRIPT_RE)?.[1];
+  if (relative && !/[%!"<>|]/.test(relative)) {
+    return path.resolve(path.dirname(shim), ...relative.split(/[\\\\/]+/).filter(Boolean));
   }
-  return { bin: process.execPath, args: [path.resolve(path.dirname(bin), ...relative.split('\\\\')), ...args] };
+  if ((path.isAbsolute(token.text) || WINDOWS_ABS_PATH_RE.test(token.text)) && !/[%!"<>|]/.test(token.text)) {
+    return token.text;
+  }
+  return null;
+}
+
+async function resolveCmdShim(shim, source) {
+  const programs = [...source.matchAll(/SET\\s+"?_prog=([^"\\r\\n]*)"?/gi)].map(match => match[1]);
+  const prefixIsNode = programs.length > 0 && programs.every(isNodeProgram);
+  let found = null;
+  for (const line of source.split(/\\r?\\n/)) {
+    if (!line.includes('%*') || /^\\s*@?\\s*(?:rem\\b|::|echo\\b)/i.test(line)) continue;
+    const segment = line.slice(line.lastIndexOf('&', line.lastIndexOf('%*')) + 1);
+    const tokens = batchTokens(segment);
+    const end = tokens.findIndex(token => !token.quoted && token.text === '%*');
+    if (end < 1) continue;
+    const script = tokens[end - 1];
+    const target = resolveShimPath(shim, script);
+    if (!target || isNodeProgram(script.text)) continue;
+    let index = end - 2;
+    const nodeArgs = [];
+    while (index >= 0 && !tokens[index].quoted && NODE_FLAG_RE.test(tokens[index].text)) nodeArgs.unshift(tokens[index--].text);
+    if (index > 0) continue;
+    const program = index === 0 ? tokens[0].text : undefined;
+    let candidate = null;
+    if (program !== undefined && (isNodeProgram(program) || (/^%_prog%$/i.test(program) && prefixIsNode))) {
+      const choices = isNodeProgram(program) ? [program] : programs;
+      let nodeBin;
+      for (const choice of choices) {
+        const bundled = resolveShimPath(shim, { text: choice, quoted: true });
+        if (bundled && await isFile(bundled)) { nodeBin = bundled; break; }
+      }
+      candidate = { kind: 'node', target, nodeArgs, ...(nodeBin ? { nodeBin } : {}) };
+    } else if (program === undefined && !nodeArgs.length && /\\.(?:exe|com)$/i.test(target)) {
+      candidate = { kind: 'exe', target, nodeArgs };
+    } else if (program === undefined && !nodeArgs.length && /\\.[cm]?js$/i.test(target)) {
+      candidate = { kind: 'node', target, nodeArgs };
+    }
+    if (!candidate || !(await isFile(candidate.target))) continue;
+    if (found && (found.target !== candidate.target || found.kind !== candidate.kind
+      || (found.nodeBin && candidate.nodeBin && found.nodeBin !== candidate.nodeBin))) return null;
+    if (!found?.nodeBin) found = candidate;
+  }
+  return found;
+}
+
+function cmdShellInvocation(bin, args, comspec = process.env.ComSpec || process.env.COMSPEC || 'cmd.exe') {
+  if ([bin, ...args].some(value => /[\\r\\n\\0]/.test(value))) {
+    throw new Error(\`\${path.basename(bin)} is not a standard npm/pnpm wrapper, so multi-line prompts cannot be passed through cmd.exe safely; reinstall the Agent with npm or pnpm, or point OpenGame at its official executable\`);
+  }
+  if ([bin, ...args].some(value => /[%!^]/.test(value))) {
+    throw new Error(\`\${path.basename(bin)} is not a standard npm/pnpm wrapper, so paths or arguments containing %, ! or ^ cannot be passed through cmd.exe without changing their contents; reinstall the Agent with npm or pnpm, or point OpenGame at its official executable\`);
+  }
+  const escapeCmd = value => value.replace(CMD_META_RE, '^$1');
+  const escapeArg = value => {
+    let arg = value.replace(/(\\\\*)"/g, '$1$1\\\\"').replace(/(\\\\*)$/, '$1$1');
+    arg = \`"\${arg}"\`.replace(CMD_META_RE, '^$1');
+    return arg.replace(CMD_META_RE, '^$1');
+  };
+  const line = [escapeCmd(bin), ...args.map(escapeArg)].join(' ');
+  return { bin: comspec, args: ['/d', '/s', '/c', \`"\${line}"\`], spawnOptions: { windowsVerbatimArguments: true } };
+}
+
+const killProcessTree = pid => {
+  execFileSync('taskkill', ['/pid', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true, timeout: 5_000 });
+};
+
+function adoptAgentProcess(child, spawnOptions, platform = process.platform, killTree = killProcessTree) {
+  if (!spawnOptions?.windowsVerbatimArguments || platform !== 'win32') return child;
+  const origKill = child.kill.bind(child);
+  child.kill = signal => {
+    if (child.pid !== undefined && child.exitCode === null && child.signalCode === null) {
+      try {
+        killTree(child.pid);
+        return true;
+      } catch { /* fallback */ }
+    }
+    return origKill(signal);
+  };
+  return child;
+}
+
+async function agentInvocation(bin, args, options = {}) {
+  if (!WINDOWS_BATCH_RE.test(bin)) return { bin, args };
+  const source = await readFile(bin, 'utf8');
+  const shim = await resolveCmdShim(bin, source);
+  if (shim?.kind === 'node') return { bin: shim.nodeBin ?? process.execPath, args: [...shim.nodeArgs, shim.target, ...args] };
+  if (shim?.kind === 'exe') return { bin: shim.target, args };
+  if (options.allowShell) return cmdShellInvocation(bin, args);
+  throw new Error(\`Unsupported CLI shim \${path.basename(bin)}; use the official executable\`);
+}
+
+async function claudeCliInvocation(bin, baseArgs, instructions, prompt) {
+  const argsWithInstructions = instructions ? [...baseArgs, '--append-system-prompt', instructions] : baseArgs;
+  try {
+    const command = await agentInvocation(bin, argsWithInstructions, { allowShell: true });
+    return { command, stdinPrompt: prompt };
+  } catch (err) {
+    if (!WINDOWS_BATCH_RE.test(bin) || !instructions) throw err;
+    const command = await agentInvocation(bin, baseArgs, { allowShell: true });
+    return {
+      command,
+      stdinPrompt: \`<openmotion-system-instructions>\\n\${instructions}\\n</openmotion-system-instructions>\\n\\n\${prompt}\`,
+    };
+  }
 }
 
 async function probeCli(bin, args) {
   try {
-    const cmd = await agentInvocation(bin, args);
+    const cmd = await agentInvocation(bin, args, { allowShell: true });
     return await new Promise(resolve =>
-      execFile(cmd.bin, cmd.args, { timeout: 12_000, maxBuffer: 12 * 1024 * 1024, windowsHide: true }, (error, stdout, stderr) =>
+      adoptAgentProcess(execFile(cmd.bin, cmd.args, { ...cmd.spawnOptions, timeout: 12_000, maxBuffer: 12 * 1024 * 1024, windowsHide: true }, (error, stdout, stderr) =>
         resolve({ ok: !error, text: stdout || stderr }),
-      ),
+      ), cmd.spawnOptions),
     );
   } catch {
     return { ok: false, text: '' };
@@ -248,11 +387,11 @@ async function discoverQwenModels() {
 }
 
 async function discoverAcp(bin, args) {
-  const cmd = await agentInvocation(bin, args);
+  const cmd = await agentInvocation(bin, args, { allowShell: true });
   const directory = await mkdtemp(path.join(os.tmpdir(), 'openmotion-bridge-acp-'));
   try {
     return await new Promise((resolve, reject) => {
-      const child = spawn(cmd.bin, cmd.args, { cwd: directory, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+      const child = adoptAgentProcess(spawn(cmd.bin, cmd.args, { ...cmd.spawnOptions, cwd: directory, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true }), cmd.spawnOptions);
       let finished = false, buffer = '', bytes = 0;
       const finish = (error, value) => {
         if (finished) return;
@@ -369,11 +508,11 @@ async function scanLocalAgents() {
 }
 
 class CodexAppRpc {
-  constructor(bin, cwd, onMessage, onClose) {
+  constructor(bin, cwd, onMessage, onClose, args = ['app-server', '--listen', 'stdio://'], spawnOptions) {
     this.sequence = 0;
     this.pending = new Map();
     this.buffer = '';
-    this.child = spawn(bin, ['app-server', '--listen', 'stdio://'], { cwd, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+    this.child = adoptAgentProcess(spawn(bin, args, { ...spawnOptions, env: { ...process.env, ...spawnOptions?.env, OPENGAME_CALLER_SURFACE: 'studio_super_agent' }, cwd, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true }), spawnOptions);
     this.child.stderr.resume();
     this.child.stdout.setEncoding('utf8');
     this.child.stdout.on('data', chunk => {
@@ -401,8 +540,10 @@ class CodexAppRpc {
         }
       }
     });
-    const close = () => {
-      const error = new Error('Agent connection closed');
+    let closed = false;
+    const settleClose = error => {
+      if (closed) return;
+      closed = true;
       for (const pending of this.pending.values()) {
         clearTimeout(pending.timer);
         pending.reject(error);
@@ -410,8 +551,14 @@ class CodexAppRpc {
       this.pending.clear();
       onClose(error);
     };
-    this.child.once('error', close);
-    this.child.once('exit', close);
+    this.child.once('error', err => settleClose(new Error(\`Could not start Agent process (\${err?.code || 'spawn_failed'})\`)));
+    this.child.once('close', (code, signal) => settleClose(
+      code && code !== 0
+        ? new Error(\`Agent process exited unexpectedly (code \${code})\`)
+        : signal
+          ? new Error(\`Agent process terminated unexpectedly (\${signal})\`)
+          : new Error('Agent connection closed'),
+    ));
   }
   send(value) {
     if (!this.child.stdin.destroyed) this.child.stdin.write(JSON.stringify(value) + '\\n');
@@ -634,6 +781,7 @@ async function runMain() {
         return;
       }
       if (dispatch.engine === 'codex') {
+        const cmd = await agentInvocation(bin, ['app-server', '--listen', 'stdio://'], { allowShell: true });
         await new Promise((resolve, reject) => {
           let settled = false;
           let rpc;
@@ -648,7 +796,7 @@ async function runMain() {
           kill = () => rpc?.close();
           const codexMessagePhases = new Map();
           const normalizePhase = raw => (raw === 'commentary' || raw === 'partial_answer' || raw === 'final_answer' ? raw : undefined);
-          rpc = new CodexAppRpc(bin, execCwd, async msg => {
+          rpc = new CodexAppRpc(cmd.bin, execCwd, async msg => {
             const { method, params: p = {}, id } = msg;
             try {
               if (method === 'item/tool/call' && id !== undefined) {
@@ -768,7 +916,7 @@ async function runMain() {
               rpc.close();
               finish(err);
             }
-          }, err => { if (!settled && !runController.signal.aborted) finish(err); });
+          }, err => { if (!settled && !runController.signal.aborted) finish(err); }, cmd.args, cmd.spawnOptions);
           void (async () => {
             await rpc.request('initialize', { clientInfo: { name: 'openmotion_bridge', title: 'OpenMotion Bridge', version: BRIDGE_VERSION }, capabilities: { experimentalApi: true } });
             rpc.send({ method: 'initialized' });
@@ -795,18 +943,19 @@ async function runMain() {
             },
           },
         }), { mode: 0o600 });
-        const cliArgs = [
+        const baseCliArgs = [
           '-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages',
           '--mcp-config', mcpConfigPath, '--strict-mcp-config', '--allowedTools', 'mcp__openmotion__*',
-          '--append-system-prompt', dispatch.claudeInstructions || dispatch.instructions,
           ...(dispatch.model && dispatch.model !== 'default' ? ['--model', dispatch.model] : []),
           ...(dispatch.reasoning && dispatch.reasoning !== 'default' ? ['--effort', dispatch.reasoning] : []),
           ...(dispatch.threadId ? ['--resume', dispatch.threadId] : []),
         ];
+        const claudeInstructions = dispatch.claudeInstructions || dispatch.instructions || '';
+        const { command: claudeCmd, stdinPrompt: claudeStdin } = await claudeCliInvocation(bin, baseCliArgs, claudeInstructions, dispatch.prompt);
         let msgId = randomUUID();
         const toolInputs = new Map();
         await new Promise((resolve, reject) => {
-          const child = spawn(bin, cliArgs, { cwd: execCwd, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+          const child = adoptAgentProcess(spawn(claudeCmd.bin, claudeCmd.args, { ...claudeCmd.spawnOptions, env: { ...process.env, ...claudeCmd.spawnOptions?.env, OPENGAME_CALLER_SURFACE: 'studio_super_agent' }, cwd: execCwd, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true }), claudeCmd.spawnOptions);
           let buf = '', stderr = '', settled = false, processing = Promise.resolve();
           const fail = err => { if (!settled) { settled = true; reject(err); } };
           const onAbort = () => { child.kill('SIGTERM'); fail(new Error('Agent conversation stopped')); };
@@ -863,7 +1012,7 @@ async function runMain() {
             runController.signal.removeEventListener('abort', onAbort);
             void processing.then(() => { if (!settled) { settled = true; code ? reject(new Error(stderr.trim() || \`Claude exited (\${code})\`)) : resolve(); } }, fail);
           });
-          child.stdin.end(dispatch.prompt);
+          child.stdin.end(claudeStdin);
         });
         await sendEvent(dispatch.runId, { type: 'turn.completed' });
         return;
@@ -871,9 +1020,10 @@ async function runMain() {
 
       const cliArgs = [...(def?.startArgs ?? [])];
       if (dispatch.model && dispatch.model !== 'default' && def?.modelFlag) cliArgs.push(def.modelFlag, dispatch.model);
+      const fallbackCmd = await agentInvocation(bin, cliArgs, { allowShell: true });
       const msgId = randomUUID();
       await new Promise((resolve, reject) => {
-        const child = spawn(bin, cliArgs, { cwd: execCwd, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+        const child = adoptAgentProcess(spawn(fallbackCmd.bin, fallbackCmd.args, { ...fallbackCmd.spawnOptions, env: { ...process.env, ...fallbackCmd.spawnOptions?.env, OPENGAME_CALLER_SURFACE: 'studio_super_agent' }, cwd: execCwd, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true }), fallbackCmd.spawnOptions);
         let stdout = '', stderr = '';
         const onAbort = () => { try { child.kill('SIGTERM'); } catch {} };
         runController.signal.addEventListener('abort', onAbort, { once: true });

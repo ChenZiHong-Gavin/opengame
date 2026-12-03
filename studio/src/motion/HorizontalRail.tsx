@@ -2,6 +2,7 @@ import { Children, useLayoutEffect, useId, useRef, useState, type ReactNode } fr
 import { Button } from 'open-design-ui/button';
 import { useI18n } from '../i18n/I18n';
 import { RemixIcon } from '../icons/RemixIcons';
+import '../../../packages/design-system/studio/discovery.css';
 
 type Props = {
   label: string;

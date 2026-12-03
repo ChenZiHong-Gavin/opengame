@@ -118,7 +118,12 @@ export function AccountHandoffCard({ card, handoffKey, onResume, onOpenSettings 
       break;
     case 'resuming':
     case 'done':
-      title = t(publish ? 'Signed in — publishing again' : 'Signed in — continuing your request'); description = ''; label = '';
+      title = t(publish
+        ? 'Signed in — publishing again'
+        : !signIn
+          ? 'Upgraded to Plus — continuing your request'
+          : 'Signed in — continuing your request');
+      description = ''; label = '';
       break;
     case 'failed':
       title = t(state.reason === 'timeout' ? 'Sign-in timed out.'
@@ -137,15 +142,61 @@ export function AccountHandoffCard({ card, handoffKey, onResume, onOpenSettings 
       break;
   }
 
-  return (
-    <div className="om-sa-action-card" data-kind={card.kind} data-state={state.status} role="group" aria-label={title}>
-      <span className="om-sa-action-card-icon" aria-hidden="true">
-        <RemixIcon name={state.status === 'done' || state.status === 'resuming' ? 'checkbox-circle-line' : publish ? 'global-line' : signIn ? 'account-circle-line' : 'sparkling-line'} size={18} />
-      </span>
-      <div className="om-sa-action-card-copy" aria-live="polite">
-        <strong>{title}</strong>
-        {description && <p id={descriptionId}>{description}</p>}
-      </div>
+  const isPaidCard = (!signIn || state.status === 'opening_plan' || state.status === 'awaiting_upgrade' || (state.status === 'failed' && state.phase === 'upgrade'))
+    && state.status !== 'done'
+    && state.status !== 'resuming'
+    && !(state.status === 'idle' && alreadySignedIn);
+
+  const statusTag = state.status === 'done' || state.status === 'resuming'
+    ? ''
+    : state.status === 'idle' && alreadySignedIn
+      ? ''
+      : state.status === 'authorizing'
+        ? t('Authorizing')
+        : state.status === 'awaiting_upgrade'
+          ? t('Waiting for upgrade')
+          : publish
+            ? t('Free')
+            : signIn && !isPaidCard
+              ? ''
+              : campaign
+                ? t('50% OFF')
+                : card.kind === 'upgrade_go'
+                  ? 'Go → Plus'
+                  : 'Free → Plus';
+
+  const hasActions = Boolean(label || (plansAnchor && pricingUrl) || link || secondary === 'cancel' || secondary === 'refresh' || (secondary === 'settings' && onOpenSettings));
+  const iconName = state.status === 'done' || state.status === 'resuming'
+    ? 'checkbox-circle-line'
+    : publish
+      ? 'global-line'
+      : isPaidCard
+        ? 'flashlight-line'
+        : 'account-circle-line';
+
+  const actionsContent = hasActions ? (
+    <div className="om-sa-action-card-actions">
+      {secondary === 'cancel' && (
+        <Button variant="plain" type="button" className="om-sa-action-card-ghost om-sa-action-card-btn" onClick={() => void cancel()}>
+          {t('Cancel')}
+        </Button>
+      )}
+      {secondary === 'settings' && onOpenSettings && (
+        <Button variant="plain" type="button" className="om-sa-action-card-ghost om-sa-action-card-btn" onClick={() => onOpenSettings(card, state.status === 'failed' ? 'account' : 'api_key')}>
+          {t(state.status === 'failed' ? 'Open account settings' : 'Use my own API key')}
+        </Button>
+      )}
+      {secondary === 'refresh' && (
+        <Button variant="plain" type="button" className="om-sa-action-card-ghost om-sa-action-card-btn" onClick={() => void refresh()}>
+          {t(state.status === 'failed' ? 'Check again' : "I've upgraded")}
+        </Button>
+      )}
+      {link && (
+        <a className="om-sa-deliverable-btn om-sa-action-card-btn" data-primary={!(label || (plansAnchor && pricingUrl)) || undefined} href={link} target="_blank" rel="noreferrer"
+          onClick={linkOpensPlans ? reopenPlans : undefined} onAuxClick={linkOpensPlans ? event => { if (event.button === 1) reopenPlans(event); } : undefined}>
+          {t('Continue in browser')}
+        </a>
+      )}
       {label && (
         <Button
           variant="plain"
@@ -171,30 +222,86 @@ export function AccountHandoffCard({ card, handoffKey, onResume, onOpenSettings 
           onAuxClick={event => { if (event.button === 1) openPricing(event); }}
         >
           <span>{plansAnchor}</span>
-          <RemixIcon name="external-link-line" size={14} />
         </a>
       )}
-      {link && (
-        <a className="om-sa-deliverable-btn om-sa-action-card-btn" href={link} target="_blank" rel="noreferrer"
-          onClick={linkOpensPlans ? reopenPlans : undefined} onAuxClick={linkOpensPlans ? event => { if (event.button === 1) reopenPlans(event); } : undefined}>
-          {t('Continue in browser')}
-        </a>
-      )}
-      {secondary === 'cancel' && (
-        <Button variant="plain" type="button" className="om-sa-deliverable-btn om-sa-action-card-btn" onClick={() => void cancel()}>
-          {t('Cancel')}
-        </Button>
-      )}
-      {secondary === 'refresh' && (
-        <Button variant="plain" type="button" className="om-sa-deliverable-btn om-sa-action-card-btn" onClick={() => void refresh()}>
-          {t(state.status === 'failed' ? 'Check again' : "I've upgraded")}
-        </Button>
-      )}
-      {secondary === 'settings' && onOpenSettings && (
-        <Button variant="plain" type="button" className="om-sa-deliverable-btn om-sa-action-card-btn" onClick={() => onOpenSettings(card, state.status === 'failed' ? 'account' : 'api_key')}>
-          {t(state.status === 'failed' ? 'Open account settings' : 'Use my own API key')}
-        </Button>
-      )}
+    </div>
+  ) : null;
+
+  if (isPaidCard) {
+    const kvRows: Array<{ label: string; value: string }> = [];
+    if (state.status === 'idle' && !alreadySignedIn) {
+      kvRows.push({ label: t('Current plan'), value: card.kind === 'upgrade_go' ? 'Go' : 'Free' });
+      kvRows.push({ label: t('Required plan'), value: t('Plus or above') });
+    } else if (state.status === 'opening_plan') {
+      kvRows.push({ label: t('Required plan'), value: t('Plus or above') });
+    }
+    const footHint = state.status === 'awaiting_upgrade' ? t('Checking every 5s…') : '';
+    return (
+      <div className="om-sa-action-card om-sa-action-card-structured" data-kind={card.kind} data-state={state.status} data-paid="true" role="group" aria-label={title}>
+        <div className="om-sa-action-card-head">
+          <div className="om-sa-action-card-title">
+            <span className="om-sa-action-card-icon" aria-hidden="true">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.85" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M13.2 2.8 5.6 12.2a.9.9 0 0 0 .7 1.45H11v7.55l7.4-9.4a.9.9 0 0 0-.7-1.45H13.2V2.8Z" />
+              </svg>
+            </span>
+            <strong>{title}</strong>
+          </div>
+          {statusTag && <span className="om-sa-action-card-tag">{statusTag}</span>}
+        </div>
+        {(description || kvRows.length > 0) && (
+          <div className="om-sa-action-card-body om-sa-action-card-copy" aria-live="polite">
+            {description && <p id={descriptionId}>{description}</p>}
+            {kvRows.length > 0 && (
+              <div className="om-sa-action-card-kv-list">
+                {kvRows.map(row => (
+                  <div key={row.label} className="om-sa-action-card-kv">
+                    <span>{row.label}</span>
+                    <strong>{row.value}</strong>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+        {actionsContent && (
+          <div className="om-sa-action-card-foot" data-has-hint={footHint ? 'true' : undefined}>
+            {footHint && <span className="om-sa-action-card-hint">{footHint}</span>}
+            {actionsContent}
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  const isResolvedInline = state.status === 'done' || state.status === 'resuming';
+
+  if (isResolvedInline) {
+    return (
+      <div className="om-sa-action-card om-sa-action-card-inline" data-kind={card.kind} data-state={state.status} role="status" aria-live="polite">
+        <span className="om-sa-action-card-icon" aria-hidden="true">
+          <RemixIcon name="checkbox-circle-line" size={14} />
+        </span>
+        <span className="om-sa-action-card-inline-text">{title}</span>
+      </div>
+    );
+  }
+
+  return (
+    <div className="om-sa-action-card" data-kind={card.kind} data-state={state.status} role="group" aria-label={title}>
+      <div className="om-sa-action-card-main om-sa-action-card-copy" aria-live="polite">
+        <div className="om-sa-action-card-title">
+          <span className="om-sa-action-card-icon" aria-hidden="true">
+            <RemixIcon name={iconName} size={15} />
+          </span>
+          <strong>{title}</strong>
+          {statusTag && (
+            <span className="om-sa-action-card-tag">{statusTag}</span>
+          )}
+        </div>
+        {description && <p id={descriptionId}>{description}</p>}
+      </div>
+      {actionsContent}
     </div>
   );
 }

@@ -147,7 +147,7 @@ it('localizes the banner and the Pricing label in every supported language', () 
     const messages = campaignUi[locale];
     act(() => root.render(<I18nProvider key={locale} initialLocale={locale}><BlackFridayTopBanner trackingPage="explore" onClose={() => {}} /><PricingEntry trackingPage="studio" /></I18nProvider>));
     expect(container.textContent).toContain(messages['Claim offer']);
-    expect(container.textContent).toContain(messages['Unlimited Seedream 5.5, DeepSeek v4.1 Flash & more']);
+    expect(container.textContent).toContain(messages['Unlimited Magi-2, Seedream 5.5, DeepSeek v4.1 Flash & more']);
     expect(container.querySelector('aside')!.getAttribute('aria-label')).toBe(messages['Black Friday campaign banner']);
     // Signed out (the account request fails here): the entry is the localized Pricing label.
     const pricing = [...container.querySelectorAll('a[href*="pricing"]')].at(-1)!;
@@ -300,14 +300,20 @@ it('frames the Explore hero around game making in OpenGame and keeps the model-l
 
 it('reports checkout-return plan upgrades and billing failures for PricingEntry and BlackFridayTopBanner', async () => {
   await loadReportingTransport();
-  const responses: Record<string, unknown>[] = [
-    { state: 'signed-in', plan: 'free' },
+  // Each click reads the Free account, opens the plans dialog, then the return refresh reads the next answer.
+  const refreshed: Record<string, unknown>[] = [
     { state: 'signed-in', plan: 'plus' },
-    { state: 'signed-in', plan: 'free' },
     { state: 'signed-in', billingUnavailable: true },
   ];
-  const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
-    new Response(JSON.stringify(responses.shift() ?? { state: 'signed-out' }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+  const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+    const url = String(input);
+    const body = url.includes('/settings/account/subscription')
+      ? { url: 'https://open-design.ai/dashboard?billing=plan', opened: true }
+      : url.includes('refresh=true')
+        ? refreshed.shift() ?? { state: 'signed-out' }
+        : { state: 'signed-in', plan: 'free' };
+    return new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
+  });
 
   try {
     render(<PricingEntry trackingPage="studio" />);
@@ -329,6 +335,28 @@ it('reports checkout-return plan upgrades and billing failures for PricingEntry 
     await act(async () => { window.dispatchEvent(new Event('focus')); });
     expect(tracked().filter(row => row.event === 'entitlement_refresh_result')).toEqual([
       { event: 'entitlement_refresh_result', properties: { page_name: 'explore', hook_id: 'bf_banner', entry_id: stripProductPrefix(bannerEntryId!), outcome: 'failure', plan_changed: false } },
+    ]);
+  } finally {
+    fetchSpy.mockRestore();
+  }
+});
+
+it('arms the checkout-return refresh again when the plans dialog opens after a guest sign-in', async () => {
+  await loadReportingTransport();
+  const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async input =>
+    new Response(JSON.stringify({ state: 'signed-in', plan: String(input).includes('refresh=true') ? 'plus' : 'free' }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+  try {
+    render(<PricingEntry trackingPage="studio" />);
+    const entryId = '00000000-0000-4000-8000-000000000009';
+    // Another entry's hook is ignored; the matching one is taken once.
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent('motion:upgrade-plans-opened', { detail: { hookId: 'bf_banner', entryId } }));
+      window.dispatchEvent(new CustomEvent('motion:upgrade-plans-opened', { detail: { hookId: 'header_pricing', entryId } }));
+    });
+    await act(async () => { window.dispatchEvent(new Event('focus')); });
+    await act(async () => { window.dispatchEvent(new Event('focus')); });
+    expect(tracked().filter(row => row.event === 'entitlement_refresh_result')).toEqual([
+      { event: 'entitlement_refresh_result', properties: { page_name: 'studio', hook_id: 'header_pricing', entry_id: entryId, outcome: 'success', plan_changed: true } },
     ]);
   } finally {
     fetchSpy.mockRestore();

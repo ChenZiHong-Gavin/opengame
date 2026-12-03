@@ -378,6 +378,78 @@ describe('GameShareStatsCard', () => {
     expect(onNotify).toHaveBeenCalledWith(expect.stringContaining('Could not refresh play stats'), 'error');
   });
 
+  // Regression for P0-12: share stats cached on disk by older builds miss counters added later.
+  // The gateway relays them untouched, so the card must render instead of throwing on `.toLocaleString()`.
+  function legacyStatus(stats: unknown): WebPublishStatusResponse {
+    return makeStatus({
+      active: {
+        schemaVersion: 1,
+        targetKind: 'game',
+        targetId: 'g-card',
+        cloudProjectId: 'p1',
+        projectId: 'g-card',
+        filePath: 'index.html',
+        entryPath: 'index.html',
+        name: 'Neon Runner',
+        workspaceId: 'ws_1',
+        ownerMemberId: 'm_1',
+        resourceId: 'res_1',
+        sourceFileId: 'sf_1',
+        sourceKey: 'sk_1',
+        slug: 's1',
+        version: 1,
+        versionId: 'v1',
+        status: 'published',
+        url: 'https://open-design.app/artifact/p1/s1?kind=game',
+        publishedAt: 1700000000000,
+        updatedAt: 1700000000000,
+        fileCount: 3,
+        totalBytes: 2048,
+        contentFingerprint: 'fp-1',
+        sourceRevision: '1',
+        stats: stats as never,
+        statsFetchedAt: Date.now(),
+      },
+    });
+  }
+
+  async function renderCard(status: WebPublishStatusResponse) {
+    vi.stubGlobal('fetch', vi.fn(async () => jsonResponse(status)));
+    await act(async () => {
+      root!.render(
+        <I18nProvider initialLocale="en">
+          <GameShareStatsCard
+            gameId="g-card"
+            gameTitle="Neon Runner"
+            status={status}
+            onStatusChange={vi.fn()}
+            onOpenShare={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+    await flushUi();
+    return container!.querySelector('[data-testid="game-share-stats-card"]') as HTMLElement;
+  }
+
+  it('renders the waiting state instead of crashing when a legacy cached record has no play counters', async () => {
+    const card = await renderCard(legacyStatus({ views: 12, visitors: 5, updatedAt: 1700000000000 }));
+    expect(card).toBeTruthy();
+    expect(card.getAttribute('data-state')).toBe('waiting');
+    expect(card.textContent).toContain('Copy share link');
+  });
+
+  it('renders KPIs with zero fallbacks when a legacy cached record only carries some counters', async () => {
+    const card = await renderCard(legacyStatus({ plays: 9, errorCount: null, mobileRatio: 'n/a' }));
+    expect(card.getAttribute('data-state')).toBe('active');
+    expect(card.querySelector('[data-testid="game-share-kpi-plays"]')?.textContent).toContain('9');
+    expect(card.querySelector('[data-testid="game-share-kpi-plays"]')?.textContent).toContain('7d · 0');
+    expect(card.querySelector('[data-testid="game-share-kpi-players"]')?.textContent).toContain('0');
+    expect(card.querySelector('[data-testid="game-share-kpi-duration"]')?.textContent).toContain('—');
+    expect(card.querySelector('[data-testid="game-share-kpi-mobile"]')?.textContent).toContain('—');
+    expect(card.querySelector('[data-testid="game-share-card-errors"]')).toBeNull();
+  });
+
   it('emits schema-valid web_publish_result copy_link telemetry when copying the share link', async () => {
     const publishedStatus = makeStatus({
       active: {

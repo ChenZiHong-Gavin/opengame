@@ -9,6 +9,7 @@ import { TemplateLibraryDialog } from './TemplateLibraryDialog';
 import { AgentConnectionDialog } from './AgentConnectionDialog';
 import { MotionIcon } from './icons';
 import { reportTemplateEvent } from './editorTracking';
+import '../../../packages/design-system/studio/mcp.css';
 import '../../../web/connect.css';
 import '../../../web/template-gallery.css';
 

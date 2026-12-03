@@ -836,3 +836,64 @@ it('auto-focuses the matching scope tab by current page and opens via Cmd+K over
     window.history.replaceState({}, '', previousUrl);
   }
 });
+
+it('toggles cleanly via Cmd+K when an inert collapsed sidebar trigger and visible topbar trigger coexist', async () => {
+  const { WorkspaceSearchTrigger } = await import('./WorkspaceSearchTrigger');
+  const noop = vi.fn();
+  const container = document.body.appendChild(document.createElement('div'));
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(
+      <I18nProvider initialLocale="en">
+        <div aria-hidden="true" inert={true}>
+          <WorkspaceSearchTrigger
+            destination={null}
+            onSkill={noop}
+            onAsset={noop}
+            onStudio={noop}
+            onScene={noop}
+            onAccount={noop}
+            onLibrary={noop}
+            onCommunity={noop}
+          />
+        </div>
+        <div data-testid="visible-topbar">
+          <WorkspaceSearchTrigger
+            destination={null}
+            onSkill={noop}
+            onAsset={noop}
+            onStudio={noop}
+            onScene={noop}
+            onAccount={noop}
+            onLibrary={noop}
+            onCommunity={noop}
+          />
+        </div>
+      </I18nProvider>,
+    ));
+
+    // Click the visible collapsed topbar trigger to open the palette
+    const visibleBtn = container.querySelector<HTMLButtonElement>('[data-testid="visible-topbar"] button')!;
+    await act(async () => visibleBtn.click());
+    await vi.waitFor(() => {
+      expect(document.querySelectorAll('.om-command-palette').length).toBe(1);
+    });
+
+    // Pressing Cmd+K closes the open palette instead of stacking a second one from the hidden sidebar trigger
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', metaKey: true, bubbles: true, cancelable: true }));
+    });
+    expect(document.querySelectorAll('.om-command-palette').length).toBe(0);
+
+    // Pressing Cmd+K again reopens exactly one palette
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', metaKey: true, bubbles: true, cancelable: true }));
+    });
+    await vi.waitFor(() => {
+      expect(document.querySelectorAll('.om-command-palette').length).toBe(1);
+    });
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+  }
+});

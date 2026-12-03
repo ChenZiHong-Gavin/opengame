@@ -1,3 +1,5 @@
+import '../../../packages/design-system/studio/discovery.css';
+import './sceneDiscovery.css';
 import { createPortal } from 'react-dom';
 import { useDialogBehavior } from '../components/ui/useDialogBehavior';
 import { useToast } from '../hooks/useToast';

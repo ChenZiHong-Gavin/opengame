@@ -6,6 +6,15 @@ const zh = navigator.language.toLowerCase().startsWith('zh'), T = (a, b) => zh ?
 document.documentElement.lang = zh ? 'zh-CN' : 'en';
 document.title = T(META.zh, META.title);
 const W = 360, H = 640;
+const config = { baseSpeed: 0.31, boostBonus: 0.15, spawnInterval: 0.95, maxHits: 3, shakeScale: 1, invulnSec: 1.1 };
+const liveTuned = new Set();
+fetch('./tuning.json').then(r => r.ok ? r.json() : null).then(doc => {
+  doc?.values?.forEach(item => {
+    if (item && Object.hasOwn(config, item.id) && !liveTuned.has(item.id) && typeof item.value === 'number' && Number.isFinite(item.value)) {
+      config[item.id] = item.value;
+    }
+  });
+}).catch(() => {});
 let phase = 'ready', elapsed = 0, score = 0, last = 0, shake = 0, muted = false, audio = null, activePointer = null, px = 180, py = 520;
 // All artwork is local. Incomplete/failed image loads retain the playable canvas fallback.
 const art = Array.from({ length: 16 }, (_, i) => { const im = new Image(); im.src = './assets/' + String(i).padStart(2, '0') + '.webp'; return im; });
@@ -16,7 +25,7 @@ function tile(i, x, y, w, h, size = 96, offset = 0) { const im = art[i]; if (!im
     return false; c.save(); c.beginPath(); c.rect(x, y, w, h); c.clip(); for (let yy = y - size + offset % size; yy < y + h; yy += size)
     for (let xx = x; xx < x + w; xx += size)
         c.drawImage(im, xx, yy, size, size); c.restore(); return true; }
-function impact(x, y, color = '#fff4b0', amount = 24) { burst(x, y, color, amount); flash = reduced ? 0 : .11; shake = reduced ? 0 : Math.max(shake, 4); }
+function impact(x, y, color = '#fff4b0', amount = 24) { burst(x, y, color, amount); flash = reduced ? 0 : .11; shake = reduced ? 0 : Math.max(shake, 4 * config.shakeScale); }
 function tutorial(ms) { if (!(phase === 'ready' || phase === 'playing' && elapsed < 3))
     return; let x = 180 + (reduced ? 0 : Math.sin(ms / 400) * 53); panel(36, 461, 288, 37, '#112236'); text(T(META.hint, META.enHint), 180, 485, 11, '#fff8d4'); if (!sprite(13, x - 18, 501, 48, 58))
     text('☝', x, 540, 40); text('↔', 180, 548, 28, '#ffe49c'); }
@@ -40,7 +49,7 @@ function burst(x, y, color = '#ffe296', n = 14) { for (let i = 0; i < n; i++)
     particles.push({ x, y, vx: (Math.random() - .5) * 170, vy: (Math.random() - .7) * 160, t: .65, color }); if (particles.length > 220)
     particles.splice(0, particles.length - 220); }
 function pop(text, x = 180, y = 330, color = '#fff0a8') { labels.push({ text, x, y, color, t: 1 }); tone(); }
-function hit() { shake = reduced ? 0 : 10; flash = reduced ? 0 : .16; tone(130); }
+function hit() { shake = reduced ? 0 : 10 * config.shakeScale; flash = reduced ? 0 : .16; tone(130); }
 function end(win, text) { phase = win ? 'won' : 'lost'; result = text; activePointer = null; tone(win ? 780 : 140); }
 function start() { if (phase === 'ready')
     phase = 'playing'; }
@@ -68,7 +77,20 @@ canvas.addEventListener('pointermove', e => { if (e.pointerId !== activePointer)
 for (const event of ['pointerup', 'pointercancel', 'lostpointercapture'])
     canvas.addEventListener(event, e => { if (e.pointerId === activePointer)
         activePointer = null; });
-window.__omGame = { state: () => ({ phase, score, elapsed: Number(elapsed.toFixed(2)), muted, assetsReady: art.filter(im => im.complete && im.naturalWidth).length, ...snapshot() }), start, restart };
+window.__omGame = {
+  state: () => ({ phase, score, elapsed: Number(elapsed.toFixed(2)), muted, assetsReady: art.filter(im => im.complete && im.naturalWidth).length, ...snapshot() }),
+  start,
+  restart,
+  tuning: {
+    get: () => ({ ...config }),
+    set: (id, value) => {
+      if (Object.hasOwn(config, id) && typeof value === 'number' && Number.isFinite(value)) {
+        liveTuned.add(id);
+        config[id] = value;
+      }
+    }
+  }
+};
 function frame(ms) {
     const dt = document.hidden ? 0 : Math.min(.033, Math.max(0, (ms - last) / 1000 || 0));
     last = ms;
@@ -135,10 +157,10 @@ function frame(ms) {
 let lane, items, spawn, hits, coins, boost, invuln, distance;
 function init() { lane = 1; items = []; spawn = .5; hits = 0; coins = 0; boost = 0; invuln = 0; distance = 0; }
 function input(p) { lane = Math.max(0, Math.min(2, Math.floor(p.x / 120))); }
-function snapshot() { return { lane, hits, coins, boost: Math.max(0, boost), distance: Math.floor(distance), remaining: Math.max(0, 60 - elapsed), speed: Number((.31 + elapsed * .004 + (boost > 0 ? .15 : 0)).toFixed(2)) }; }
-function hud() { return '♥'.repeat(3 - hits) + '   ' + T('金币 ', 'COINS ') + coins + '   ' + Math.ceil(Math.max(0, 60 - elapsed)) + 's'; }
-function update(dt) { boost = Math.max(0, boost - dt); invuln = Math.max(0, invuln - dt); let speed = .31 + elapsed * .004 + (boost > 0 ? .15 : 0); distance += speed * dt * 120; score = Math.floor(distance) + coins * 10; spawn -= dt; if (spawn <= 0) {
-    spawn = elapsed < 5 ? 1 : elapsed < 15 ? 2.2 : .95 - Math.min(.28, (elapsed - 15) * .004);
+function snapshot() { return { lane, hits, coins, boost: Math.max(0, boost), distance: Math.floor(distance), remaining: Math.max(0, 60 - elapsed), speed: Number((config.baseSpeed + elapsed * .004 + (boost > 0 ? config.boostBonus : 0)).toFixed(2)) }; }
+function hud() { const hearts = Math.max(0, Math.round(config.maxHits) - hits); return '♥'.repeat(hearts) + '   ' + T('金币 ', 'COINS ') + coins + '   ' + Math.ceil(Math.max(0, 60 - elapsed)) + 's'; }
+function update(dt) { boost = Math.max(0, boost - dt); invuln = Math.max(0, invuln - dt); let speed = config.baseSpeed + elapsed * .004 + (boost > 0 ? config.boostBonus : 0); distance += speed * dt * 120; score = Math.floor(distance) + coins * 10; spawn -= dt; if (spawn <= 0) {
+    spawn = elapsed < 5 ? 1 : elapsed < 15 ? Math.max(0.7, config.spawnInterval * 1.9) : Math.max(0.35, config.spawnInterval - Math.min(.28, (elapsed - 15) * .004));
     let obstacleLane = Math.floor(Math.random() * 3);
     if (elapsed >= 5)
         items.push({ lane: obstacleLane, z: 0, type: 'block', variant: Math.random() < .35 ? 'drone' : 'barrier', done: false });
@@ -152,12 +174,12 @@ function update(dt) { boost = Math.max(0, boost - dt); invuln = Math.max(0, invu
             if (o.type === 'block') {
                 if (!invuln) {
                     hits++;
-                    invuln = 1.1;
+                    invuln = config.invulnSec;
                     boost = 0;
                     hit();
                     pop(T('碰撞！', 'HIT!'), 180, 390, '#ff9ba8');
-                    if (hits >= 3) {
-                        end(false, T('三次碰撞 · 距离 ', 'Three hits · distance ') + Math.floor(distance));
+                    if (hits >= Math.max(1, Math.round(config.maxHits))) {
+                        end(false, T('护盾耗尽 · 距离 ', 'Shields depleted · distance ') + Math.floor(distance));
                         return;
                     }
                 }

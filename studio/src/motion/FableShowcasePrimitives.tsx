@@ -1,3 +1,4 @@
+import './fableSpotlight.css';
 import { Button } from 'open-design-ui/button';
 import { memo, useEffect, useMemo } from 'react';
 import { useI18n } from '../i18n/I18n';
@@ -87,7 +88,8 @@ export const FableCollectionSpotlight = memo(function FableCollectionSpotlight({
           <StoryCard
             key={game.id}
             title={localizedGameTitle(game, locale)}
-            label={[t(genreLabels[game.genre]), game.style ? t(styleLabels[game.style]) : ''].filter(Boolean).join(' · ')}
+            labels={game.style ? [t(genreLabels[game.genre]), t(styleLabels[game.style])] : [t(genreLabels[game.genre])]}
+            coverCaption
             poster={cover}
             credit={game.external ? `${game.external.author} · ${fableDisplayModel(game)}` : undefined}
             creditUrl={game.external?.postUrl}

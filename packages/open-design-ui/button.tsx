@@ -11,7 +11,7 @@
  * screenshots). `Button.test.tsx` asserts the two stay in sync.
  */
 
-import { forwardRef, type ButtonHTMLAttributes, type ReactNode } from "react";
+import type { ButtonHTMLAttributes, ReactNode, Ref } from "react";
 import { cn } from "./cn";
 
 export type ButtonVariant = "primary" | "secondary" | "danger" | "ghost" | "plain";
@@ -24,10 +24,11 @@ export interface ButtonBaseProps extends ButtonHTMLAttributes<HTMLButtonElement>
   /** Use plain when the surrounding control supplies its own layout and surface. */
   variant?: ButtonVariant;
   size?: ButtonSize;
+  ref?: Ref<HTMLButtonElement>;
   "data-preview-state"?: PreviewState;
 }
 
-interface ButtonProps extends ButtonBaseProps {
+export interface ButtonProps extends ButtonBaseProps {
   loading?: boolean;
   icon?: ReactNode;
 }
@@ -87,10 +88,36 @@ export const buttonSizes: Record<ButtonSize, string> = {
   lg: "h-ctl-lg px-4 gap-2 rounded-md text-step-13",
 };
 
+const BUTTON_CLASS_CACHE_LIMIT = 512;
+const buttonBaseClassCache = new Map<string, string>();
+const buttonMergedClassCache = new Map<string, string>();
+
+function resolvedButtonBase(variant: ButtonVariant, sizeClasses: string): string {
+  if (variant === "plain") return buttonVariants.plain;
+  const key = `${variant}\0${sizeClasses}`;
+  let cached = buttonBaseClassCache.get(key);
+  if (cached === undefined) {
+    cached = cn(buttonBase, buttonVariants[variant], sizeClasses);
+    if (buttonBaseClassCache.size >= 64) buttonBaseClassCache.clear();
+    buttonBaseClassCache.set(key, cached);
+  }
+  return cached;
+}
+
 export function buttonClasses(variant: ButtonVariant, sizeClasses: string, className?: string) {
-  return variant === "plain"
-    ? cn(buttonVariants.plain, className)
-    : cn(buttonBase, buttonVariants[variant], sizeClasses, className);
+  const base = resolvedButtonBase(variant, sizeClasses);
+  if (!className) return base;
+  const key = `${base}\0${className}`;
+  let cached = buttonMergedClassCache.get(key);
+  if (cached === undefined) {
+    cached = cn(base, className);
+    if (buttonMergedClassCache.size >= BUTTON_CLASS_CACHE_LIMIT) {
+      const oldestKey = buttonMergedClassCache.keys().next().value;
+      if (oldestKey !== undefined) buttonMergedClassCache.delete(oldestKey);
+    }
+    buttonMergedClassCache.set(key, cached);
+  }
+  return cached;
 }
 
 function Spinner() {
@@ -106,31 +133,36 @@ function Spinner() {
   );
 }
 
-export const Button = forwardRef<HTMLButtonElement, ButtonProps>(
-  (
-    { variant = "secondary", size = "md", loading, icon, children, className, disabled, ...props },
-    ref,
-  ) => {
-    const isDisabled = disabled || loading;
-    let leading: ReactNode = null;
-    if (loading) leading = <Spinner />;
-    else if (icon) leading = <span className="shrink-0">{icon}</span>;
-    const classes = buttonClasses(variant, buttonSizes[size], className);
-    return (
-      <button
-        ref={ref}
-        disabled={isDisabled}
-        // `aria-disabled` as well as `disabled`: assistive tech announces the
-        // state even where the native attribute is filtered out of the tree.
-        aria-disabled={isDisabled || undefined}
-        className={classes}
-        {...props}
-        data-odui-component="button"
-      >
-        {leading}
-        {children}
-      </button>
-    );
-  },
-);
-Button.displayName = "Button";
+export function Button({
+  variant = "secondary",
+  size = "md",
+  loading,
+  icon,
+  children,
+  className,
+  disabled,
+  ref,
+  ...props
+}: ButtonProps) {
+  const isDisabled = disabled || loading;
+  let leading: ReactNode = null;
+  if (loading) leading = <Spinner />;
+  else if (icon) leading = <span className="shrink-0">{icon}</span>;
+  const classes = buttonClasses(variant, buttonSizes[size], className);
+  return (
+    <button
+      ref={ref}
+      data-slot="button"
+      disabled={isDisabled}
+      // `aria-disabled` as well as `disabled`: assistive tech announces the
+      // state even where the native attribute is filtered out of the tree.
+      aria-disabled={isDisabled || undefined}
+      className={classes}
+      {...props}
+      data-odui-component="button"
+    >
+      {leading}
+      {children}
+    </button>
+  );
+}

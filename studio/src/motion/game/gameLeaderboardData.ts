@@ -188,8 +188,23 @@ export function buildRegionalTrendEntries(
 }
 
 /**
+ * Display order of the live/curated leaderboard columns for the active region.
+ * China-located users see WeChat Mini Game earners alongside China trends; other regions
+ * surface Global H5, regional trends, blue-ocean opportunities, social hits, and new games first.
+ */
+export function boardOrderForRegion(region: MarketTrendRegion): readonly LeaderboardId[] {
+  return region === 'cn'
+    ? ['h5_playable', 'market_trends', 'monetize', 'opportunities', 'social', 'new']
+    : ['h5_playable', 'market_trends', 'opportunities', 'social', 'new', 'monetize'];
+}
+
+/**
  * Build the Blue-Ocean Opportunity board from desensitized supply-gap metrics so creators can spot
  * underserved high-demand mechanics and start a 100% original game in one click.
+ * For non-global regions, mechanics with reliable regional blue-ocean demand (>= 2 regional hits
+ * and low template supply) receive a regional relevance boost, while regionally crowded mechanics
+ * are damped so high-supply categories or isolated single-hit observations cannot invert the
+ * supply-gap ordering.
  */
 export function buildOpportunityBoard(
   region: MarketTrendRegion = 'global',
@@ -198,21 +213,49 @@ export function buildOpportunityBoard(
   const regionMap = new Map(
     (snapshot.regions[region] ?? []).map(item => [item.mechanicId, item]),
   );
-  const entries: OpportunityEntry[] = snapshot.opportunities.slice(0, LEADERBOARD_SIZE).map((opp, index) => {
+  const candidates = snapshot.opportunities.map((opp, index) => {
     const regional = regionMap.get(opp.mechanicId);
+    const hasReliableRegional = region !== 'global' && Boolean(regional && regional.marketHits >= 2);
+    const isRegionalOpportunity = hasReliableRegional && regional?.crowdingLevel === 'opportunity';
+    const regionalBoost = isRegionalOpportunity && regional ? Math.round(regional.opportunityScore * 0.25) : 0;
+    const crowdingPenalty =
+      hasReliableRegional && regional?.crowdingLevel === 'crowded'
+        ? Math.round((100 - regional.opportunityScore) * 0.2)
+        : 0;
+    const sortScore = opp.opportunityScore + regionalBoost - crowdingPenalty;
     return {
-      rank: index + 1,
-      mechanicId: opp.mechanicId,
-      gameGenre: opp.gameGenre,
-      orientation: opp.orientation,
-      opportunityScore: opp.opportunityScore,
-      marketHits: regional && regional.marketHits > 0 ? regional.marketHits : opp.marketHits,
-      templateCount: opp.templateCount,
-      crowdingLevel: opp.crowdingLevel,
-      seoKeywords: regional?.seoKeywords?.length ? regional.seoKeywords : opp.seoKeywords,
-      recommendedTemplateIds: opp.recommendedTemplateIds,
+      index,
+      sortScore,
+      regionalHits: hasReliableRegional && regional ? regional.marketHits : 0,
+      regionalHeat: hasReliableRegional && regional ? regional.heat : 0,
+      entry: {
+        rank: index + 1,
+        mechanicId: opp.mechanicId,
+        gameGenre: opp.gameGenre,
+        orientation: opp.orientation,
+        opportunityScore: opp.opportunityScore,
+        marketHits: hasReliableRegional && regional ? regional.marketHits : opp.marketHits,
+        templateCount: opp.templateCount,
+        crowdingLevel: hasReliableRegional && regional ? regional.crowdingLevel : opp.crowdingLevel,
+        seoKeywords: hasReliableRegional && regional?.seoKeywords?.length ? regional.seoKeywords : opp.seoKeywords,
+        recommendedTemplateIds: opp.recommendedTemplateIds,
+      },
     };
   });
+
+  if (region !== 'global') {
+    candidates.sort(
+      (a, b) =>
+        b.sortScore - a.sortScore
+        || b.regionalHeat - a.regionalHeat
+        || b.regionalHits - a.regionalHits
+        || a.index - b.index,
+    );
+  }
+
+  const entries: OpportunityEntry[] = candidates
+    .slice(0, LEADERBOARD_SIZE)
+    .map((item, idx) => ({ ...item.entry, rank: idx + 1 }));
   return { id: 'opportunities', data: 'live', entries };
 }
 

@@ -9,7 +9,7 @@ import { withProcessLock } from '../shared/process-lock.ts';
 
 const execute = promisify(execFile);
 /** The OpenDesign connector version this release speaks to. */
-export const connectorVersion = '0.1.12';
+export const connectorVersion = '0.1.13';
 export const connectorPackage = '@powerformer/vela-cli';
 /** Why a connector could not be prepared: npm was not found, npm could not install it, or the installed copy does not run. */
 export type ConnectorProblem = 'npm_missing' | 'install_failed' | 'install_timeout' | 'start_failed';

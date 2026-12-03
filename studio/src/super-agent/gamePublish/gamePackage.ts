@@ -1,10 +1,13 @@
 /**
  * Builds real packages in the browser from the game's own files:
- *  - reads /motion-api/games/:id/play/index.html and inlines the local files it references;
- *  - single-file zips for itch.io and Douyin Interactive Space;
- *  - a TapTap H5 zip: the full game directory inside one top-level folder (TapTap rejects index.html at the root);
- *  - a Xiaohongshu zip with inline scripts moved into files;
- *  - playable ads per network (store button rewritten to the network CTA, network files added).
+ *  - prefers `/motion-api/games/:id/export` for platform zips so workspace library assets
+ *    (`/motion-api/assets/.../media`) and Studio play URLs are rewritten into `_shared-assets/...`
+ *    and bundled cleanly;
+ *  - falls back to `/files` + `/play/:path` or `/play/index.html` inlining when `/export` is
+ *    unavailable (404/405/501), never silently falling back on 413 or server export errors;
+ *  - wraps TapTap H5 zips inside one top-level folder (TapTap rejects index.html at the root);
+ *  - splits inline scripts into files for Xiaohongshu;
+ *  - builds playable ads per network (store button rewritten to the network CTA, network files added).
  * Every check result is measured on the file the user downloads.
  */
 import { parse, type Literal, type Node } from 'acorn';
@@ -143,6 +146,134 @@ async function deflateRaw(bytes: Uint8Array): Promise<Uint8Array | null> {
   } catch {
     return null;
   }
+}
+
+async function decompressStream(bytes: Uint8Array, format: 'deflate-raw' | 'gzip'): Promise<Uint8Array> {
+  if (typeof DecompressionStream !== 'function') {
+    throw new Error(`Cannot decompress ${format} stream (DecompressionStream unavailable)`);
+  }
+  const stream = new DecompressionStream(format);
+  const writer = stream.writable.getWriter();
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  let writeError: unknown;
+  const writePromise = writer.write(copy).then(() => writer.close()).catch(err => {
+    writeError = err;
+  });
+  const chunks: Uint8Array[] = [];
+  const reader = stream.readable.getReader();
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    chunks.push(value);
+    total += value.byteLength;
+  }
+  await writePromise;
+  if (writeError !== undefined) throw writeError;
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) { out.set(chunk, offset); offset += chunk.byteLength; }
+  return out;
+}
+
+async function inflateRaw(bytes: Uint8Array): Promise<Uint8Array> {
+  return decompressStream(bytes, 'deflate-raw');
+}
+
+/**
+ * Reads a standard (non-ZIP64) ZIP archive containing stored (method 0) or Deflate (method 8)
+ * entries via its End of Central Directory and Central Directory headers, verifying CRC-32 and
+ * rejecting path-traversal entry names.
+ */
+export async function unzipArchive(bytes: Uint8Array): Promise<Map<string, Uint8Array>> {
+  if (bytes.byteLength < 22) throw new Error('Invalid ZIP archive: file is truncated');
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const minEocd = Math.max(0, bytes.byteLength - 22 - 0xffff);
+  let eocdOffset = -1;
+  for (let pos = bytes.byteLength - 22; pos >= minEocd; pos -= 1) {
+    if (view.getUint32(pos, true) !== 0x06054b50) continue;
+    const commentLen = view.getUint16(pos + 20, true);
+    if (pos + 22 + commentLen === bytes.byteLength) {
+      eocdOffset = pos;
+      break;
+    }
+  }
+  if (eocdOffset < 0) throw new Error('Invalid ZIP archive: missing end-of-central-directory record');
+
+  const diskNumber = view.getUint16(eocdOffset + 4, true);
+  const cdStartDisk = view.getUint16(eocdOffset + 6, true);
+  const totalEntries = view.getUint16(eocdOffset + 10, true);
+  const cdSize = view.getUint32(eocdOffset + 12, true);
+  const cdOffset = view.getUint32(eocdOffset + 16, true);
+  if (diskNumber !== 0 || cdStartDisk !== 0) {
+    throw new Error('Invalid ZIP archive: multi-disk archives are not supported');
+  }
+  if (totalEntries === 0xffff || cdSize === 0xffffffff || cdOffset === 0xffffffff) {
+    throw new Error('Invalid ZIP archive: ZIP64 archives are not supported');
+  }
+  if (cdOffset + cdSize > eocdOffset) {
+    throw new Error('Invalid ZIP archive: central directory exceeds archive bounds');
+  }
+
+  const decoder = new TextDecoder('utf-8');
+  const files = new Map<string, Uint8Array>();
+  let cdPos = cdOffset;
+  const cdEnd = cdOffset + cdSize;
+  for (let i = 0; i < totalEntries; i += 1) {
+    if (cdPos + 46 > cdEnd || view.getUint32(cdPos, true) !== 0x02014b50) {
+      throw new Error('Invalid ZIP archive: malformed central directory entry');
+    }
+    const flags = view.getUint16(cdPos + 8, true);
+    if (flags & 0x0001) throw new Error('Invalid ZIP archive: encrypted entries are not supported');
+    const method = view.getUint16(cdPos + 10, true);
+    const expectedCrc = view.getUint32(cdPos + 16, true);
+    const compSize = view.getUint32(cdPos + 20, true);
+    const uncompSize = view.getUint32(cdPos + 24, true);
+    const nameLen = view.getUint16(cdPos + 28, true);
+    const extraLen = view.getUint16(cdPos + 30, true);
+    const commentLen = view.getUint16(cdPos + 32, true);
+    const localOffset = view.getUint32(cdPos + 42, true);
+    const nextCdPos = cdPos + 46 + nameLen + extraLen + commentLen;
+    if (nextCdPos > cdEnd) throw new Error('Invalid ZIP archive: central directory entry exceeds bounds');
+
+    const rawName = decoder.decode(bytes.subarray(cdPos + 46, cdPos + 46 + nameLen));
+    cdPos = nextCdPos;
+    if (rawName.includes('\0')) throw new Error(`Invalid ZIP archive: unsafe entry name "${rawName}"`);
+    const normalized = rawName.replace(/\\/g, '/').replace(/^(?:\.\/|\/)+/, '');
+    if (!normalized || normalized.endsWith('/')) continue;
+    if (normalized.split('/').some(seg => !seg || seg === '.' || seg === '..')) {
+      throw new Error(`Invalid ZIP archive: unsafe entry path "${rawName}"`);
+    }
+
+    if (localOffset + 30 > cdOffset || view.getUint32(localOffset, true) !== 0x04034b50) {
+      throw new Error(`Invalid ZIP archive: missing local file header for "${normalized}"`);
+    }
+    const localNameLen = view.getUint16(localOffset + 26, true);
+    const localExtraLen = view.getUint16(localOffset + 28, true);
+    const dataStart = localOffset + 30 + localNameLen + localExtraLen;
+    const dataEnd = dataStart + compSize;
+    if (dataEnd > cdOffset) {
+      throw new Error(`Invalid ZIP archive: entry data out of bounds for "${normalized}"`);
+    }
+    const compressed = bytes.subarray(dataStart, dataEnd);
+    let data: Uint8Array;
+    if (method === 0) {
+      data = compressed.slice();
+    } else if (method === 8) {
+      data = await inflateRaw(compressed);
+    } else {
+      throw new Error(`Invalid ZIP archive: unsupported compression method ${method} for "${normalized}"`);
+    }
+    if (data.byteLength !== uncompSize) {
+      throw new Error(`Invalid ZIP archive: size mismatch for "${normalized}"`);
+    }
+    if (crc32(data) !== expectedCrc) {
+      throw new Error(`Invalid ZIP archive: CRC mismatch for "${normalized}"`);
+    }
+    files.set(normalized, data);
+  }
+  return files;
 }
 
 /** Zip archive using Deflate (method 8) when CompressionStream is available and shrinks the file, falling back to store (method 0). */
@@ -588,6 +719,236 @@ export interface LoadedGameDirectory {
   missing: string[];
 }
 
+const OFFLINE_EXPORT_HELPER_SIGNATURES: Record<string, readonly string[]> = {
+  'serve.mjs': ["import http from 'node:http';", "console.log('Game server running at ' + url);"],
+  'start-mac.command': ['#!/bin/bash', 'node serve.mjs --open', 'python3 -m http.server 8765'],
+  'start-windows.bat': ['@echo off', 'node serve.mjs --open', 'py -m http.server 8765'],
+  'play-readme.txt': ['Play this game locally\n======================\nBrowsers block ES modules', 'double-click Start-Mac.command'],
+};
+
+const STUDIO_TEXT_FILE_RE = /\.(?:html?|css|m?js|cjs|json|svg|webmanifest)$/i;
+const JS_TEXT_FILE_RE = /\.(?:m?js|cjs)$/i;
+const UNRESOLVED_STUDIO_URL_RE = /(?<![A-Za-z0-9._:/-])(?:https?:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?)?\/(?:motion-api|api)\/(?:assets\/(?:[A-Za-z0-9_-]+|\$\{[^}]+\})\/versions\/(?:[A-Za-z0-9_-]+|\$\{[^}]+\})\/(?:file|media)(?:\?(?:\$\{[^}]+\}|[^"'`\s)\\<>])*)?|games\/(?:[^/"'`\s)\\<>]+)\/play\/(?:\$\{[^}]+\}|[^"'`\s)\\<>])+)/g;
+
+/**
+ * Parses JS (as ES module, falling back to classic script) to find string/template literal ranges
+ * plus comment ranges so unresolved-URL checks catch interpolated template URLs while ignoring comments.
+ */
+function jsLiteralAndCommentRanges(source: string): { literals: Array<[number, number]>; comments: Array<[number, number]> } | null {
+  const comments: Array<[number, number]> = [];
+  const parseWith = (sourceType: 'module' | 'script') => {
+    comments.length = 0;
+    return parse(source, {
+      ecmaVersion: 'latest',
+      sourceType,
+      onComment: (_isBlock, _text, start, end) => { comments.push([start, end]); },
+    });
+  };
+  let program: Node;
+  try { program = parseWith('module'); } catch {
+    try { program = parseWith('script'); } catch { return null; }
+  }
+  const literals: Array<[number, number]> = [];
+  const pending: Node[] = [program];
+  while (pending.length) {
+    const node = pending.pop()!;
+    if ((node.type === 'Literal' && typeof (node as Literal).value === 'string') || node.type === 'TemplateLiteral') {
+      literals.push([node.start, node.end]);
+    }
+    for (const value of Object.values(node)) {
+      const children = Array.isArray(value) ? value : [value];
+      for (const child of children) if (child && typeof child === 'object' && typeof child.type === 'string') pending.push(child as Node);
+    }
+  }
+  return { literals, comments };
+}
+
+/**
+ * Scans packaged text files for Studio-local URLs (`/motion-api/assets/.../media`,
+ * `/api/assets/.../media`, `/motion-api/games/.../play/...`) that would fail after upload.
+ */
+export function findUnresolvedStudioUrls(entries: Iterable<{ name: string; data: Uint8Array | string }>): string[] {
+  const decoder = new TextDecoder('utf-8');
+  const found = new Set<string>();
+  for (const entry of entries) {
+    if (!STUDIO_TEXT_FILE_RE.test(entry.name)) continue;
+    const text = typeof entry.data === 'string' ? entry.data : decoder.decode(entry.data);
+    UNRESOLVED_STUDIO_URL_RE.lastIndex = 0;
+    const matches = [...text.matchAll(UNRESOLVED_STUDIO_URL_RE)];
+    if (!matches.length) continue;
+    const parsed = JS_TEXT_FILE_RE.test(entry.name) ? jsLiteralAndCommentRanges(text) : null;
+    for (const match of matches) {
+      const start = match.index!;
+      const end = start + match[0].length;
+      if (parsed) {
+        const inLiteral = parsed.literals.some(([s, e]) => start >= s && end <= e);
+        const inComment = parsed.comments.some(([s, e]) => start < e && end > s);
+        if (!inLiteral || inComment) continue;
+      }
+      found.add(match[0]);
+    }
+  }
+  return [...found];
+}
+
+interface VfsPackManifest {
+  packs: Array<[name: string, bytes: number, compressed: number, tier: number]>;
+  dirs: string[];
+  entries: Array<[dirIdx: number, fileName: string, packIdx: number, offset: number, length: number, mimeIdx: number]>;
+}
+
+/**
+ * Inspects text files packed inside `_om_packs/p*.ompack` (generated by `/export` when a game has
+ * >40 files) so unresolved Studio asset/play URLs inside packed JSON/SVG/JS assets cannot bypass preflight.
+ */
+async function findUnresolvedStudioUrlsInVfsPacks(files: ReadonlyMap<string, Uint8Array>): Promise<string[]> {
+  const vfsBytes = files.get('_om_packs/vfs.js');
+  if (!vfsBytes) return [];
+  const decoder = new TextDecoder('utf-8');
+  const vfsSource = decoder.decode(vfsBytes);
+  const manifestMatch = /\bvar V=(\{[\s\S]*?\});\s*\n?\s*var P=V\.packs\b/.exec(vfsSource);
+  if (!manifestMatch) return [];
+  let manifest: VfsPackManifest;
+  try { manifest = JSON.parse(manifestMatch[1]) as VfsPackManifest; } catch { return []; }
+  if (!Array.isArray(manifest?.packs) || !Array.isArray(manifest?.dirs) || !Array.isArray(manifest?.entries)) return [];
+
+  const textEntries: Array<{ name: string; packIdx: number; offset: number; length: number }> = [];
+  const neededPacks = new Set<number>();
+  for (const entry of manifest.entries) {
+    const [dirIdx, fileName, packIdx, offset, length] = entry;
+    if (typeof fileName !== 'string' || typeof packIdx !== 'number') continue;
+    const dir = manifest.dirs[dirIdx] ?? '';
+    const relPath = dir ? `${dir}/${fileName}` : fileName;
+    if (!STUDIO_TEXT_FILE_RE.test(relPath)) continue;
+    textEntries.push({ name: relPath, packIdx, offset, length });
+    neededPacks.add(packIdx);
+  }
+  if (!textEntries.length) return [];
+
+  const decodedPacks = new Map<number, Uint8Array>();
+  for (const packIdx of neededPacks) {
+    const packMeta = manifest.packs[packIdx];
+    if (!packMeta) continue;
+    const [packName, , compressed] = packMeta;
+    const rawPack = files.get(`_om_packs/${packName}`);
+    if (!rawPack) continue;
+    try {
+      decodedPacks.set(packIdx, compressed ? await decompressStream(rawPack, 'gzip') : rawPack);
+    } catch {
+      // If a pack cannot be decompressed, skip scanning it here rather than crashing packaging.
+    }
+  }
+
+  const scanEntries: Array<{ name: string; data: Uint8Array }> = [];
+  for (const item of textEntries) {
+    const pack = decodedPacks.get(item.packIdx);
+    if (!pack || item.offset < 0 || item.length < 0 || item.offset + item.length > pack.byteLength) continue;
+    scanEntries.push({ name: item.name, data: pack.subarray(item.offset, item.offset + item.length) });
+  }
+  return findUnresolvedStudioUrls(scanEntries);
+}
+
+async function readErrorMessage(res: Response): Promise<string | null> {
+  try {
+    const contentType = res.headers.get('content-type') ?? '';
+    if (!contentType.includes('json')) return null;
+    const payload = await res.json() as { error?: unknown };
+    return typeof payload?.error === 'string' && payload.error.trim() ? payload.error.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+async function listGameOwnedPaths(gameId: string, fetchImpl: typeof fetch): Promise<Set<string> | null> {
+  const listRes = await fetchImpl(`/motion-api/games/${encodeURIComponent(gameId)}/files`, { cache: 'no-store' }).catch(() => null);
+  if (!listRes?.ok) return null;
+  try {
+    const payload = await listRes.json() as { files?: unknown };
+    if (!Array.isArray(payload?.files)) return null;
+    const owned = new Set<string>();
+    for (const item of payload.files) {
+      if (typeof item === 'object' && item && typeof (item as { path?: unknown }).path === 'string') {
+        const normalized = (item as { path: string }).path.replace(/\\/g, '/').replace(/^(?:\.\/|\/)+/, '');
+        if (normalized) owned.add(normalized.toLowerCase());
+      }
+    }
+    return owned;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Loads the self-contained game export via `/motion-api/games/:id/export`, where the server
+ * resolves workspace library assets (`/motion-api/assets/.../media`) into `_shared-assets/...`
+ * and rewrites same-project Studio play URLs into relative paths.
+ *
+ * - Strips export-injected offline-play helpers (`serve.mjs`, `Start-Mac.command`,
+ *   `Start-Windows.bat`, `PLAY-README.txt`) unless the game itself owns a non-generated file at
+ *   that path in `/files`.
+ * - Returns `null` only when `/export` is genuinely absent (`405`/`501`, non-JSON/empty `404` from
+ *   legacy mocks, or `404` `"Unknown game endpoint"`), so legacy mocks can fall back to
+ *   `loadGameDirectory` / `loadGameHtml`.
+ * - Throws on `413` (>64 MiB), `GAME_NOT_FOUND` / server-side `ENOENT` `404`, and all other non-OK
+ *   export responses so packaging never silently falls back to raw files with broken Studio URLs.
+ */
+export async function loadGameExport(gameId: string, fetchImpl: typeof fetch = fetch): Promise<LoadedGameDirectory | null> {
+  const res = await fetchImpl(`/motion-api/games/${encodeURIComponent(gameId)}/export`, { cache: 'no-store' });
+  if (res.status === 405 || res.status === 501) return null;
+  if (res.status === 404) {
+    const detail = await readErrorMessage(res);
+    if (!detail || /^unknown game endpoint$/i.test(detail)) return null;
+    throw new Error(detail);
+  }
+  if (res.status === 413) {
+    const detail = await readErrorMessage(res);
+    throw new Error(detail
+      ? `${detail}. Compress large images, audio, or 3D models first.`
+      : 'Game export exceeds 64 MiB limit. Compress large images, audio, or 3D models first.');
+  }
+  if (!res.ok) {
+    const detail = await readErrorMessage(res);
+    throw new Error(detail || `Could not export the game (${res.status})`);
+  }
+
+  const archiveBytes = new Uint8Array(await res.arrayBuffer());
+  const files = await unzipArchive(archiveBytes);
+  const ownedPaths = await listGameOwnedPaths(gameId, fetchImpl);
+  const decoder = new TextDecoder('utf-8');
+
+  for (const rel of [...files.keys()]) {
+    if (EXCLUDED_GAME_PATH.test(rel)) {
+      files.delete(rel);
+      continue;
+    }
+    const lower = rel.toLowerCase();
+    const signatures = OFFLINE_EXPORT_HELPER_SIGNATURES[lower];
+    if (!signatures) continue;
+    const isGeneratedHelper = () => {
+      const text = decoder.decode(files.get(rel)!);
+      return signatures.every(sig => text.includes(sig));
+    };
+    if (ownedPaths !== null) {
+      if (!ownedPaths.has(lower) || isGeneratedHelper()) files.delete(rel);
+    } else if (isGeneratedHelper()) {
+      files.delete(rel);
+    }
+  }
+
+  if (!files.has('index.html')) {
+    throw new Error('Game export is missing index.html');
+  }
+
+  // Keep VFS-packed games intact: their chunk map references entries packed inside `_om_packs/`.
+  const hasVfs = files.has('_om_packs/vfs.js');
+  if (!hasVfs) {
+    reassemblePartFiles(files);
+  }
+  const missing = hasVfs ? await findUnresolvedStudioUrlsInVfsPacks(files) : [];
+  const html = decoder.decode(files.get('index.html')!);
+  return { files, html, fileCount: files.size, missing };
+}
+
 /**
  * Loads the complete playable directory via `/motion-api/games/:id/files` + `/play/:path`,
  * reassembling `.partN` chunks so multi-file Cocos / Three.js games package completely intact.
@@ -920,9 +1281,9 @@ export function buildPlatformZip(loaded: LoadedGameHtml, target: Exclude<GamePac
 }
 
 /**
- * Builds a complete, Deflate-compressed platform zip directly from the game directory (supporting
- * multi-file Cocos/Three.js projects and `.partN` chunk reassembly), with automatic fallback to
- * single-HTML inlining when `/files` inventory is unavailable.
+ * Builds a complete, Deflate-compressed platform zip from `/motion-api/games/:id/export`
+ * (bundling `_shared-assets/...` and rewriting local Studio URLs), falling back to raw directory
+ * or single-HTML inlining only when `/export` is unavailable (`404`/`405`/`501`).
  */
 export interface PlatformPackageOptions {
   orientation?: 'portrait' | 'landscape';
@@ -951,7 +1312,7 @@ export async function buildPlatformPackage(
 ): Promise<GamePackageResult> {
   const folder = target === 'taptap' ? taptapFolderName(slug) : undefined;
   const checkOptions = { ...options, folder };
-  const directory = await loadGameDirectory(gameId, fetchImpl);
+  const directory = (await loadGameExport(gameId, fetchImpl)) ?? (await loadGameDirectory(gameId, fetchImpl));
   if (directory) {
     const entries: Array<{ name: string; data: Uint8Array | string }> = [];
     let html = directory.html;
@@ -970,8 +1331,9 @@ export async function buildPlatformPackage(
       if (rel === 'index.html') continue;
       entries.push({ name: rel, data: bytes });
     }
+    const missing = [...new Set([...directory.missing, ...findUnresolvedStudioUrls(entries)])];
     const data = await zipDeflate(folder ? inTaptapFolder(entries, folder) : entries);
-    const { checks, limitBytes } = platformZipChecks(target, data.length, directory.html, directory.fileCount, directory.missing, splitInfo, checkOptions);
+    const { checks, limitBytes } = platformZipChecks(target, data.length, directory.html, directory.fileCount, missing, splitInfo, checkOptions);
     return { fileName: `${slug}-${target}.zip`, bytes: data.length, limitBytes, checks, blob: new Blob([data], { type: 'application/zip' }) };
   }
 
@@ -983,8 +1345,9 @@ export async function buildPlatformPackage(
     files = [{ name: 'index.html', data: split.html }, ...split.scripts];
     splitInfo = { scripts: split.scripts.length, inlineHandlers: split.inlineHandlers };
   }
+  const missing = [...new Set([...loaded.missing, ...findUnresolvedStudioUrls(files)])];
   const data = await zipDeflate(folder ? inTaptapFolder(files, folder) : files);
-  const { checks, limitBytes } = platformZipChecks(target, data.length, loaded.html, loaded.inlined, loaded.missing, splitInfo, checkOptions);
+  const { checks, limitBytes } = platformZipChecks(target, data.length, loaded.html, loaded.inlined, missing, splitInfo, checkOptions);
   return { fileName: `${slug}-${target}.zip`, bytes: data.length, limitBytes, checks, blob: new Blob([data], { type: 'application/zip' }) };
 }
 

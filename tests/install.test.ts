@@ -82,9 +82,15 @@ test('OpenGame main entry Skill and setup guides install opengame once before lo
   const entrySkill = await readFile(new URL('../skills/opengame/SKILL.md', import.meta.url), 'utf8');
   assert.match(entrySkill, /^---\nname: opengame\ndescription: .+\n---/);
   assert.match(entrySkill, /https:\/\/github\.com\/nexu-io\/opengame\/blob\/main\/docs\/opengame-setup\.md/);
+  assert.match(entrySkill, /opendesign_\*/);
+  assert.match(entrySkill, /opendesign:\/\/workflow\/game\/start/);
+  assert.match(entrySkill, /opendesign:\/\/workflow\/media\/start/);
+  assert.match(entrySkill, /opendesign:\/\/workflow\/game\/sourcing/);
   assert.match(entrySkill, /openmotion:\/\/workflow\/game\/start/);
   assert.match(entrySkill, /openmotion:\/\/workflow\/media\/start/);
   assert.match(entrySkill, /local stdio MCP/i);
+  assert.match(entrySkill, /local HTTP MCP.*\/mcp/i);
+  assert.match(entrySkill, /not a hosted cloud MCP endpoint/i);
   const setupGuide = await readFile(new URL('../docs/opengame-setup.md', import.meta.url), 'utf8');
   assert.match(setupGuide, /npx --yes skills@1\.9\.0 add https:\/\/github\.com\/nexu-io\/opengame\/tree\/skills --skill opengame --global --agent AGENT --copy --yes/);
   const firstStep = setupGuide.split('## Install and build')[0];

@@ -4,6 +4,7 @@ import type { EntitlementHookId, ProviderSetupEntry } from '../../../tracking/ev
 import { gatewayRequest } from './gatewayClient';
 import { newTrackingId, reportEntitlementRefresh, settingsEntryFrom, type AttributionModality } from './pageTracking';
 import type { Fields } from './reporting';
+import { UPGRADE_PLANS_OPENED_EVENT, type UpgradePlansOpenedDetail } from './trackingContext';
 import { notifyProvidersChanged } from './useProviderDirectory';
 
 type AttributionKind = 'sign_in' | 'subscription';
@@ -126,18 +127,31 @@ export function refreshEntitlementAfterCheckout(
     });
 }
 
-/** Shared checkout-return listener for PricingEntry, BlackFridayTopBanner, and Studio gates. */
+type TrackingPageName = NonNullable<Fields<'entitlement_refresh_result'>['page_name']>;
+
+/**
+ * Arms one checkout return for a single touchpoint entry.
+ *
+ * State stays local to the hook call, so unmounting an entry (or hiding it inside a React
+ * `<Activity mode="hidden">` boundary along with its effects) cannot leave a stale refresh behind for
+ * another entry or a later test. A parent that stays mounted across route switches owns the listener
+ * for a child that lives inside `<Activity>`; the child then defers to it with `{ enabled: false }`
+ * instead of attaching a second listener for the same hook.
+ */
 export function useCheckoutReturnRefresh(
-  trackingPage: NonNullable<Fields<'entitlement_refresh_result'>['page_name']>,
+  trackingPage: TrackingPageName,
   hookId: EntitlementHookId,
   context?: AttributionContext,
+  options?: { enabled?: boolean },
 ) {
+  const enabled = options?.enabled ?? true;
   const pendingRef = useRef<{ entryId: string; prevPlanPromise: Promise<string | undefined> } | undefined>(undefined);
   const studioId = context?.studioId;
   const modality = context?.modality;
   const entryFrom = context?.entryFrom;
 
   useEffect(() => {
+    if (!enabled) return;
     const refreshContext: AttributionContext = {
       ...(studioId ? { studioId } : {}),
       ...(modality ? { modality } : {}),
@@ -149,15 +163,33 @@ export function useCheckoutReturnRefresh(
       pendingRef.current = undefined;
       void refreshEntitlementAfterCheckout(trackingPage, hookId, pending.entryId, pending.prevPlanPromise, undefined, refreshContext);
     };
+    // A guest's upgrade click opens the plans dialog only after sign-in; returning from the sign-in page spent the
+    // pending refresh, so the dialog opening arms it again. One entry claims the event when several share a hook.
+    const onPlansOpened = (event: Event) => {
+      const detail = (event as CustomEvent<UpgradePlansOpenedDetail>).detail;
+      if (!detail || detail.claimed || detail.hookId !== hookId) return;
+      const claim = () => {
+        if (detail.claimed) return;
+        detail.claimed = true;
+        pendingRef.current = { entryId: detail.entryId, prevPlanPromise: captureCurrentPlan() };
+      };
+      // Entries sharing a hook (the header banner and the game feed banner) differ by studio. The entry of the
+      // clicked studio takes it at once; an entry with no studio of its own only when none of them did.
+      if (studioId && detail.studioId) { if (studioId === detail.studioId) claim(); }
+      else queueMicrotask(claim);
+    };
     window.addEventListener('focus', onReturn);
     document.addEventListener('visibilitychange', onReturn);
+    window.addEventListener(UPGRADE_PLANS_OPENED_EVENT, onPlansOpened);
     return () => {
       window.removeEventListener('focus', onReturn);
       document.removeEventListener('visibilitychange', onReturn);
+      window.removeEventListener(UPGRADE_PLANS_OPENED_EVENT, onPlansOpened);
     };
-  }, [trackingPage, hookId, studioId, modality, entryFrom]);
+  }, [enabled, trackingPage, hookId, studioId, modality, entryFrom]);
 
   return useCallback((entryId: string) => {
+    if (!enabled) return;
     pendingRef.current = { entryId, prevPlanPromise: captureCurrentPlan() };
-  }, []);
+  }, [enabled]);
 }

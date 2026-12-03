@@ -1,3 +1,6 @@
+import '../../../packages/design-system/studio/mcp.css';
+import './assets.css';
+import './sceneDiscovery.css';
 import { WorkspaceBack } from './WorkspaceBack';
 import { StudioComingSoon } from './StudioComingSoon';
 import { studioComingSoon } from './creativeStudios';
@@ -9,7 +12,7 @@ import { RemixIcon } from '../icons/RemixIcons';
 import { WorkspaceResourceActions } from './WorkspaceResourceActions';
 import { BackToExploreButton } from './BackToExploreButton';
 import { AssetsPage } from './AssetsPage';
-import type { CinemaTemplate } from './cinemaTemplates';
+import { findCinemaTemplate, type CinemaTemplate } from './cinemaTemplates';
 import type { AssetDraft } from './AssetComposer';
 import { useMediaCatalog } from './useMediaCatalog';
 import { destinationTarget, reportCreativeClick } from './exploreTracking';
@@ -33,8 +36,9 @@ export type StudioCreation = {
   openCreate?: (prompt?: string, scene?: StudioScene['id']) => void;
 };
 
-export function CreativeWorkspace({ destination, soundTab, skill, visit, onNavigate, onOpenStudio, breadcrumb, onBackToExplore, onExplore, onCollection, onOpenBrandKit, onSelectDesignScene, hasProject, active, drafts, cinemaTemplate }: {
+export function CreativeWorkspace({ destination, soundTab, skill, visit, onNavigate, onOpenStudio, breadcrumb, onBackToExplore, onExplore, onCollection, onOpenBrandKit, onSelectDesignScene, hasProject, active, drafts, cinemaTemplate: explicitCinemaTemplate, cinemaTemplateId }: {
   cinemaTemplate?: CinemaTemplate;
+  cinemaTemplateId?: string | null;
   onOpenBrandKit?: () => void;
   onSelectDesignScene?: (scene: DesignTabId) => void;
   soundTab?: SoundTabId | null;
@@ -59,6 +63,7 @@ export function CreativeWorkspace({ destination, soundTab, skill, visit, onNavig
   const activeSoundTab: SoundTabId | undefined = isSoundStudio
     ? (destination.landing ? (scene.id === 'speech' ? 'speech' : 'music') : (soundTab ?? (scene.id === 'speech' ? 'speech' : 'music')))
     : undefined;
+  const cinemaTemplate = explicitCinemaTemplate ?? findCinemaTemplate(cinemaTemplateId ?? undefined);
   const draftKey = activeSoundTab ? `sound/${activeSoundTab}` : studioDraftKey(destination, skill) + (cinemaTemplate ? '/' + cinemaTemplate.id : '');
   const initialDraft: AssetDraft | undefined = drafts.current.get(draftKey) ?? (cinemaTemplate && {
     modality: 'video',

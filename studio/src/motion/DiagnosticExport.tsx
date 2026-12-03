@@ -1,6 +1,6 @@
 import { Button } from 'open-design-ui/button';
 import * as tracking from './pageTracking';
-import { useRef, useState } from 'react';
+import { useRef, useState, type ReactNode } from 'react';
 import { useI18n } from '../i18n/I18n';
 import { browserDiagnostics, nextDiagnosticRequest, recordBrowserDiagnostic } from './diagnostics';
 import { useToast } from '../hooks/useToast';
@@ -8,7 +8,8 @@ import { StudioToastViewport } from '../components/StudioToastViewport';
 import { RemixIcon } from '../icons/RemixIcons';
 import { exportDesktopDiagnosticBundle, isDesktopApp } from '../utils/platformHost';
 
-export function DiagnosticExport() {
+/** `action` adds a companion control beside the export button; `note` replaces the default privacy note. */
+export function DiagnosticExport({ action, note }: { action?: ReactNode; note?: string } = {}) {
   const { t } = useI18n();
   const pending = useRef(false);
   const [busy, setBusy] = useState(false);
@@ -57,9 +58,10 @@ export function DiagnosticExport() {
       ? error.message : 'Could not export diagnostics. Use the command line if Studio cannot connect.', 'error', 'feedback'); }
     finally { pending.current = false; setBusy(false); }
   }
+  const exportButton = <Button variant="ghost" className="om-button h-auto" type="button" onClick={() => { tracking.reportSettingsClick('diagnostics', 'export_diagnostics'); void download(); }} disabled={busy}><RemixIcon name="download-2-line" size={15} />{t(busy ? 'Preparing diagnostics…' : 'Export diagnostic ZIP')}</Button>;
   return <div className="om-card-stack">
-    <Button variant="ghost" className="om-button h-auto" type="button" onClick={() => { tracking.reportSettingsClick('diagnostics', 'export_diagnostics'); void download(); }} disabled={busy}><RemixIcon name="download-2-line" size={15} />{t(busy ? 'Preparing diagnostics…' : 'Export diagnostic ZIP')}</Button>
-    <p className="om-muted">{t('Saves logs on your device with sensitive values redacted. No upload. Review the ZIP before sharing.')}</p>
+    {action ? <div className="om-recovery-actions">{exportButton}{action}</div> : exportButton}
+    <p className="om-muted">{note ?? t('Saves logs on your device with sensitive values redacted. No upload. Review the ZIP before sharing.')}</p>
     <StudioToastViewport {...toast} />
   </div>;
 }

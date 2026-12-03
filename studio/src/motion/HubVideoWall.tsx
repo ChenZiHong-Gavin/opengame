@@ -1,3 +1,5 @@
+import '../../../packages/design-system/studio/media-detail.css';
+import './sceneDiscovery.css';
 import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
 import { useEffect, useMemo, useRef, useState, type RefObject } from 'react';

@@ -1,4 +1,5 @@
 import type { ReviewAnnotation, ReviewMark } from '../../../shared/review-comments';
+import '../../../packages/design-system/studio/editor-workspace.css';
 
 function pathFor(mark: ReviewMark, width: number, height: number) {
   const points = mark.points.map(point => ({ x: point.x * width, y: point.y * height }));

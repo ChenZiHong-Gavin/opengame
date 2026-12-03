@@ -17,7 +17,8 @@ import { GAME_STUDIO_TAB_REGISTRY } from './GameStudioTopbar';
 import { resetGamePublishStore } from './gamePublish/gamePublishStore';
 
 vi.mock('../components/WebPublishPopover', () => ({
-  WebPublishPopover: () => null,
+  WebPublishPopover: ({ iconOnly, triggerClassName }: { iconOnly?: boolean; triggerClassName?: string }) =>
+    iconOnly ? <button type="button" aria-label="Share" className={triggerClassName} /> : null,
 }));
 
 const webCommandSpy = vi.fn();
@@ -194,6 +195,7 @@ type RenderViewerOptions = {
   onAttachBrowserAnnotation?: (attachment: any, sendImmediately?: boolean) => void;
   onModelCatalogAction?: (action: { query?: string } | { id: string }) => Promise<void>;
   onUseGameInAgent?: (artifact: SuperAgentArtifact) => void;
+  onOpenInGameStudio?: (projectId: string) => void;
   onNotify?: (notice: { tone?: string; title?: string; message: string; key?: string }) => void;
   gameFeed?: GameFeedPaneBridge;
 };
@@ -259,6 +261,7 @@ async function renderViewer(
         onAttachBrowserAnnotation={merged?.onAttachBrowserAnnotation}
         onOpenInDesignStudio={noop}
         onOpenInMotionStudio={noop}
+        onOpenInGameStudio={merged?.onOpenInGameStudio}
         onOpenInAssets={noop}
         onOpenInBrandKit={noop}
         onUseGameInAgent={merged?.onUseGameInAgent}
@@ -692,6 +695,64 @@ describe('ArtifactBrowserPane external game iframe reveal', () => {
     expect(onSurpriseMe).toHaveBeenCalledTimes(2);
   });
 
+  it('keeps trial remix, share, and both open actions on the game feed rail', async () => {
+    const sample = bundledGames[0];
+    const artifact: SuperAgentArtifact = {
+      id: `game:${sample.id}`,
+      kind: 'game-project',
+      projectId: sample.id,
+      title: sample.title,
+      createdAt: 1000,
+      updatedAt: 1000,
+      presentedAt: 1000,
+    };
+    const onUseGameInAgent = vi.fn();
+    const onOpenInGameStudio = vi.fn();
+    const open = vi.spyOn(window, 'open').mockImplementation(() => null);
+    await renderViewer([artifact], artifact.id, {
+      studioMode: 'game',
+      onUseGameInAgent,
+      onOpenInGameStudio,
+      gameFeed: {
+        currentGame: sample,
+        totalPoolCount: 1,
+        transitionDirection: null,
+        cycledNotice: false,
+        onNextGame: vi.fn(),
+        onPreviousGame: vi.fn(),
+        onSurpriseMe: vi.fn(),
+      },
+    });
+
+    const rail = container.querySelector('.om-gf-rail')!;
+    expect(container.querySelectorAll('button[aria-label="Remix"], button[aria-label="Share"]')).toHaveLength(2);
+    expect(rail.querySelector('button[aria-label="Share"]')).not.toBeNull();
+    await act(async () => rail.querySelector<HTMLButtonElement>('button[aria-label="Remix"]')!.click());
+    expect(onUseGameInAgent).toHaveBeenCalledWith(artifact);
+    expect(container.querySelector('button[aria-label="Open external"]')).not.toBeNull();
+
+    expect(container.querySelector('button[aria-label="Browser options"]')).toBeNull();
+    expect(container.querySelector('.om-sa-game-studio-center button[aria-label="Surprise me"]')).not.toBeNull();
+    expect(container.querySelector('.om-sa-game-studio-actions button[aria-label="Close viewer"]')).not.toBeNull();
+
+    const more = rail.querySelector<HTMLButtonElement>('button[aria-label="More actions"]')!;
+    const menuItem = (label: string) => [...document.querySelectorAll<HTMLButtonElement>('.om-gf-more-menu [role="menuitem"]')]
+      .find(item => item.textContent === label);
+
+    await act(async () => more.click());
+    const openExternal = menuItem('Open external');
+    expect(openExternal).toBeDefined();
+    await act(async () => openExternal!.click());
+    expect(open).toHaveBeenCalledWith(`/motion-api/games/${encodeURIComponent(sample.id)}/play/index.html`, '_blank', 'noopener,noreferrer');
+
+    await act(async () => more.click());
+    const openStudio = menuItem('Open in Game Studio');
+    expect(openStudio).toBeDefined();
+    await act(async () => openStudio!.click());
+    expect(onOpenInGameStudio).toHaveBeenCalledExactlyOnceWith(sample.id);
+    expect(more.getAttribute('aria-expanded')).toBe('false');
+  });
+
   it('threads signed-in account state through GameProjectArtifactView into GameFeedStage remix nudges', async () => {
     const sample = bundledGames[0];
     const bridge: GameFeedPaneBridge = {
@@ -807,6 +868,33 @@ describe('ArtifactBrowserPane Game Studio mode', () => {
     await act(async () => previewTab.click());
     expect(stage.getAttribute('data-publish-studio')).toBeNull();
     expect(viewer.querySelector('aside[aria-label="Publish panel"]')).toBeNull();
+  });
+
+  it.each([
+    { name: 'a template remix that ships cover.webp', cover: 'cover.webp', src: '/motion-api/games/my-custom-game/play/cover.webp' },
+    { name: 'a game without a cover', cover: null, src: null },
+  ])('shows the real cover or the placeholder in the Publish panel for $name', async ({ cover, src }) => {
+    vi.mocked(globalThis.fetch).mockImplementation(async () => Response.json({
+      games: [{ id: 'my-custom-game', title: 'My Custom Game', source: 'mine', status: 'draft', genre: 'runner', cover, playUrl: '/api/games/my-custom-game/play/index.html' }],
+    }));
+    await renderViewer([MY_GAME], MY_GAME.id, { studioMode: 'game' });
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+    const publishTab = container.querySelector<HTMLButtonElement>('.om-sa-game-studio-tab[data-tab-id="publish"]')!;
+    await act(async () => publishTab.click());
+
+    const hero = container.querySelector('aside[aria-label="Publish panel"] .om-gp-hero')!;
+    expect(hero).not.toBeNull();
+    expect(hero.querySelector('img')?.getAttribute('src') ?? null).toBe(src);
+    expect(Boolean(hero.querySelector('.om-gp-hero-placeholder'))).toBe(src === null);
+    expect(container.innerHTML).not.toContain('/play/assets/cover.png');
+
+    // A cover that fails to load falls back to the placeholder instead of a broken image.
+    const img = hero.querySelector('img');
+    if (img) {
+      await act(async () => { img.dispatchEvent(new Event('error')); });
+      expect(hero.querySelector('img')).toBeNull();
+      expect(hero.querySelector('.om-gp-hero-placeholder')).not.toBeNull();
+    }
   });
 
   it('integrates browser URL navigation, multi-tab switching, and web history controls inside Preview mode', async () => {

@@ -59,9 +59,8 @@ for (const plan of ['free', 'go'] as const) {
     const checkAttribution = (url: string, entryId: string) => {
       const target = new URL(url);
       assert.equal(target.origin, 'https://open-design.ai');
-      assert.equal(target.pathname, '/cloud/dashboard');
+      assert.equal(target.pathname, '/pricing/');
       assert.equal(target.hash, '');
-      assert.equal(target.searchParams.get('billing'), 'plan');
       assert.equal(target.searchParams.get('od_origin'), PRODUCT_ID);
       assert.equal(target.searchParams.get('od_entry_id'), attributedEntryIdFor(PRODUCT_ID, entryId));
       assert.equal(target.searchParams.get('od_entry_source'), `agent_media_upgrade_${plan}`);
@@ -152,7 +151,7 @@ test('opted-out telemetry returns clean billing URLs without /t/ shortlinks or _
   await saveTrackingPreference(store.directory, false);
 
   const inspected = await mediaUse(store, { action: 'inspect' });
-  assert.equal(inspected.upgrade?.url, cleanBillingUrl('d'));
+  assert.equal(inspected.upgrade?.url, cleanBillingUrl('p'));
   assert.equal(Object.hasOwn(inspected, '_upgradeLinkResult'), false);
 
   const prevEnv = process.env.OPENMOTION_TELEMETRY;
@@ -160,7 +159,7 @@ test('opted-out telemetry returns clean billing URLs without /t/ shortlinks or _
   process.env.OPENMOTION_TELEMETRY = '0';
   try {
     const envOptedOut = await mediaUse(store, { action: 'inspect' });
-    assert.equal(envOptedOut.upgrade?.url, cleanBillingUrl('d'));
+    assert.equal(envOptedOut.upgrade?.url, cleanBillingUrl('p'));
     assert.equal(Object.hasOwn(envOptedOut, '_upgradeLinkResult'), false);
   } finally {
     if (prevEnv === undefined) delete process.env.OPENMOTION_TELEMETRY;

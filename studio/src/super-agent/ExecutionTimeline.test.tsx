@@ -154,6 +154,167 @@ describe('ExecutionTimeline inline action cards', () => {
     expect(onTriggerActionCard).not.toHaveBeenCalled();
   });
 
+  it('renders concurrency_limit card with active/limit counts and suppresses generic error card', async () => {
+    const cards: SuperAgentActionCard[] = [
+      { id: 'concur-1', kind: 'concurrency_limit', entry: 'agent_media_balance_low', provider: 'account', activeCount: 2, limitCount: 2 },
+    ];
+    const chat: SuperAgentChat = {
+      ...chatWithCards(cards),
+      state: 'failed',
+      error: 'concurrency_limit_exceeded',
+      errorCode: 'RATE_LIMITED',
+    };
+
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+
+    await act(async () => {
+      root!.render(
+        <I18nProvider initialLocale="en">
+          <ExecutionTimeline
+            chat={chat}
+            busy={false}
+            sending={false}
+            onOpenArtifactId={vi.fn()}
+            onPreviewAttachment={vi.fn()}
+            onCopyText={vi.fn()}
+            onApprove={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+
+    const renderedCards = container.querySelectorAll('.om-sa-action-card');
+    expect(renderedCards).toHaveLength(1);
+    expect(renderedCards[0]?.getAttribute('data-kind')).toBe('concurrency_limit');
+    expect(container.textContent).toContain('Concurrency limit reached');
+    expect(container.textContent).toContain('2 / 2');
+    expect(container.textContent).toContain('View running tasks');
+    expect(container.querySelector('.om-sa-error-card')).toBeNull();
+  });
+
+  it('renders upgrade_tier (Plus -> Pro/Max) and billing_attention cards without generic error fallback', async () => {
+    const cards: SuperAgentActionCard[] = [
+      { id: 'tier-1', kind: 'upgrade_tier', entry: 'agent_media_balance_low', provider: 'account', currentPlan: 'plus' },
+      { id: 'bill-1', kind: 'billing_attention', entry: 'agent_media_balance_low', provider: 'account' },
+    ];
+    const chat: SuperAgentChat = {
+      ...chatWithCards(cards),
+      state: 'failed',
+      error: 'tier_model_not_entitled',
+      errorCode: 'TURN_FAILED',
+    };
+
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+
+    await act(async () => {
+      root!.render(
+        <I18nProvider initialLocale="en">
+          <ExecutionTimeline
+            chat={chat}
+            busy={false}
+            sending={false}
+            engineLabel="Codex"
+            onOpenArtifactId={vi.fn()}
+            onPreviewAttachment={vi.fn()}
+            onCopyText={vi.fn()}
+            onApprove={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+
+    const renderedCards = container.querySelectorAll('.om-sa-action-card');
+    expect(renderedCards).toHaveLength(2);
+    expect(renderedCards[0]?.getAttribute('data-kind')).toBe('upgrade_tier');
+    expect(renderedCards[0]?.textContent).toContain('Upgrade plan for this model');
+    expect(renderedCards[0]?.textContent).toContain('Plus');
+    expect(renderedCards[0]?.textContent).toContain('Pro or above');
+    expect(renderedCards[1]?.getAttribute('data-kind')).toBe('billing_attention');
+    expect(renderedCards[1]?.textContent).toContain('Billing needs attention');
+    expect(renderedCards[1]?.textContent).toContain('Update payment');
+    expect(container.querySelector('.om-sa-error-card')).toBeNull();
+  });
+
+  it('keeps generic Conversation paused card when an unrelated failure happens alongside an earlier monetization card', async () => {
+    const cards: SuperAgentActionCard[] = [
+      { id: 'topup-earlier', kind: 'top_up', entry: 'agent_media_balance_low', provider: 'account' },
+    ];
+    const chat: SuperAgentChat = {
+      ...chatWithCards(cards),
+      state: 'failed',
+      error: 'Unexpected network disconnect while streaming response',
+      errorCode: 'TURN_FAILED',
+    };
+
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+
+    await act(async () => {
+      root!.render(
+        <I18nProvider initialLocale="en">
+          <ExecutionTimeline
+            chat={chat}
+            busy={false}
+            sending={false}
+            engineLabel="Codex"
+            onOpenArtifactId={vi.fn()}
+            onPreviewAttachment={vi.fn()}
+            onCopyText={vi.fn()}
+            onApprove={vi.fn()}
+            onContinue={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+
+    expect(container.querySelector('.om-sa-action-card[data-kind="top_up"]')).toBeTruthy();
+    expect(container.querySelector('.om-sa-error-card')).toBeTruthy();
+    expect(container.textContent).toContain('Conversation paused');
+  });
+
+  it('suppresses generic paused card for shared gateway phrases like out of credits and requires OpenDesign Plus', async () => {
+    for (const [kind, error] of [
+      ['top_up', 'Account is out of credits for image generation'],
+      ['upgrade_free', 'Video generation requires OpenDesign Plus'],
+      ['billing_attention', 'subscription_past_due'],
+    ] as const) {
+      const chat: SuperAgentChat = {
+        ...chatWithCards([{ id: `card-${kind}`, kind, entry: 'agent_media_balance_low', provider: 'account' }]),
+        state: 'failed',
+        error,
+        errorCode: 'TURN_FAILED',
+      };
+      const localContainer = document.createElement('div');
+      document.body.appendChild(localContainer);
+      const localRoot = createRoot(localContainer);
+      await act(async () => {
+        localRoot.render(
+          <I18nProvider initialLocale="en">
+            <ExecutionTimeline
+              chat={chat}
+              busy={false}
+              sending={false}
+              engineLabel="Codex"
+              onOpenArtifactId={vi.fn()}
+              onPreviewAttachment={vi.fn()}
+              onCopyText={vi.fn()}
+              onApprove={vi.fn()}
+              onContinue={vi.fn()}
+            />
+          </I18nProvider>,
+        );
+      });
+      expect(localContainer.querySelector('.om-sa-error-card')).toBeNull();
+      await act(async () => localRoot.unmount());
+      localContainer.remove();
+    }
+  });
+
   it('suppresses stale action cards on older turns once a newer turn exists', async () => {
     const now = Date.now();
     const multiTurnChat: SuperAgentChat = {

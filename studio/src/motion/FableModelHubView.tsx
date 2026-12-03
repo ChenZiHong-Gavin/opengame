@@ -23,6 +23,7 @@ import { reportHubClick } from './exploreTracking';
 import { GameMasonry } from './game/GameMasonry';
 import { coverUrl, isTopEarningGame, TOP_EARNING_TAG } from './game/gameCatalog';
 import { localizedGameDescription, localizedGameTitle } from './game/gameSuperAgent';
+import './fableSpotlight.css';
 import './game/gameStudio.css';
 import {
   FABLE_CATEGORY_LABELS,
@@ -304,7 +305,7 @@ export function FableModelHubView({
     studioId: 'game',
     modality: 'all',
   });
-  // Signed in, the pill opens the console plans dialog; a guest keeps the Pricing link.
+  // The pill opens the console plans dialog; a guest signs in first and the dialog follows.
   const claimBfOffer = (event: ReactMouseEvent<HTMLAnchorElement>) => {
     const clickedId = activeBfEntryId;
     markBfPillCheckoutReturn(clickedId);

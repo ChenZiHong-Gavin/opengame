@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { access, chmod, mkdir, readdir, readFile, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { execFile, spawn, type SpawnOptions } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
+import { createServer } from 'node:http';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
 import { createRequire } from 'node:module';
@@ -12,7 +13,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fixture } from './fixtures.ts';
 import { gatewayFor, ModelGateway } from '../gateway/service.ts';
 import { ProviderConnections, connectionBaseUrl } from '../gateway/connections.ts';
-import { AccountRequestError, OpenDesignAccount, systemBrowserCommand, type SignInRecord } from '../gateway/account.ts';
+import { AccountRequestError, OpenDesignAccount, startIpv4ConnectProxy, systemBrowserCommand, type SignInRecord } from '../gateway/account.ts';
 import { productionApi } from '../gateway/opendesign.ts';
 import { accountDirectory, sharedAccountDirectory } from '../gateway/account-directory.ts';
 import { connectorAdvice, connectorPackage, ConnectorUnavailable, connectorVersion, findNpmCli, installConnector, manualInstallCommand, npmCliCandidates } from '../gateway/account-connector.ts';
@@ -21,8 +22,10 @@ import { createPosthogSender } from '../tracking/node.ts';
 import { omEvents } from '../tracking/events.ts';
 import { providerDirectory, setDefaultModel } from '../gateway/settings.ts';
 import { mediaUse } from '../gateway/media-use.ts';
+import { preflightAssetCapabilityGenerate } from '../gateway/capability-center.ts';
 import { AssetLibrary } from '../gateway/asset-library.ts';
 import { Phase1Service } from '../phase1.ts';
+import { handler as serverHandler } from '../server.ts';
 import { pluginRoot } from '../hyperframes.ts';
 import type { Fetcher } from '../gateway/network.ts';
 import { providerRegistry, mediaProviders, registeredProvider } from '../shared/provider-registry.ts';
@@ -571,8 +574,8 @@ test('the connector installer finds npm beside Homebrew and other Node layouts, 
 });
 
 test('the manual connector command quotes the private directory for the shell, and its failure telemetry is valid', t => fixture(async store => {
-  assert.equal(manualInstallCommand("/Users/o'neil/$HOME/runtime", 'darwin'), `npm install --prefix '/Users/o'\\''neil/$HOME/runtime' --ignore-scripts @powerformer/vela-cli@0.1.12`);
-  assert.equal(manualInstallCommand('C:\\Users\\me\\runtime', 'win32'), 'npm install --prefix "C:\\Users\\me\\runtime" --ignore-scripts @powerformer/vela-cli@0.1.12');
+  assert.equal(manualInstallCommand("/Users/o'neil/$HOME/runtime", 'darwin'), `npm install --prefix '/Users/o'\\''neil/$HOME/runtime' --ignore-scripts @powerformer/vela-cli@0.1.13`);
+  assert.equal(manualInstallCommand('C:\\Users\\me\\runtime', 'win32'), 'npm install --prefix "C:\\Users\\me\\runtime" --ignore-scripts @powerformer/vela-cli@0.1.13');
   const records: SignInRecord[] = [];
   const account = new OpenDesignAccount(store.directory, { binary: path.join(store.directory, 'missing-connector'), log: () => {}, track: record => records.push(record) });
   t.after(() => account.close());
@@ -594,7 +597,7 @@ if (mode === 'offline') { console.error('npm error code ECONNREFUSED'); process.
 const pkg = path.join(prefix, 'node_modules/@powerformer/vela-cli'); mkdirSync(pkg, { recursive: true });
 writeFileSync(path.join(prefix, 'package.json'), '{}');
 writeFileSync(path.join(pkg, 'package.json'), JSON.stringify({ name: '@powerformer/vela-cli', main: 'index.js' }));
-writeFileSync(path.join(pkg, 'vela'), '#!/bin/sh\\necho ' + (mode === 'wrong' ? '0.0.9' : '0.1.12') + '\\n'); chmodSync(path.join(pkg, 'vela'), 0o755);
+writeFileSync(path.join(pkg, 'vela'), '#!/bin/sh\\necho ' + (mode === 'wrong' ? '0.0.9' : '0.1.13') + '\\n'); chmodSync(path.join(pkg, 'vela'), 0o755);
 writeFileSync(path.join(pkg, 'index.js'), 'exports.resolveVelaCliBin = () => __dirname + "/vela";');`);
     const install = async (name: string, mode: string, findNpm: () => Promise<string | undefined> = async () => npm) => {
       process.env.FAKE_NPM = mode;
@@ -632,7 +635,7 @@ if (envRegistry !== 'https://registry.npmmirror.com') {
 const pkg = path.join(prefix, 'node_modules/@powerformer/vela-cli'); mkdirSync(pkg, { recursive: true });
 writeFileSync(path.join(prefix, 'package.json'), '{}');
 writeFileSync(path.join(pkg, 'package.json'), JSON.stringify({ name: '@powerformer/vela-cli', main: 'index.js' }));
-writeFileSync(path.join(pkg, 'vela'), '#!/bin/sh\\necho 0.1.12\\n'); chmodSync(path.join(pkg, 'vela'), 0o755);
+writeFileSync(path.join(pkg, 'vela'), '#!/bin/sh\\necho 0.1.13\\n'); chmodSync(path.join(pkg, 'vela'), 0o755);
 writeFileSync(path.join(pkg, 'index.js'), 'exports.resolveVelaCliBin = () => __dirname + "/vela";');`);
 
     // Primary attempt fails with ETIMEDOUT; fallback automatically switches to registry.npmmirror.com and succeeds.
@@ -700,7 +703,7 @@ if (mode === 'locked-fallback') {
   const pkg = path.join(prefix, 'node_modules/@powerformer/vela-cli'); mkdirSync(pkg, { recursive: true });
   writeFileSync(path.join(prefix, 'package.json'), '{}');
   writeFileSync(path.join(pkg, 'package.json'), JSON.stringify({ name: '@powerformer/vela-cli', main: 'index.js' }));
-  writeFileSync(path.join(pkg, 'vela'), '#!/bin/sh\\necho 0.1.12\\n'); chmodSync(path.join(pkg, 'vela'), 0o755);
+  writeFileSync(path.join(pkg, 'vela'), '#!/bin/sh\\necho 0.1.13\\n'); chmodSync(path.join(pkg, 'vela'), 0o755);
   writeFileSync(path.join(pkg, 'index.js'), 'exports.resolveVelaCliBin = () => __dirname + "/vela";');
   process.exit(0);
 }
@@ -1128,7 +1131,7 @@ test('finished sign-in reports the confirmed account only on success, without cr
   assert.equal(cancelled.interruption, undefined);
   assert.equal(failure.interruption, undefined);
   const { attempt_id: _id, entry_id, entry_occurred_at, duration_ms, prepare_ms, link_ms, approved_ms, ...fixed } = success;
-  assert.deepEqual(fixed, { diagnostics_version: 1, outcome: 'success', connector_version: '0.1.12', resumed: false, last_stage: 'credential_persist_result', last_result: 'success',
+  assert.deepEqual(fixed, { diagnostics_version: 1, outcome: 'success', connector_version: '0.1.13', resumed: false, last_stage: 'credential_persist_result', last_result: 'success',
     source_product: currentProductId(), source_detail: `${currentProductId()}_editor_login`, amr_user_id: 'fixture-user-id',
     browser_opened: true, receipt: 'accepted', exit_code: 0 });
   assert.match(entry_id!, /^[0-9a-f-]{36}$/); assert.notEqual(entry_id, success.attempt_id);
@@ -1629,8 +1632,8 @@ test('media inspection refreshes advisory billing without disabling account mode
     }
     assert.doesNotMatch(JSON.stringify(provider), /"balance"|12\.50|1\.2345|controlKey|runtimeKey|fixture-user/);
   }
-  // When a downgrade occurs while media catalog refresh fails offline, cached models stay discoverable and submittable
-  // for server-side enforcement, while capabilities and handoff remain gated and never leak stale Pro models into entitledModelIds.
+  // When a downgrade occurs while media catalog refresh fails offline, cached models stay discoverable
+  // while capabilities, handoff, and local submissions remain gated and never leak stale Pro models into entitledModelIds.
   await writeFile(path.join(account.home, 'fixture-mode'), '');
   await inspect();
   let failMediaCatalog = false;
@@ -1654,9 +1657,12 @@ test('media inspection refreshes advisory billing without disabling account mode
   }
   const staleDiscovery = await mediaUse(store, { action: 'models', provider: 'account', modality: 'image' });
   assert(staleDiscovery.catalogs.some(page => page.models.length > 0), 'advisory entitlement must not filter cached discovery');
-  const queued = await gateway.submit({ projectId: store.projectId, model: 'account:fixture-image', modality: 'image', prompt: 'cup', idempotencyKey: 'free-advisory' });
-  assert.equal(queued.state, 'queued', 'local submission retains server-side enforcement');
-  await gateway.cancel(queued.id);
+  const jobsBeforeOfflineReject = (await gateway.listJobs(store.projectId)).length;
+  await assert.rejects(
+    gateway.submit({ projectId: store.projectId, model: 'account:fixture-image', modality: 'image', prompt: 'cup', idempotencyKey: 'free-advisory' }),
+    (err: any) => err?.code === 'ACCOUNT_NOT_ENTITLED' && /Selected model is unavailable/.test(err?.message ?? ''),
+  );
+  assert.equal((await gateway.listJobs(store.projectId)).length, jobsBeforeOfflineReject, 'offline Free downgrade must not queue a new job');
   failMediaCatalog = false;
   // An eligible alternative keeps the generic handoff and supplies its own capabilities.
   await writeFile(path.join(account.home, 'fixture-mode'), 'billing-go');
@@ -2641,4 +2647,532 @@ test('failed post-login billing read never binds a later downgraded plan to the 
   assert.deepEqual(status.providers.find(p => p.id === 'account')?.entitledModelIds, ['account:magi-2']);
   assert.equal(status.capabilities.find(c => c.modality === 'image')?.available, false);
   assert.equal(status.capabilities.find(c => c.modality === 'video')?.available, true);
+}));
+
+test('Free and Go entitlement gate blocks all five submission routes, refreshes once before rejecting, preserves offline limits and exact replay', t => fixture(async store => {
+  await chmod(binary, 0o755);
+  const gateway = gatewayFor(store);
+  gateway.options.detect = async () => [];
+  let tier: 'free' | 'go' | 'plus' = 'free';
+  let billingStatus: 200 | 503 | 401 = 200;
+  let billingCalls = 0;
+  const mediaPosts: Array<{ url: string; model?: string }> = [];
+
+  const fetcher: Fetcher = async (input, init) => {
+    const url = String(input);
+    if (url === `${productionApi}/api/v1/workspaces`) return Response.json({ items: [] });
+    if (url === `${productionApi}/api/v1/billing/summary`) {
+      billingCalls += 1;
+      if (billingStatus === 503) return new Response('billing unavailable', { status: 503 });
+      if (billingStatus === 401) return Response.json({ error: 'invalid_api_key' }, { status: 401 });
+      return Response.json({ membershipTier: tier === 'free' ? null : tier, balanceUsd: tier === 'plus' ? '10.00' : '0.00' });
+    }
+    if (url === `${productionApi}/api/v1/media/models?include_audio=true`) {
+      if (tier === 'free') return Response.json({ models: [] });
+      if (tier === 'go') {
+        return Response.json({
+          models: [{ model: 'magi-2', kind: 'video', enabled: true, capabilities: { max_input_images: 1, ratios: { values: ['16:9'], default: '16:9' } } }],
+        });
+      }
+      return Response.json({
+        models: [
+          { model: 'fixture-image', kind: 'image', enabled: true, capabilities: { edits: true, max_input_images: 1 } },
+          { model: 'magi-2', kind: 'video', enabled: true, capabilities: { max_input_images: 1, ratios: { values: ['16:9'], default: '16:9' } } },
+          { model: 'elevenlabs-v3', kind: 'audio_tts', enabled: true },
+        ],
+      });
+    }
+    if (url.startsWith(`${productionApi}/api/v1/media/`) && init?.method === 'POST') {
+      const body = init.body ? JSON.parse(String(init.body)) : {};
+      mediaPosts.push({ url, model: body.model });
+      return Response.json({ task_id: `task-${mediaPosts.length}`, status: 'queued' }, { status: 202 });
+    }
+    return new Response(`unexpected ${url}`, { status: 404 });
+  };
+
+  const account = gateway.account = new OpenDesignAccount(store.directory, { binary, fetcher, pollMs: 10 });
+  const phase1 = new Phase1Service(store, pluginRoot, {
+    origin: () => 'http://127.0.0.1:4173',
+    nativeUrl: () => undefined,
+    openProject: async () => {},
+    mutation: task => task(),
+    cancel: async (_pid, jobId) => ({ id: jobId, state: 'cancelled' }),
+  });
+  const server = createServer((req, res) => {
+    void serverHandler(req, res, store, { studio: { alive: () => true } as any, runtimeRoot: pluginRoot });
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const baseUrl = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  t.after(async () => {
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    await gateway.close();
+  });
+
+  await signIn(account, productionApi);
+  assert.equal((await gateway.status()).providers.find(p => p.id === 'account')?.mediaEntitlement, 'not-included');
+
+  // 1. Free user: all 5 submission entry points reject account:elevenlabs-v3 locally with 0 jobs and 0 upstream POSTs
+  const httpGenRes = await fetch(`${baseUrl}/motion-api/generations`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Origin: baseUrl },
+    body: JSON.stringify({
+      projectId: store.projectId,
+      model: 'account:elevenlabs-v3',
+      modality: 'audio',
+      mode: 'text-to-speech',
+      prompt: 'Free speech blocked',
+      idempotencyKey: 'entitle-http-gen-1',
+    }),
+  });
+  assert.equal(httpGenRes.status, 400);
+  assert.equal((await httpGenRes.json()).code, 'ACCOUNT_NOT_ENTITLED');
+
+  const httpCapRes = await fetch(`${baseUrl}/motion-api/capabilities/run`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Origin: baseUrl },
+    body: JSON.stringify({
+      model: 'account:elevenlabs-v3',
+      modality: 'audio',
+      mode: 'text-to-speech',
+      prompt: 'Free raw cap blocked',
+      requestId: 'entitle-http-cap-1',
+    }),
+  });
+  assert.equal(httpCapRes.status, 400);
+  assert.equal((await httpCapRes.json()).code, 'ACCOUNT_NOT_ENTITLED');
+
+  await assert.rejects(
+    phase1.call('openmotion_capability_run', {
+      model: 'account:elevenlabs-v3',
+      modality: 'audio',
+      mode: 'text-to-speech',
+      prompt: 'Free mcp cap blocked',
+      requestId: 'entitle-mcp-cap-1',
+    }),
+    (err: any) => err?.code === 'ACCOUNT_NOT_ENTITLED' && /Selected model is unavailable/.test(err?.message ?? ''),
+  );
+
+  await assert.rejects(
+    phase1.call('openmotion_assets_use', {
+      action: 'generate',
+      model: 'account:elevenlabs-v3',
+      modality: 'audio',
+      mode: 'text-to-speech',
+      prompt: 'Free assets_use blocked',
+      requestId: 'entitle-assets-use-1',
+    }),
+    (err: any) => err?.code === 'ACCOUNT_NOT_ENTITLED',
+  );
+
+  // Free preflight rejection path via openmotion_assets_use with capabilityId: single refresh, ACCOUNT_NOT_ENTITLED, 0 jobs/POSTs.
+  const callsBeforePreflightReject = billingCalls;
+  await assert.rejects(
+    phase1.call('openmotion_assets_use', {
+      action: 'generate',
+      capabilityId: 'text-to-image',
+      model: 'account:fixture-image',
+      modality: 'image',
+      prompt: 'Free assets_use preflight blocked',
+      requestId: 'entitle-assets-use-preflight-1',
+    }),
+    (err: any) => err?.code === 'ACCOUNT_NOT_ENTITLED' && /^CAPABILITY_UNAVAILABLE:/.test(err?.message ?? ''),
+  );
+  assert.equal(billingCalls, callsBeforePreflightReject + 1, 'preflight rejection must refresh account billing at most once');
+  assert.equal((await gateway.listJobs()).length, 0);
+  assert.equal(mediaPosts.length, 0);
+
+  await assert.rejects(
+    phase1.call('openmotion_media_use', {
+      action: 'generate',
+      provider: 'account',
+      model: 'elevenlabs-v3',
+      projectId: store.projectId,
+      modality: 'audio',
+      mode: 'text-to-speech',
+      prompt: 'Free media_use blocked',
+      requestId: 'entitle-media-use-1',
+    }),
+    (err: any) => err?.code === 'ACCOUNT_NOT_ENTITLED',
+  );
+
+  // P1-1: /motion-api/phase1/call RPC bridge preserves ACCOUNT_NOT_ENTITLED and applied=false (not collapsed to TOOL_FAILED).
+  const phase1BridgeRes = await fetch(`${baseUrl}/motion-api/phase1/call`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Origin: baseUrl },
+    body: JSON.stringify({
+      name: 'openmotion_capability_run',
+      arguments: {
+        model: 'account:elevenlabs-v3',
+        modality: 'audio',
+        mode: 'text-to-speech',
+        prompt: 'Free phase1 bridge blocked',
+        requestId: 'entitle-phase1-bridge-1',
+      },
+    }),
+  });
+  const phase1BridgeBody = await phase1BridgeRes.json();
+  assert.equal(phase1BridgeRes.status, 400);
+  assert.equal(phase1BridgeBody.code, 'ACCOUNT_NOT_ENTITLED');
+  assert.equal(phase1BridgeBody.applied, false);
+
+  // P1-2: Named capabilityRun and preflight classify un-entitled live account:* models (absent from Free catalog) and bare modelIds
+  // as CAPABILITY_UNAVAILABLE + ACCOUNT_NOT_ENTITLED, while mismatched-modality models stay CAPABILITY_MODEL_INCOMPATIBLE.
+  await assert.rejects(
+    phase1.call('openmotion_capability_run', {
+      capabilityId: 'text-to-image',
+      model: 'account:fixture-image',
+      prompt: 'Free explicit un-entitled image',
+      requestId: 'entitle-named-unentitled-1',
+    }),
+    (err: any) => err?.code === 'ACCOUNT_NOT_ENTITLED' && /^CAPABILITY_UNAVAILABLE:/.test(err?.message ?? ''),
+  );
+  await assert.rejects(
+    phase1.call('openmotion_capability_run', {
+      capabilityId: 'speech',
+      model: 'elevenlabs-v3',
+      prompt: 'Free bare audio model',
+      requestId: 'entitle-named-bare-1',
+    }),
+    (err: any) => err?.code === 'ACCOUNT_NOT_ENTITLED' && /^CAPABILITY_UNAVAILABLE:/.test(err?.message ?? ''),
+  );
+  await assert.rejects(
+    phase1.call('openmotion_capability_run', {
+      capabilityId: 'text-to-image',
+      model: 'account:elevenlabs-v3',
+      prompt: 'Audio model on image capability',
+      requestId: 'entitle-named-mismatch-1',
+    }),
+    (err: any) => err?.code === undefined && /^CAPABILITY_MODEL_INCOMPATIBLE:/.test(err?.message ?? ''),
+  );
+
+  // P1-4: Raw dryRun on non-account missing models or bare strings must not claim ACCOUNT_NOT_ENTITLED or hit billing.
+  const callsBeforeNonAccountDryRun = billingCalls;
+  for (const nonAccountModel of ['opendesign:nonexistent', 'nonexistent']) {
+    await assert.rejects(
+      phase1.call('openmotion_capability_run', {
+        model: nonAccountModel,
+        modality: 'image',
+        prompt: 'Non-account dry run',
+        dryRun: true,
+      }),
+      (err: any) => err?.code === undefined && /^CAPABILITY_UNAVAILABLE:/.test(err?.message ?? ''),
+    );
+  }
+  assert.equal(billingCalls, callsBeforeNonAccountDryRun, 'raw dryRun on non-account models must not refresh account billing');
+
+  // Saved default account route without explicit model is also blocked on Free.
+  await gateway.connections.setDefault('audio', 'account:elevenlabs-v3');
+  await assert.rejects(
+    gateway.submit({ projectId: store.projectId, modality: 'audio', mode: 'text-to-speech', prompt: 'Default route blocked', idempotencyKey: 'entitle-route-1' }),
+    (err: any) => err?.code === 'ACCOUNT_NOT_ENTITLED',
+  );
+  assert.equal((await gateway.listJobs()).length, 0);
+  assert.equal(mediaPosts.length, 0);
+
+  // 2. Transient 503 billing outage while confirmed Free MUST retain local ACCOUNT_NOT_ENTITLED rejection (never bypass).
+  billingStatus = 503;
+  const callsBeforeOutage = billingCalls;
+  await assert.rejects(
+    gateway.submit({ projectId: store.projectId, model: 'account:elevenlabs-v3', modality: 'audio', mode: 'text-to-speech', prompt: 'Offline outage blocked', idempotencyKey: 'entitle-outage-1' }),
+    (err: any) => err?.code === 'ACCOUNT_NOT_ENTITLED',
+  );
+  assert.equal(billingCalls, callsBeforeOutage + 1, 'submit refreshes billing at most once before rejecting');
+  assert.equal((await gateway.listJobs()).length, 0);
+  assert.equal(mediaPosts.length, 0);
+  billingStatus = 200;
+
+  // 3. Upgrade Free -> Plus server-side WITHOUT manual inspect: submit(), named capabilityRun(), and preflightAssetCapabilityGenerate()
+  //    each refresh once on demand and succeed immediately.
+  tier = 'plus';
+  const upgradedPreflight = await preflightAssetCapabilityGenerate(store, {
+    capabilityId: 'text-to-image',
+    model: 'account:fixture-image',
+    modality: 'image',
+    prompt: 'Upgraded preflight',
+  });
+  assert.equal(upgradedPreflight.model.id, 'account:fixture-image');
+
+  // Flip back to cached Free, then upgrade server-side to Plus and test direct submit() auto-refresh.
+  tier = 'free';
+  await gateway.status(false, { refreshAccount: true });
+  assert.equal((await gateway.status()).providers.find(p => p.id === 'account')?.mediaEntitlement, 'not-included');
+  tier = 'plus';
+  const upgradedJob = await gateway.submit({
+    projectId: store.projectId,
+    model: 'account:fixture-image',
+    modality: 'image',
+    prompt: 'Upgraded direct submit',
+    idempotencyKey: 'entitle-upgrade-replay-1',
+  });
+  assert.equal(upgradedJob.state, 'queued');
+  assert.equal(upgradedJob.model.id, 'account:fixture-image');
+
+  // Also verify named capabilityRun and assets_use(capabilityId) auto-refresh when cached Free upgraded to Plus.
+  tier = 'free';
+  await gateway.status(false, { refreshAccount: true });
+  tier = 'plus';
+  const upgradedCapRun = await phase1.call('openmotion_capability_run', {
+    capabilityId: 'text-to-image',
+    prompt: 'Upgraded capability run',
+    requestId: 'entitle-upgrade-cap-1',
+  });
+  assert.equal(upgradedCapRun.selectedModel, 'account:fixture-image');
+  assert.equal(upgradedCapRun.job.state, 'queued');
+
+  const upgradedAssetsCap = await phase1.call('openmotion_assets_use', {
+    action: 'generate',
+    capabilityId: 'text-to-image',
+    model: 'account:fixture-image',
+    modality: 'image',
+    prompt: 'Upgraded assets_use capability run',
+    requestId: 'entitle-upgrade-assets-cap-1',
+  });
+  assert.equal(upgradedAssetsCap.job.state, 'queued');
+
+  // 4. Exact idempotent replay of earlier Plus jobs returns the original job after downgrading to Free (0 extra billing refresh)
+  //    across direct submit(), named capabilityRun(), and assets_use(capabilityId).
+  tier = 'free';
+  await gateway.status(false, { refreshAccount: true });
+  const callsBeforeReplay = billingCalls;
+  const replayed = await gateway.submit({
+    projectId: store.projectId,
+    model: 'account:fixture-image',
+    modality: 'image',
+    prompt: 'Upgraded direct submit',
+    idempotencyKey: 'entitle-upgrade-replay-1',
+  });
+  assert.equal(replayed.id, upgradedJob.id, 'exact idempotent replay must return the original job even after downgrade');
+  const replayedNamedCap = await phase1.call('openmotion_capability_run', {
+    capabilityId: 'text-to-image',
+    prompt: 'Upgraded capability run',
+    requestId: 'entitle-upgrade-cap-1',
+  });
+  assert.equal(replayedNamedCap.job.id, upgradedCapRun.job.id, 'named capabilityRun replay must survive downgrade');
+  const replayedAssetsCap = await phase1.call('openmotion_assets_use', {
+    action: 'generate',
+    capabilityId: 'text-to-image',
+    model: 'account:fixture-image',
+    modality: 'image',
+    prompt: 'Upgraded assets_use capability run',
+    requestId: 'entitle-upgrade-assets-cap-1',
+  });
+  assert.equal(replayedAssetsCap.job.id, upgradedAssetsCap.job.id, 'assets_use(capabilityId) replay must survive downgrade');
+  assert.equal(billingCalls, callsBeforeReplay, 'exact idempotent replays must not trigger unnecessary billing refreshes');
+
+  // 5. Go tier: entitled account:magi-2 succeeds, while un-entitled account:elevenlabs-v3 is locally rejected.
+  tier = 'go';
+  await gateway.status(false, { refreshAccount: true });
+  const goAllowed = await gateway.submit({
+    projectId: store.projectId,
+    model: 'account:magi-2',
+    modality: 'video',
+    prompt: 'Go entitled video',
+    idempotencyKey: 'entitle-go-magi2-1',
+  });
+  assert.equal(goAllowed.state, 'queued');
+  assert.equal(goAllowed.model.id, 'account:magi-2');
+  await assert.rejects(
+    gateway.submit({
+      projectId: store.projectId,
+      model: 'account:elevenlabs-v3',
+      modality: 'audio',
+      mode: 'text-to-speech',
+      prompt: 'Go blocked audio',
+      idempotencyKey: 'entitle-go-audio-1',
+    }),
+    (err: any) => err?.code === 'ACCOUNT_NOT_ENTITLED',
+  );
+
+  // 6. 401 during on-demand refresh transitions account to reauth-required and rejects with ACCOUNT_SIGNED_OUT
+  //    across raw dryRun, named capabilityRun, and direct submit.
+  billingStatus = 401;
+  await assert.rejects(
+    phase1.call('openmotion_capability_run', {
+      model: 'account:elevenlabs-v3',
+      modality: 'audio',
+      mode: 'text-to-speech',
+      prompt: 'Expired token raw dryRun',
+      dryRun: true,
+    }),
+    (err: any) => err?.code === 'ACCOUNT_SIGNED_OUT',
+  );
+  assert.equal((await account.summary()).state, 'reauth-required');
+  await assert.rejects(
+    gateway.submit({
+      projectId: store.projectId,
+      model: 'account:elevenlabs-v3',
+      modality: 'audio',
+      mode: 'text-to-speech',
+      prompt: 'Expired token blocked',
+      idempotencyKey: 'entitle-401-1',
+    }),
+    (err: any) => err?.code === 'ACCOUNT_SIGNED_OUT',
+  );
+
+  // 7. Never-confirmed unknown billing (signed in without any prior billing confirmation) still defers to server-side enforcement.
+  const unknownGateway = new ModelGateway(store, { detect: async () => [] });
+  t.after(() => unknownGateway.close());
+  t.mock.method(unknownGateway.account, 'summary', async () => ({ state: 'signed-in' as const, consoleUrl: 'https://example.test' }));
+  t.mock.method(unknownGateway.account, 'confirmedNotIncludedPlan', async () => undefined);
+  t.mock.method(unknownGateway.account, 'mediaModels', async () => [{
+    id: 'account:elevenlabs-v3',
+    provider: 'account',
+    modelId: 'elevenlabs-v3',
+    label: 'ElevenLabs v3',
+    modality: 'audio' as const,
+    mode: 'text-to-speech',
+    source: 'builtin' as const,
+  }]);
+  t.mock.method(unknownGateway.account, 'identity', async () => 'acct-unknown-session');
+  const unknownQueued = await unknownGateway.submit({
+    projectId: store.projectId,
+    model: 'account:elevenlabs-v3',
+    modality: 'audio',
+    mode: 'text-to-speech',
+    prompt: 'Never confirmed billing defers to server',
+    idempotencyKey: 'entitle-unknown-1',
+  });
+  assert.equal(unknownQueued.state, 'queued');
+  await unknownGateway.cancel(unknownQueued.id);
+}));
+
+test('startIpv4ConnectProxy tunnels allowlisted IPv4 CONNECT targets and rejects disallowed hosts', async t => {
+  const { createServer, connect } = await import('node:net');
+  const echo = createServer(socket => {
+    socket.on('data', chunk => socket.write(chunk));
+  });
+  await new Promise<void>(resolve => echo.listen(0, '127.0.0.1', () => resolve()));
+  t.after(() => echo.close());
+  const echoPort = (echo.address() as { port: number }).port;
+
+  const proxy = await startIpv4ConnectProxy({ allowedHosts: ['127.0.0.1'], allowedPorts: [echoPort] });
+  t.after(() => proxy.close());
+  const proxyPort = Number(new URL(proxy.url).port);
+
+  // Disallowed host must receive 403 Forbidden.
+  const denied = await new Promise<string>((resolve, reject) => {
+    const client = connect({ host: '127.0.0.1', port: proxyPort }, () => {
+      client.write('CONNECT evil.example:443 HTTP/1.1\r\nHost: evil.example:443\r\n\r\n');
+    });
+    let buf = '';
+    client.on('data', chunk => { buf += chunk.toString(); });
+    client.once('end', () => resolve(buf));
+    client.once('error', reject);
+  });
+  assert.match(denied, /^HTTP\/1\.1 403 Forbidden/);
+
+  // Allowed host/port must establish tunnel and relay bytes.
+  const relayed = await new Promise<string>((resolve, reject) => {
+    const client = connect({ host: '127.0.0.1', port: proxyPort }, () => {
+      client.write(`CONNECT 127.0.0.1:${echoPort} HTTP/1.1\r\nHost: 127.0.0.1:${echoPort}\r\n\r\n`);
+    });
+    let headerDone = false;
+    let payload = '';
+    client.on('data', chunk => {
+      const text = chunk.toString();
+      if (!headerDone) {
+        const idx = text.indexOf('\r\n\r\n');
+        if (idx >= 0) {
+          assert.match(text.slice(0, idx), /^HTTP\/1\.1 200 Connection Established/);
+          headerDone = true;
+          client.write('hello-ipv4');
+        }
+        return;
+      }
+      payload += text;
+      if (payload.includes('hello-ipv4')) {
+        client.destroy();
+        resolve(payload);
+      }
+    });
+    client.once('error', reject);
+  });
+  assert.equal(relayed, 'hello-ipv4');
+});
+
+test('account login retries via loopback IPv4 proxy after pre-link network failure and retries delayed config.json receipt reads', t => fixture(async store => {
+  const fakeCli = path.join(store.directory, 'fake-vela-retry-proxy.mjs');
+  const statePath = path.join(store.directory, 'cli-attempts.json');
+  await writeFile(fakeCli, `#!/usr/bin/env node
+import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
+import path from 'node:path';
+import readline from 'node:readline';
+
+if (process.argv[2] !== 'login') {
+  console.log(JSON.stringify({ revocationPending: false }));
+  process.exit(0);
+}
+
+const statePath = ${JSON.stringify(statePath)};
+const state = (() => { try { return JSON.parse(readFileSync(statePath, 'utf8')); } catch { return { count: 0, proxies: [] }; } })();
+state.count += 1;
+state.proxies.push(process.env.HTTPS_PROXY || '');
+writeFileSync(statePath, JSON.stringify(state));
+const attemptId = process.env.OPEN_DESIGN_AMR_AUTH_ATTEMPT_ID;
+const stage = (s, result, error_kind) => console.log('OPEN_DESIGN_AMR_AUTH_STAGE\\t' + JSON.stringify({ auth_attempt_id: attemptId, stage: s, result, ...(error_kind ? { error_kind } : {}) }));
+
+if (state.count === 1) {
+  stage('attempt_started', 'started');
+  stage('device_auth_create_result', 'failed', 'network_error');
+  process.stderr.write('dial tcp: i/o timeout\\n');
+  process.exit(1);
+}
+
+console.log('OPEN_DESIGN_AMR_AUTH_COMPLETION\\tstdin-v1');
+stage('attempt_started', 'started');
+stage('activation_ready', 'success');
+stage('device_authorization_result', 'success');
+// Simulate Windows rename/AV lag: emit credentials_persisted slightly before config.json is readable.
+console.log('OPEN_DESIGN_AMR_AUTH_COMPLETION\\tcredentials_persisted');
+setTimeout(() => {
+  mkdirSync(process.env.AMR_HOME, { recursive: true });
+  writeFileSync(path.join(process.env.AMR_HOME, 'config.json'), JSON.stringify({
+    profiles: { prod: { apiUrl: 'https://amr-api.open-design.ai', user: { id: 'u_proxy' }, controlKey: 'ck_proxy', controlKeyId: 'ckid_proxy', runtimeKey: 'rk_proxy' } },
+  }));
+}, 35);
+
+const rl = readline.createInterface({ input: process.stdin });
+rl.once('line', line => {
+  rl.close();
+  process.exit(line.trim() === 'credentials_accepted' ? 0 : 1);
+});
+`);
+  await chmod(fakeCli, 0o755);
+
+  const prevProxy = process.env.HTTPS_PROXY;
+  const prevLowerProxy = process.env.https_proxy;
+  delete process.env.HTTPS_PROXY;
+  delete process.env.https_proxy;
+  t.after(() => {
+    if (prevProxy !== undefined) process.env.HTTPS_PROXY = prevProxy; else delete process.env.HTTPS_PROXY;
+    if (prevLowerProxy !== undefined) process.env.https_proxy = prevLowerProxy; else delete process.env.https_proxy;
+  });
+
+  const fetcher: Fetcher = async input => {
+    const url = String(input);
+    if (url.endsWith('/api/v1/workspaces')) return Response.json({ items: [] });
+    if (url.endsWith('/api/v1/billing/summary')) return Response.json({ membershipTier: 'pro', balanceUsd: '10.00' });
+    if (url.includes('/api/v1/media/models')) return Response.json({ models: [] });
+    return Response.json({});
+  };
+  const account = new OpenDesignAccount(store.directory, {
+    binary: fakeCli,
+    fetcher,
+    createRetryDelayMs: 5,
+    profileReadRetryDelaysMs: [20, 40, 80],
+  });
+  t.after(() => account.close());
+
+  await account.login();
+  for (let i = 0; i < 60; i++) {
+    const s = await account.summary();
+    if (s.state === 'signed-in' || s.errorCode) break;
+    await delay(25);
+  }
+  const summary = await account.summary();
+  assert.equal(summary.state, 'signed-in', `expected signed-in, got ${JSON.stringify(summary)}`);
+  const recorded = JSON.parse(await readFile(statePath, 'utf8')) as { count: number; proxies: string[] };
+  assert.equal(recorded.count, 2);
+  assert.equal(recorded.proxies[0], '', 'first attempt must remain direct');
+  assert.match(recorded.proxies[1], /^http:\/\/127\.0\.0\.1:\d+$/, 'retry must use loopback IPv4 proxy');
 }));

@@ -232,6 +232,19 @@ const cleanTerminalLines = (raw: string) => stripAnsi(raw).split('\n').map(line 
 /** Allows Claude's `[1m]` extended-context suffix while rejecting shell metacharacters. */
 export const validModelId = (value: unknown): value is string => typeof value === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9._:/@+[\] -]{0,199}$/.test(value);
 
+/** Harness returns an opaque [provider, model] value. Project it onto a stable Studio model ID. */
+export function deepSeekAcpModelId(value: string): string {
+  if (!value.startsWith('[') || value.length > 430) return value;
+  try {
+    const pair: unknown = JSON.parse(value);
+    if (Array.isArray(pair) && pair.length === 2 && typeof pair[0] === 'string'
+      && /^[a-z0-9][a-z0-9_.-]*$/i.test(pair[0]) && validModelId(pair[1])) {
+      return `${pair[0]}/${pair[1]}`;
+    }
+  } catch { /* Leave an unrecognised value to the ordinary model ID validation. */ }
+  return value;
+}
+
 const validReasoningToken = (value: unknown): value is string => typeof value === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,39}$/.test(value);
 
 function extractReasoning(value: any): string[] | undefined {
@@ -443,7 +456,7 @@ function acpMetaReasoning(meta: any): string[] | null | undefined {
  * Prefers `configOptions` (matching ACP v1/v2 & t3code) so agents like Antigravity 1.4/1.5+ expose clean
  * model families with per-model reasoning levels instead of flattened effort variants.
  */
-export function extractAcpModels(configOptions: unknown, availableModels: unknown): AgentModel[] {
+export function extractAcpModels(configOptions: unknown, availableModels: unknown, deepSeekHarness = false): AgentModel[] {
   const configs = Array.isArray(configOptions) ? configOptions : [];
   const available = Array.isArray(availableModels) ? availableModels : [];
   const modelConfig = configs.find((item: any) => item && (item.category === 'model' || item.id === 'model') && Array.isArray(item.options));
@@ -479,6 +492,14 @@ export function extractAcpModels(configOptions: unknown, availableModels: unknow
       if (matched.length) reasoning = matched;
     } else if (sessionEfforts.length) {
       reasoning = sessionEfforts;
+    }
+    if (deepSeekHarness) {
+      const modelId = deepSeekAcpModelId(id);
+      if (modelId !== id) {
+        const provider = modelId.slice(0, modelId.indexOf('/'));
+        const name = typeof entry.name === 'string' && entry.name.trim() ? entry.name : modelId;
+        return { modelId, name: `${name} (${provider})`, reasoning };
+      }
     }
     return reasoning ? { ...entry, reasoning } : entry;
   });
@@ -607,18 +628,19 @@ export async function discoverAcp(bin: string, args: string[], options: AcpDisco
       }
       ctx.done(value);
     };
-    const finishCurrent = () => complete({
-      models: extractAcpModels(latestConfigOptions, initialAvailableModels),
+    const discovered = (): AcpDiscoveryResult => ({
+      models: extractAcpModels(latestConfigOptions, initialAvailableModels, options.isolateDeepSeek),
       auth: 'unknown',
       ...(agentVersion ? { version: agentVersion } : {}),
     });
+    const finishCurrent = () => complete(discovered());
 
     sendRpc(1, 'initialize', { protocolVersion: 1, clientInfo, clientCapabilities: {} });
     return {
       onExit: () => {
         clearTimers();
         if (deleting && deleteResult) ctx.done(deleteResult);
-        else if (sessionCreated) ctx.done({ models: extractAcpModels(latestConfigOptions, initialAvailableModels), auth: 'unknown', ...(agentVersion ? { version: agentVersion } : {}) });
+        else if (sessionCreated) ctx.done(discovered());
       },
       onMessage: message => {
         if (deleting && message.id === 3) {
@@ -631,7 +653,7 @@ export async function discoverAcp(bin: string, args: string[], options: AcpDisco
           const update = message.params.update;
           if (update.sessionUpdate === 'config_option_update' && Array.isArray(update.configOptions)) {
             latestConfigOptions = update.configOptions;
-            if (sessionCreated && extractAcpModels(latestConfigOptions, initialAvailableModels).length > 1) finishCurrent();
+            if (sessionCreated && extractAcpModels(latestConfigOptions, initialAvailableModels, options.isolateDeepSeek).length > 1) finishCurrent();
           }
         } else if (message.error && (message.id === 1 || message.id === 2)) {
           clearTimers();
@@ -649,11 +671,11 @@ export async function discoverAcp(bin: string, args: string[], options: AcpDisco
           sessionCreated = true;
           const result = message.result ?? {};
           if (typeof result.sessionId === 'string') sessionId = result.sessionId;
-          if (result.configOptions !== undefined && (latestConfigOptions === undefined || extractAcpModels(result.configOptions, undefined).length > extractAcpModels(latestConfigOptions, undefined).length)) {
+          if (result.configOptions !== undefined && (latestConfigOptions === undefined || extractAcpModels(result.configOptions, undefined, options.isolateDeepSeek).length > extractAcpModels(latestConfigOptions, undefined, options.isolateDeepSeek).length)) {
             latestConfigOptions = result.configOptions;
           }
           initialAvailableModels = result.models?.availableModels;
-          const initial = extractAcpModels(latestConfigOptions, initialAvailableModels);
+          const initial = extractAcpModels(latestConfigOptions, initialAvailableModels, options.isolateDeepSeek);
           // Agents like Qoder CLI & OpenCode fetch their catalog asynchronously after session/new.
           if (initial.length > 1 || catalogGraceMs <= 0) complete({ models: initial, auth: 'unknown', ...(agentVersion ? { version: agentVersion } : {}) });
           else graceTimer = setTimeout(finishCurrent, catalogGraceMs);

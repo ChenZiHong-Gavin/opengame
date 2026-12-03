@@ -6,6 +6,7 @@ import { useI18n } from '../i18n/I18n';
 import { Skeleton } from '../components/ui/Skeleton';
 import { TemplateGalleryCard, TemplatePoster } from './TemplateGalleryCard';
 import { templateCreators } from './templateCredits';
+import './sceneDiscovery.css';
 import styles from './TemplateLibraryDialog.module.css';
 
 type Props = {

@@ -30,6 +30,12 @@ export type WorkspaceRouteDefinition = {
   id: WorkspaceRouteId;
   /** Keep mounted once visited (hidden + inert while inactive) so edits/scroll persist. */
   keepAlive: boolean;
+  /**
+   * Wrap hidden KeepAlive subtrees in React 19.2 `<Activity mode="hidden">` so
+   * observers, timers, media decoders, and low-priority updates suspend while offscreen.
+   * Keep `false` on routes that run background SSE streams or in-flight uploads (`agent`, `assets`).
+   */
+  suspendWhenHidden?: boolean;
   /** Standalone surfaces do not require a local native project session to render. */
   standalone: boolean;
   trackingPage: CreativePage;
@@ -52,6 +58,7 @@ export const workspaceRouteRegistry: readonly WorkspaceRouteDefinition[] = [
   {
     id: 'explore',
     keepAlive: true,
+    suspendWhenHidden: true,
     standalone: true,
     trackingPage: 'explore',
     matches: page => page.explore,
@@ -182,6 +189,11 @@ export const KEEP_ALIVE_ROUTE_IDS: readonly WorkspaceRouteId[] = workspaceRouteR
 
 export function isKeepAliveRoute(id: WorkspaceRouteId): boolean {
   return getRouteDefinition(id).keepAlive;
+}
+
+export function shouldSuspendHiddenKeepAliveRoute(id: WorkspaceRouteId): boolean {
+  const definition = getRouteDefinition(id);
+  return definition.keepAlive && Boolean(definition.suspendWhenHidden);
 }
 
 export function resolveActiveWorkspaceRoute(

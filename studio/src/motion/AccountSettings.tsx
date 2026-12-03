@@ -112,22 +112,43 @@ export function UpgradeGuide({ plan, subscription }: UpgradeGuideProps) {
   </section>;
 }
 
+let pendingAccountSummary: Promise<AccountSummary> | null = null;
+
+/** Coalesces simultaneous cold-start `settings/account` reads without caching settled responses. */
+export function fetchAccountSummary(options?: { billing?: boolean; coalesce?: boolean }): Promise<AccountSummary> {
+  if (options?.billing) {
+    pendingAccountSummary = null;
+    return gatewayRequest<AccountSummary>('settings/account?refresh=true');
+  }
+  if (!options?.coalesce) {
+    pendingAccountSummary = null;
+    return gatewayRequest<AccountSummary>('settings/account');
+  }
+  if (!pendingAccountSummary) {
+    const request = gatewayRequest<AccountSummary>('settings/account').finally(() => {
+      if (pendingAccountSummary === request) pendingAccountSummary = null;
+    });
+    pendingAccountSummary = request;
+  }
+  return pendingAccountSummary;
+}
+
 export function useAccountSummary(options?: { eager?: boolean }) {
   const eager = options?.eager ?? true;
   const [account, updateAccount] = useState<AccountSummary | null>(null), [error, setError] = useState(false);
   const request = useRef(0);
   const setAccount = useCallback((value: AccountSummary) => { request.current++; setMotionSignedIn(value.state === 'signed-in'); updateAccount(value); setError(false); }, []);
-  const refresh = useCallback(async (billing = false) => {
+  const refresh = useCallback(async (billing = false, coalesce = false) => {
     const current = ++request.current;
     try {
-      const value = await gatewayRequest<AccountSummary>('settings/account' + (billing ? '?refresh=true' : ''));
+      const value = await fetchAccountSummary({ billing, coalesce });
       if (current !== request.current) return;
       setMotionSignedIn(value.state === 'signed-in');
       updateAccount(value); setError(false);
       return value;
     } catch { if (current === request.current) setError(true); }
   }, []);
-  useEffect(() => { if (eager) void refresh(); const update = () => void refresh(); window.addEventListener('motion:account-changed', update); return () => { request.current++; window.removeEventListener('motion:account-changed', update); }; }, [eager, refresh]);
+  useEffect(() => { if (eager) void refresh(false, true); const update = () => void refresh(); window.addEventListener('motion:account-changed', update); return () => { request.current++; window.removeEventListener('motion:account-changed', update); }; }, [eager, refresh]);
   useEffect(() => {
     if (account?.state !== 'authorizing') return;
     let reading = false;

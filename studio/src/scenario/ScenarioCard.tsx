@@ -1,15 +1,34 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { Button } from 'open-design-ui/button';
-import {
-  scenarioCategories,
-  scenarioSkills,
-  type ScenarioDefinition,
-} from '../../../shared/scenarios';
+import type { ScenarioDefinition, ScenarioId } from '../../../shared/scenarios';
 import { CoverPlaceholder } from '../components/ui/CoverPlaceholder';
 import { useI18n } from '../i18n/I18n';
 import { RemixIcon } from '../icons/RemixIcons';
 import { scenarioCover } from './scenarioCovers';
 import './scenario.css';
+
+const cardSummaries: Record<ScenarioId, { description: string; outputSteps: readonly string[] }> = {
+  'motion-full-chain': {
+    description: 'Create a complete package from one brief.',
+    outputSteps: ['storyboard', 'motion-film', 'soundtrack'],
+  },
+  'gemini-4-neon': {
+    description: 'Let viewers interact right in the browser.',
+    outputSteps: ['code-animation', 'stills', 'film'],
+  },
+  'design-full-chain': {
+    description: 'Give your launch a consistent look.',
+    outputSteps: ['landing-page', 'page-images', 'promo-video'],
+  },
+  'black-friday': {
+    description: 'Build a campaign around your offer.',
+    outputSteps: ['product-images', 'detail-page', 'sales-film'],
+  },
+  'ai-influencer': {
+    description: 'Keep your character consistent throughout the episode.',
+    outputSteps: ['persona', 'voice', 'talking-video'],
+  },
+};
 
 export type ScenarioCardProps = {
   scenario: ScenarioDefinition;
@@ -27,10 +46,14 @@ export function ScenarioCard({ scenario, variant, onStart, meta }: ScenarioCardP
     setImgFailed(false);
   }, [coverSrc]);
 
-  const category = scenarioCategories.find(item => item.id === scenario.category);
-  const skillCount = scenarioSkills(scenario).length;
-  const showSteps = variant !== 'compact';
-  const showCta = variant === 'card' || variant === 'tile';
+  const summary = cardSummaries[scenario.id];
+  const outputs = scenario.steps.filter(step => summary.outputSteps.includes(step.id));
+  const startAction = variant !== 'compact' && (
+    <span className={variant === 'card' ? 'om-cover-action om-scenario-card-cta' : 'om-scenario-card-cta'}>
+      <span>{t(variant === 'tile' ? 'Start' : 'Start workflow')}</span>
+      <RemixIcon name="arrow-right-line" size={14} />
+    </span>
+  );
 
   return (
     <article
@@ -62,30 +85,16 @@ export function ScenarioCard({ scenario, variant, onStart, meta }: ScenarioCardP
               {t(scenario.badge === 'Top' ? 'Featured' : scenario.badge)}
             </span>
           )}
+          {variant === 'card' && startAction}
         </div>
 
         <div className="om-scenario-card-body">
-          <div className="om-scenario-card-eyebrow">
-            {category && (
-              <span className="om-scenario-card-category" data-category={scenario.category}>
-                <RemixIcon name={category.icon} size={12} />
-                <span>{t(category.label)}</span>
-              </span>
-            )}
-            <span className="om-scenario-card-step-count">
-              {t('{count} steps · {skills} skills', {
-                count: scenario.steps.length,
-                skills: skillCount,
-              })}
-            </span>
-          </div>
-
           <h3 className="om-scenario-card-title">{t(scenario.title)}</h3>
-          <p className="om-scenario-card-subtitle">{t(scenario.subtitle)}</p>
+          <p className="om-scenario-card-subtitle">{t(summary.description)}</p>
 
-          {showSteps && (
-            <div className="om-scenario-card-steps" aria-label={t('Workflow steps')}>
-              {scenario.steps.map(step => (
+          {variant !== 'compact' && (
+            <div className="om-scenario-card-outputs" role="group" aria-label={t('Workflow outputs')}>
+              {outputs.map(step => (
                 <span
                   key={step.id}
                   className="om-scenario-step-chip"
@@ -99,12 +108,7 @@ export function ScenarioCard({ scenario, variant, onStart, meta }: ScenarioCardP
             </div>
           )}
 
-          {showCta && (
-            <span className="om-scenario-card-cta">
-              <span>{t(variant === 'tile' ? 'Start' : 'Start workflow')}</span>
-              <RemixIcon name="arrow-right-line" size={14} />
-            </span>
-          )}
+          {variant === 'tile' && startAction}
         </div>
       </Button>
 

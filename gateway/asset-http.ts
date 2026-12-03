@@ -10,6 +10,7 @@ import type { WorkspaceStore } from '../workspace.ts';
 import { MAX_ASSET_BYTES } from '../shared/asset-limits.ts';
 import { mediaFilename } from '../shared/render-name.ts';
 import { AssetLibrary, libraryId } from './asset-library.ts';
+import { isStaticImageOrGlbFilename } from './asset-probe.ts';
 import { requireNativeRuntime } from '../scripts/npm-runtime.mjs';
 import { pluginRoot } from '../hyperframes.ts';
 
@@ -22,7 +23,10 @@ export async function assetHttp(req: IncomingMessage, res: ServerResponse, url: 
     const expectedModality = url.searchParams.get('modality') === 'video' ? 'video' : undefined;
     if (!/^[\w-]{1,100}$/.test(requestId) || !name || name.length > 200) throw new Error('A filename and stable requestId are required');
     if (Number(req.headers['content-length']) > MAX_ASSET_BYTES) { res.writeHead(413); res.end(); return true; }
-    await requireNativeRuntime(pluginRoot, 'media');
+    // Pre-gate video, audio, and non-fallback uploads before streaming; static images and GLB can be verified without FFmpeg.
+    if (expectedModality === 'video' || !isStaticImageOrGlbFilename(name)) {
+      await requireNativeRuntime(pluginRoot, 'media', { requireUnmanagedMedia: true, retryScope: 'same_request' });
+    }
     const staging = await store.safePath('uploads', library.root);
     await mkdir(staging, { recursive: true, mode: 0o700 });
     const filename = path.join(staging, randomUUID()); let size = 0;

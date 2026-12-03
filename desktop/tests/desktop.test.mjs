@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { execFile } from 'node:child_process';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { promisify } from 'node:util';
 import { resolveDesktopChrome } from '../../shared/platform-host.ts';
 import { buildAppIconSvg, packPngFramesAsIco } from '../scripts/build-icons.mjs';
 import { stageDesktopApp } from '../scripts/stage-app.mjs';
@@ -138,10 +140,11 @@ test('buildMainWindowOptions enforces hardened preload and OS title bar chrome',
   assert.equal(normalizeDesktopPlatform('freebsd'), 'linux');
 });
 
-test('DesktopLogger redacts credentials/paths, rotates logs, and records crash markers', () => {
+test('DesktopLogger redacts credentials/paths, rotates logs, and records crash markers', async () => {
   const logDir = path.join(os.tmpdir(), `om-desktop-log-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`);
   try {
     const sampleHome = path.join(os.tmpdir(), 'custom-user-home');
+    const nestedUnderHome = path.join(os.homedir(), 'private-home');
     const redacted = redactDesktopText(
       `Bearer secret-jwt-token-value om_mcp_1234567890abcdef ${path.join(sampleHome, 'project')}`,
       [sampleHome],
@@ -150,6 +153,12 @@ test('DesktopLogger redacts credentials/paths, rotates logs, and records crash m
     assert.equal(redacted.includes('1234567890abcdef'), false);
     assert.equal(redacted.includes('custom-user-home'), false);
     assert.ok(redacted.includes('<REDACTED_PATH>'));
+
+    // Custom redact paths nested inside os.homedir() must be matched before os.homedir()
+    // so the custom directory segment is hidden while keeping trailing path segments intact.
+    const nestedRedacted = redactDesktopText(path.join(nestedUnderHome, 'project'), [nestedUnderHome]);
+    assert.equal(nestedRedacted, `<REDACTED_PATH>${path.sep}project`);
+    assert.equal(nestedRedacted.includes('private-home'), false);
 
     const logger = new DesktopLogger({
       logDir,
@@ -176,6 +185,226 @@ test('DesktopLogger redacts credentials/paths, rotates logs, and records crash m
     logger.markSessionEnded('clean-exit');
     const session = JSON.parse(readFileSync(path.join(logDir, 'session-state.json'), 'utf8'));
     assert.equal(session.active, false);
+
+    // Structured log metadata and crash markers must redact Windows paths before JSON escaping
+    // while keeping emitted JSON parseable and hiding nested custom directory prefixes.
+    const winLogDir = path.join(logDir, 'win-structured');
+    const winRoot = 'C:\\Workspaces\\sample-acct';
+    const winNested = 'C:\\Workspaces\\sample-acct\\private-home';
+    const winFile = `${winNested}\\project\\scene.html`;
+    const winLogger = new DesktopLogger({
+      logDir: winLogDir,
+      maxBytes: 64 * 1024,
+      maxFiles: 2,
+      redactPaths: [winRoot, winNested],
+    });
+    winLogger.info('main', `opened ${winFile}`, {
+      file: winFile,
+      nested: [{ target: winFile }],
+      error: new Error(`failed to read ${winFile}`),
+    });
+    const winLogRaw = readFileSync(path.join(winLogDir, 'main.log'), 'utf8').trim();
+    assert.equal(winLogRaw.includes('sample-acct'), false);
+    assert.equal(winLogRaw.includes('private-home'), false);
+    assert.ok(winLogRaw.includes('opened <REDACTED_PATH>\\project\\scene.html '));
+    const jsonStart = winLogRaw.indexOf('{');
+    assert.ok(jsonStart > 0);
+    const parsedMeta = JSON.parse(winLogRaw.slice(jsonStart));
+    assert.equal(parsedMeta.file, '<REDACTED_PATH>\\project\\scene.html');
+    assert.equal(parsedMeta.nested[0].target, '<REDACTED_PATH>\\project\\scene.html');
+    assert.equal(parsedMeta.error.message, 'failed to read <REDACTED_PATH>\\project\\scene.html');
+
+    winLogger.writeCrashMarker(`crash in ${winNested}\\bin`, {
+      sourcePath: winFile,
+      cause: new Error(`boom ${winFile}`),
+    });
+    const crashRaw = readFileSync(path.join(winLogDir, 'crash-marker.json'), 'utf8');
+    assert.equal(crashRaw.includes('sample-acct'), false);
+    assert.equal(crashRaw.includes('private-home'), false);
+    const parsedCrash = JSON.parse(crashRaw);
+    assert.equal(parsedCrash.reason, 'crash in <REDACTED_PATH>\\bin');
+    assert.equal(parsedCrash.details.sourcePath, '<REDACTED_PATH>\\project\\scene.html');
+    assert.equal(parsedCrash.details.cause.message, 'boom <REDACTED_PATH>\\project\\scene.html');
+
+    // Plain-text redaction also handles already JSON-escaped Windows paths.
+    const escapedText = redactDesktopText(JSON.stringify({ file: winFile }), [winRoot, winNested]);
+    assert.equal(escapedText.includes('private-home'), false);
+    assert.equal(JSON.parse(escapedText).file, '<REDACTED_PATH>\\project\\scene.html');
+
+    // Node.js system errors in log metadata and crash markers preserve diagnostic fields
+    // (code, errno, syscall, path) while still redacting path prefixes.
+    const errnoLogDir = path.join(logDir, 'errno-meta');
+    const missingDir = path.join(os.homedir(), 'private-missing-dir');
+    const missingFile = path.join(missingDir, 'absent.json');
+    const errnoLogger = new DesktopLogger({
+      logDir: errnoLogDir,
+      maxBytes: 64 * 1024,
+      maxFiles: 2,
+      redactPaths: [missingDir, winNested],
+    });
+    let realErrno;
+    try {
+      readFileSync(missingFile, 'utf8');
+    } catch (err) {
+      realErrno = err;
+    }
+    assert.ok(realErrno);
+    const winErrno = Object.assign(new Error(`ENOENT: open '${winFile}'`), {
+      code: 'ENOENT',
+      errno: -4058,
+      syscall: 'open',
+      path: winFile,
+    });
+    errnoLogger.error('main', 'failed to open file', { error: realErrno, winError: winErrno });
+    const errnoLine = readFileSync(path.join(errnoLogDir, 'main.log'), 'utf8').trim();
+    assert.equal(errnoLine.includes('private-missing-dir'), false);
+    assert.equal(errnoLine.includes('private-home'), false);
+    const errnoMeta = JSON.parse(errnoLine.slice(errnoLine.indexOf('{')));
+    assert.equal(errnoMeta.error.code, 'ENOENT');
+    assert.equal(typeof errnoMeta.error.errno, 'number');
+    assert.equal(errnoMeta.error.syscall, 'open');
+    assert.equal(errnoMeta.error.path, `<REDACTED_PATH>${path.sep}absent.json`);
+    assert.equal(errnoMeta.winError.code, 'ENOENT');
+    assert.equal(errnoMeta.winError.errno, -4058);
+    assert.equal(errnoMeta.winError.syscall, 'open');
+    assert.equal(errnoMeta.winError.path, '<REDACTED_PATH>\\project\\scene.html');
+
+    errnoLogger.writeCrashMarker('fs-crash', realErrno);
+    const errnoCrashRaw = readFileSync(path.join(errnoLogDir, 'crash-marker.json'), 'utf8');
+    assert.equal(errnoCrashRaw.includes('private-missing-dir'), false);
+    const errnoCrash = JSON.parse(errnoCrashRaw);
+    assert.equal(errnoCrash.details.code, 'ENOENT');
+    assert.equal(errnoCrash.details.syscall, 'open');
+    assert.equal(errnoCrash.details.path, `<REDACTED_PATH>${path.sep}absent.json`);
+
+    // Percent-encoded file:// URLs (e.g. ESM stack traces for directories containing spaces or
+    // non-ASCII characters) must redact the full custom directory prefix in crash markers and logs.
+    const spacedLogDir = path.join(logDir, 'spaced-file-urls');
+    const spacedPosixDir = path.join(os.homedir(), 'My Private Dir (2026)');
+    const spacedWinRoot = 'C:\\Workspaces\\sample-acct';
+    const spacedWinDir = 'C:\\Workspaces\\sample-acct\\My Private Dir';
+    const spacedLogger = new DesktopLogger({
+      logDir: spacedLogDir,
+      maxBytes: 64 * 1024,
+      maxFiles: 2,
+      redactPaths: [spacedPosixDir, spacedWinRoot, spacedWinDir],
+    });
+    const posixFileUrl = `${pathToFileURL(path.join(spacedPosixDir, 'app.mjs')).href}:12:4`;
+    const winFileUrl = 'file:///C:/Workspaces/sample-acct/My%20Private%20Dir/app.mjs:18:2';
+    const winEncodedColonUrl = 'file:///C%3A/Workspaces/sample-acct/My%20Private%20Dir/worker.mjs:5:1';
+    const stackErr = new Error('esm crash');
+    stackErr.stack = `Error: esm crash\n    at run (${posixFileUrl})\n    at win (${winFileUrl})\n    at alt (${winEncodedColonUrl})`;
+    spacedLogger.writeCrashMarker('esm-crash', stackErr);
+    const spacedCrashRaw = readFileSync(path.join(spacedLogDir, 'crash-marker.json'), 'utf8');
+    assert.equal(spacedCrashRaw.includes('My%20Private%20Dir'), false);
+    assert.equal(spacedCrashRaw.includes('My Private Dir'), false);
+    assert.equal(spacedCrashRaw.includes('sample-acct'), false);
+    const spacedCrash = JSON.parse(spacedCrashRaw);
+    const expectedPosixPrefix = process.platform === 'win32' ? 'file:///<REDACTED_PATH>' : 'file://<REDACTED_PATH>';
+    assert.ok(spacedCrash.details.stack.includes(`${expectedPosixPrefix}/app.mjs:12:4`));
+    assert.ok(spacedCrash.details.stack.includes('file:///<REDACTED_PATH>/app.mjs:18:2'));
+    assert.ok(spacedCrash.details.stack.includes('file:///<REDACTED_PATH>/worker.mjs:5:1'));
+
+    // Real ESM import from a temporary directory with spaces (including symlinked macOS /var -> /private/var)
+    // redacts the full folder name in crash-marker.json while preserving the filename and line number.
+    const realFixtureDir = path.join(logDir, 'fixture folder');
+    mkdirSync(realFixtureDir, { recursive: true });
+    const boomModule = path.join(realFixtureDir, 'boom.mjs');
+    writeFileSync(boomModule, 'export function explode() { throw new Error("boom"); }\n', 'utf8');
+    const realEsmLogDir = path.join(logDir, 'real-esm-crash');
+    const realEsmLogger = new DesktopLogger({
+      logDir: realEsmLogDir,
+      maxBytes: 64 * 1024,
+      maxFiles: 2,
+      redactPaths: [realFixtureDir],
+    });
+    let realEsmError;
+    try {
+      const mod = await import(pathToFileURL(boomModule).href);
+      mod.explode();
+    } catch (err) {
+      realEsmError = err;
+    }
+    assert.ok(realEsmError);
+    realEsmLogger.writeCrashMarker('real-esm-crash', realEsmError);
+    const realEsmRaw = readFileSync(path.join(realEsmLogDir, 'crash-marker.json'), 'utf8');
+    assert.equal(realEsmRaw.includes('fixture%20folder'), false);
+    assert.equal(realEsmRaw.includes('fixture folder'), false);
+    const realEsmCrash = JSON.parse(realEsmRaw);
+    assert.match(realEsmCrash.details.stack, /file:\/\/\/?<REDACTED_PATH>\/boom\.mjs:1:\d+/);
+
+    // Deferred creation through a directory alias: logger starts BEFORE the configured
+    // redact directory (and even BEFORE a symlink alias itself) exists.
+    const deferredRealRoot = path.join(logDir, 'deferred-real-target');
+    const deferredAliasRoot = path.join(logDir, 'deferred-alias');
+    mkdirSync(deferredRealRoot, { recursive: true });
+    symlinkSync(deferredRealRoot, deferredAliasRoot, 'junction');
+    const deferredFolder = path.join(deferredAliasRoot, 'deferred folder');
+    const deferredLogDir = path.join(logDir, 'deferred-alias-logs');
+    const deferredLogger = new DesktopLogger({
+      logDir: deferredLogDir,
+      maxBytes: 64 * 1024,
+      maxFiles: 2,
+      redactPaths: [deferredFolder],
+    });
+    // Create the folder only AFTER DesktopLogger has already started.
+    mkdirSync(deferredFolder, { recursive: true });
+    const deferredMod = path.join(deferredFolder, 'deferred-boom.mjs');
+    writeFileSync(deferredMod, 'export function run() { throw new Error("deferred boom"); }\n', 'utf8');
+    let deferredErr;
+    try {
+      const mod = await import(pathToFileURL(deferredMod).href);
+      mod.run();
+    } catch (err) {
+      deferredErr = err;
+    }
+    assert.ok(deferredErr);
+    deferredLogger.writeCrashMarker('deferred-crash', deferredErr);
+    deferredLogger.info('main', deferredErr.stack ?? '');
+    const deferredCrashRaw = readFileSync(path.join(deferredLogDir, 'crash-marker.json'), 'utf8');
+    const deferredLogRaw = readFileSync(path.join(deferredLogDir, 'main.log'), 'utf8');
+    for (const raw of [deferredCrashRaw, deferredLogRaw]) {
+      assert.equal(raw.includes('deferred%20folder'), false);
+      assert.equal(raw.includes('deferred folder'), false);
+      assert.equal(raw.includes('deferred-real-target'), false);
+    }
+    assert.match(JSON.parse(deferredCrashRaw).details.stack, /file:\/\/\/?<REDACTED_PATH>\/deferred-boom\.mjs:1:\d+/);
+
+    // Even when the symlink alias itself is created AFTER DesktopLogger starts, crash markers
+    // and error logs refresh matchers and still redact the canonical target directory.
+    const lateRealRoot = path.join(logDir, 'late-real-target');
+    const lateAliasRoot = path.join(logDir, 'late-alias');
+    const lateFolder = path.join(lateAliasRoot, 'late folder');
+    const lateLogDir = path.join(logDir, 'late-alias-logs');
+    const lateLogger = new DesktopLogger({
+      logDir: lateLogDir,
+      maxBytes: 64 * 1024,
+      maxFiles: 2,
+      redactPaths: [lateFolder],
+    });
+    mkdirSync(lateRealRoot, { recursive: true });
+    symlinkSync(lateRealRoot, lateAliasRoot, 'junction');
+    mkdirSync(lateFolder, { recursive: true });
+    const lateMod = path.join(lateFolder, 'late-boom.mjs');
+    writeFileSync(lateMod, 'export function run() { throw new Error("late boom"); }\n', 'utf8');
+    let lateErr;
+    try {
+      const mod = await import(pathToFileURL(lateMod).href);
+      mod.run();
+    } catch (err) {
+      lateErr = err;
+    }
+    assert.ok(lateErr);
+    lateLogger.writeCrashMarker('late-crash', lateErr);
+    lateLogger.error('main', 'late failure', { error: lateErr });
+    const lateCrashRaw = readFileSync(path.join(lateLogDir, 'crash-marker.json'), 'utf8');
+    const lateLogRaw = readFileSync(path.join(lateLogDir, 'main.log'), 'utf8');
+    for (const raw of [lateCrashRaw, lateLogRaw]) {
+      assert.equal(raw.includes('late%20folder'), false);
+      assert.equal(raw.includes('late folder'), false);
+      assert.equal(raw.includes('late-real-target'), false);
+    }
+    assert.match(JSON.parse(lateCrashRaw).details.stack, /file:\/\/\/?<REDACTED_PATH>\/late-boom\.mjs:1:\d+/);
   } finally {
     rmSync(logDir, { recursive: true, force: true });
   }
@@ -449,6 +678,17 @@ test('buildAppIconSvg, packPngFramesAsIco, and augmentDesktopPath produce valid 
 
   const augmented = augmentDesktopPath('/custom/bin');
   assert.ok(augmented.includes('/custom/bin'));
+
+  const winTmp = mkdtempSync(path.join(os.tmpdir(), 'desktop-win-path-'));
+  try {
+    const winFfmpegBin = path.join(winTmp, 'ffmpeg', 'bin');
+    mkdirSync(winFfmpegBin, { recursive: true });
+    const winAugmented = augmentDesktopPath('C:\\Windows\\System32', 'win32', { ProgramFiles: winTmp });
+    assert.ok(winAugmented.includes(winFfmpegBin));
+    assert.ok(winAugmented.includes('C:\\Windows\\System32'));
+  } finally {
+    rmSync(winTmp, { recursive: true, force: true });
+  }
 });
 
 test('resolveSidecarRuntimeBinary uses LSUIElement Helper on macOS to prevent duplicate Dock icons', () => {
@@ -506,4 +746,87 @@ test('resolveSidecarRuntimeBinary uses LSUIElement Helper on macOS to prevent du
     }),
     '/usr/local/bin/node',
   );
+});
+
+const execFileAsync = promisify(execFile);
+
+function resolveLocalModule(repoRoot, fromRelPath, specifier) {
+  const base = path.normalize(path.join(path.dirname(fromRelPath), specifier));
+  const candidates = [base, `${base}.ts`, `${base}.mjs`, `${base}.js`, path.join(base, 'index.ts'), path.join(base, 'index.mjs'), path.join(base, 'index.js')];
+  for (const candidate of candidates) {
+    const abs = path.join(repoRoot, candidate);
+    try {
+      if (statSync(abs).isFile()) return candidate;
+    } catch {
+      continue;
+    }
+  }
+  return null;
+}
+
+function collectTransitiveLocalImports(repoRoot, entrypoints) {
+  const importRe = /(?:import|export)\s+(?:[^'"]*?\s+from\s+)?['"](\.[^'"]+)['"]|import\(\s*['"](\.[^'"]+)['"]\s*\)/g;
+  const visited = new Set();
+  const queue = [...entrypoints];
+  while (queue.length > 0) {
+    const current = queue.shift();
+    if (visited.has(current)) continue;
+    visited.add(current);
+    const absPath = path.join(repoRoot, current);
+    if (!existsSync(absPath)) continue;
+    const source = readFileSync(absPath, 'utf8');
+    for (const match of source.matchAll(importRe)) {
+      const spec = match[1] ?? match[2];
+      const resolved = resolveLocalModule(repoRoot, current, spec);
+      if (resolved && !visited.has(resolved)) {
+        queue.push(resolved);
+      }
+    }
+  }
+  return visited;
+}
+
+test('stageDesktopApp stages all transitive runtime modules, multimodal registry shards, and bootable server entrypoint', async () => {
+  const repoRoot = path.resolve(desktopRoot, '..');
+  const tmpStage = mkdtempSync(path.join(os.tmpdir(), 'om-desktop-stage-real-'));
+  // Keep both resources/app-server and the ../../build icon output inside tmpStage.
+  const targetDir = path.join(tmpStage, 'out', 'resources', 'app-server');
+  try {
+    const staged = stageDesktopApp({
+      repoRoot,
+      targetDir,
+      copyNodeModules: false,
+      allowMissingStudioBuild: true,
+    });
+
+    // 1. Every statically reachable local module from server/mcp/editor-server must exist in staged output.
+    const requiredModules = collectTransitiveLocalImports(repoRoot, ['server.ts', 'mcp.ts', 'editor-server.ts']);
+    const missing = [...requiredModules].filter(rel => !existsSync(path.join(staged.targetDir, rel)));
+    assert.deepEqual(missing, [], `Staged app-server is missing runtime modules: ${missing.join(', ')}`);
+
+    // Test files inside staged packages must remain excluded.
+    assert.equal(existsSync(path.join(staged.targetDir, 'packages', 'multimodal-models', 'tests', 'multimodal-models.test.ts')), false);
+
+    // 2. Staged multimodal registry shards (data/index.json + provider shards) must load cleanly at runtime.
+    const stagedQueryUrl = pathToFileURL(path.join(staged.targetDir, 'packages', 'multimodal-models', 'src', 'query.ts')).href;
+    const { loadRegistry } = await import(stagedQueryUrl);
+    const registry = loadRegistry({ forceReload: true });
+    assert.ok(Object.keys(registry.providers).length > 0, 'Expected staged multimodal registry to load providers');
+    assert.ok(Object.keys(registry.endpoints).length > 0, 'Expected staged multimodal registry to load endpoints');
+
+    // 3. When node_modules is installed in the workspace, importing staged server.ts in a clean child process must succeed.
+    const repoNodeModules = path.join(repoRoot, 'node_modules');
+    if (existsSync(repoNodeModules)) {
+      symlinkSync(repoNodeModules, path.join(staged.targetDir, 'node_modules'), 'dir');
+      const stagedServerUrl = pathToFileURL(path.join(staged.targetDir, 'server.ts')).href;
+      const { stdout } = await execFileAsync(
+        process.execPath,
+        ['--experimental-strip-types', '--input-type=module', '-e', `await import(${JSON.stringify(stagedServerUrl)}); process.stdout.write('STAGED_SERVER_IMPORT_OK');`],
+        { cwd: staged.targetDir, timeout: 20_000 },
+      );
+      assert.equal(stdout, 'STAGED_SERVER_IMPORT_OK');
+    }
+  } finally {
+    rmSync(tmpStage, { recursive: true, force: true });
+  }
 });

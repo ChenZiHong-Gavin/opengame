@@ -1,7 +1,7 @@
 import { createPortal } from 'react-dom';
 import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
-import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type ReactNode, type Ref } from 'react';
+import { Suspense, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type ReactNode, type Ref } from 'react';
 import type { AgentRuntimeInfo } from '../../../shared/agent-runtimes';
 import { designRoutes, findDesignScenario, isDesignScenario } from '../../../shared/design-project';
 import { designClient } from '../design/designClient';
@@ -82,9 +82,33 @@ import { AgentModelPicker } from './AgentModelPicker';
 import { PricingEntry } from '../motion/PricingEntry';
 import { HostAppHandoff } from './HostAppHandoff';
 import { hostAppLabel } from '../../../shared/host-default-agent';
-import { compactDirLabel, isInternalManagedStorageDir } from './ChangedFilesTree';
+import { compactDirLabel, isInternalManagedStorageDir } from './changedFilePaths';
 import type { AccountHandoffResume } from './useAccountHandoff';
-import { ApprovalCard, ExecutionTimeline, type SuperAgentTurnFeedbackSubmit } from './ExecutionTimeline';
+import type { SuperAgentTurnFeedbackSubmit } from './ExecutionTimeline';
+import { ensureActiveLocaleNamespaces } from '../i18n/messages';
+import { preloadableLazyWithChunkReload } from '../utils/chunkReload';
+
+const LazyExecutionTimeline = preloadableLazyWithChunkReload(() =>
+  Promise.all([
+    import('./ExecutionTimeline'),
+    ensureActiveLocaleNamespaces(['assets']).catch(() => {}),
+  ]).then(([module]) => ({ default: module.ExecutionTimeline })),
+);
+const LazyApprovalCard = preloadableLazyWithChunkReload(() =>
+  Promise.all([
+    import('./ExecutionTimeline'),
+    ensureActiveLocaleNamespaces(['assets']).catch(() => {}),
+  ]).then(([module]) => ({ default: module.ApprovalCard })),
+);
+
+function SuspenseMountSignal({ onMount }: { onMount: () => void }) {
+  const onMountRef = useRef(onMount);
+  onMountRef.current = onMount;
+  useEffect(() => {
+    onMountRef.current();
+  }, []);
+  return null;
+}
 import {
   ResourceThumbImage,
   resourceIcon,
@@ -267,6 +291,25 @@ function gameOptionsDifferFrom(
   );
 }
 
+/**
+ * True when the selected Agent runtime/engine is ready enough to pre-scaffold a workspace project
+ * before starting Turn 1. When an engine is offline, uninstalled, or known signed-out, skip
+ * pre-scaffolding so Studio does not create zombie empty drafts or emit false game_create_result events.
+ */
+export function canPreScaffoldForEngine(input: {
+  runtimeOnline: boolean;
+  agents: readonly Pick<LocalAgent, 'id' | 'installed' | 'auth'>[];
+  engine: SuperAgentEngine;
+}): boolean {
+  if (!input.runtimeOnline) return false;
+  if (input.agents.length === 0) return true;
+  const selected = input.agents.find(item => item.id === input.engine);
+  if (!selected) return false;
+  if (!selected.installed) return false;
+  if (selected.auth === 'signed-out') return false;
+  return true;
+}
+
 export function ConversationStream({
   catalogComposerRef,
   active = true,
@@ -276,6 +319,7 @@ export function ConversationStream({
   activeArtifacts = [],
   requestedMode = null,
   requestedDesignModule = null,
+  browseGameTemplates = false,
   playingGameId = null,
   loading,
   loadFailed,
@@ -351,6 +395,7 @@ export function ConversationStream({
   requestedMode?: SuperAgentCreationModeId | null;
   homeVisit?: number;
   requestedDesignModule?: SuperAgentDesignModuleId | null;
+  browseGameTemplates?: boolean;
   playingGameId?: string | null;
   loading: boolean;
   loadFailed: boolean;
@@ -979,12 +1024,31 @@ export function ConversationStream({
     return true;
   };
 
-  useEffect(() => {
-    const hasTimeline = Boolean(chat?.messages.length || chat?.approvals.length);
-    if (hasTimeline && followRef.current && listRef.current) {
+  const scrollTimelineToBottom = useCallback(() => {
+    if (followRef.current && listRef.current) {
       listRef.current.scrollTop = listRef.current.scrollHeight;
     }
-  }, [chat?.updatedAt, chat?.messages.length, chat?.approvals.length]);
+  }, []);
+
+  const scrollApprovalToBottom = useCallback(() => {
+    followRef.current = true;
+    window.requestAnimationFrame(() => {
+      if (listRef.current) {
+        listRef.current.scrollTop = listRef.current.scrollHeight;
+      }
+    });
+  }, []);
+
+  useEffect(() => {
+    if (chat?.id || loading || pendingSubmission || hasPendingApproval) {
+      void LazyExecutionTimeline.preload().catch(() => {});
+    }
+  }, [chat?.id, loading, pendingSubmission, hasPendingApproval]);
+
+  useEffect(() => {
+    const hasTimeline = Boolean(chat?.messages.length || chat?.approvals.length);
+    if (hasTimeline) scrollTimelineToBottom();
+  }, [chat?.updatedAt, chat?.messages.length, chat?.approvals.length, scrollTimelineToBottom]);
 
   useEffect(() => {
     if (!approvalKey) return;
@@ -1244,6 +1308,11 @@ export function ConversationStream({
       // replace the attached copy: those sends take the parameterized template remix path below, which only
       // runs for a new chat. In a chat that already has messages the copy stays attached: parameter changes
       // are forwarded to the in-place edit, and a newly picked template keeps the ordinary send path.
+      const engineReadyForScaffold = canPreScaffoldForEngine({
+        runtimeOnline,
+        agents: effectiveAgents,
+        engine: selection.engine,
+      });
       const canScaffoldGame = !editingQueuedId && activeMode?.id === 'game' && !chat?.messages.length;
       const copyParamsDiffer = Boolean(attachedCopy && gameOptionsDifferFrom(activeModeOptions, attachedCopy));
       const copyPlan = planRemixCopySend({
@@ -1336,13 +1405,23 @@ export function ConversationStream({
 
       // Other attached games stay as references when a replaced copy is remixed again from its template.
       const freshRemixOfCopy = Boolean(attachedCopy && copyNeedsFreshRemix);
-      if (canScaffoldGame && (freshRemixOfCopy || !cappedAttachments.some(att => att.kind === 'game-project'))) {
-        const pickedTemplate = activeModeOptions.gameTemplate ?? copyTemplate;
-        const selectedTemplate = pickedTemplate && !pickedTemplate.multiplayer && !isExternalEmbedRemixBlocked(pickedTemplate.id)
-          ? pickedTemplate
-          : null;
+      const pickedGameTemplate = activeModeOptions.gameTemplate ?? copyTemplate;
+      const selectedGameTemplate = pickedGameTemplate && !pickedGameTemplate.multiplayer && !isExternalEmbedRemixBlocked(pickedGameTemplate.id)
+        ? pickedGameTemplate
+        : null;
+      // Built-in template remixes materialize a playable copy (not an empty starter draft) that must survive
+      // sign-in recovery; gate only blank-brief / external-community draft scaffolds on engine readiness.
+      const isLocalTemplateRemix = Boolean(selectedGameTemplate && !selectedGameTemplate.external);
+      if (
+        canScaffoldGame
+        && (engineReadyForScaffold || isLocalTemplateRemix)
+        && (freshRemixOfCopy || !cappedAttachments.some(att => att.kind === 'game-project'))
+      ) {
+        const selectedTemplate = selectedGameTemplate;
         setScaffoldingGame(true);
         let gameScaffoldSent = false;
+        let createdGameId: string | null = null;
+        let deleteDraftOnSendFailure = false;
         const trackedCreate = {
           ...(selectedTemplate ? { source: selectedTemplate } : {}),
           brief: {
@@ -1396,7 +1475,7 @@ export function ConversationStream({
                       playableAd: isPlayableAd(activeModeOptions),
                     },
               );
-          reportGameCreate(createRoute, { game: created.game, handoff: 'super_agent' }, trackedCreate);
+          createdGameId = created.game.id;
           rememberInstruction(created.game.id, created.agentInstruction);
           const displayTitle = localizedGameTitle(created.game, locale);
           const ready = created.game.status === 'ready' || created.game.status === 'published';
@@ -1467,6 +1546,7 @@ export function ConversationStream({
               : []),
           ];
           const nextAttachments = [...cappedAttachments, toGameResourceAttachment(effectiveGameForInstructions, displayTitle)];
+          deleteDraftOnSendFailure = !ready && !isBuiltInTemplateRemix;
           clearComposerAfterSubmit({ clearAttachments: true, resetMode: true });
           followRef.current = true;
           gameScaffoldSent = true;
@@ -1479,13 +1559,17 @@ export function ConversationStream({
             // A built-in template copy is playable before the Agent starts editing it, so open it right away.
             ...(ready || isBuiltInTemplateRemix ? { initialArtifact: toGameArtifact(effectiveGameForInstructions, displayTitle) } : {}),
           });
-          if (!ok) {
+          if (ok) {
+            reportGameCreate(createRoute, { game: created.game, handoff: 'super_agent' }, trackedCreate);
+          } else {
             restoreComposerDraft(draftSnapshot);
+            if (deleteDraftOnSendFailure) void gameApi.delete(created.game.id).catch(() => {});
           }
           return;
         } catch (error) {
           if (gameScaffoldSent) {
             restoreComposerDraft(draftSnapshot);
+            if (createdGameId && deleteDraftOnSendFailure) void gameApi.delete(createdGameId).catch(() => {});
             return;
           }
           reportGameCreate(createRoute, { error: error instanceof TypeError ? 'service_unavailable' : 'rejected' }, trackedCreate);
@@ -1545,6 +1629,7 @@ export function ConversationStream({
       if (
         !editingQueuedId
         && !chat?.messages.length
+        && engineReadyForScaffold
         && scaffoldDesignScenario
         && !cappedAttachments.some(att => att.kind === 'design-project')
       ) {
@@ -1756,6 +1841,7 @@ export function ConversationStream({
 
   const hasModeLanding = Boolean(activeMode && !chat?.messages.length && !pendingSubmission && !loading && !loadFailed);
   const hasGameLanding = activeMode?.id === 'game' && hasModeLanding;
+  const hideGameLandingHeader = hasGameLanding && sidebarOpen && !chat && !viewerOpen;
   const changeLandingOptions = (patch: Partial<ModeComposerOptions>) => {
     const hasRemix = Boolean(modeOptionsRef.current.gameTemplate);
     updateModeOptions(patch);
@@ -1857,7 +1943,7 @@ export function ConversationStream({
         </div>
       )}
 
-      <header className="om-sa-stream-head">
+      {!hideGameLandingHeader && <header className="om-sa-stream-head">
         <div className="om-sa-stream-head-left">
           {onBack && <WorkspaceBack inline fallback={onBack} />}
           {!sidebarOpen && (
@@ -2007,7 +2093,7 @@ export function ConversationStream({
             />
           </Tooltip>
         </div>
-      </header>
+      </header>}
 
       <div
         ref={listRef}
@@ -2088,6 +2174,7 @@ export function ConversationStream({
               activeMode ? (
             <ModeResourceShowcase
               active={active}
+              browseGameTemplates={browseGameTemplates}
               mode={activeMode}
               attachments={attachments}
               modeOptions={modeOptions}
@@ -2141,37 +2228,40 @@ export function ConversationStream({
         ) : (
           <>
           {displayChat && (
-          <ExecutionTimeline
-            chat={displayChat}
-            busy={busy || Boolean(pendingSubmission)}
-            sending={sending || scaffoldingGame || Boolean(pendingSubmission)}
-            hideApprovals
-            continueDisabled={sending || scaffoldingGame || busy || hasPendingApproval || runnableEngines.length === 0}
-            engineLabel={effectiveAgents.find(a => a.id === displayChat.engine)?.label ?? displayChat.engine}
-            activeViewerArtifactId={activeViewerArtifactId}
-            onOpenArtifactId={onOpenArtifactId}
-            onOpenChangedFile={onOpenChangedFile}
-            onPreviewAttachment={onPreviewAttachment}
-            onOpenFilePath={onOpenFilePath}
-            onOpenWebUrl={onOpenWebUrl}
-            onCopyText={onCopyText}
-            onNotify={onNotify}
-            onRateTurn={onRateTurn}
-            onOpenAccountSettings={onOpenAccountSettings}
-            onTriggerActionCard={onTriggerActionCard}
-            onResumeAfterAccount={onResumeAfterAccount}
-            onOpenActionCardSettings={onOpenActionCardSettings}
-            onOpenInDesignStudio={onOpenInDesignStudio}
-            onOpenInMotionStudio={onOpenInMotionStudio}
-            onOpenInAssets={onOpenInAssets}
-            onOpenInBrandKit={onOpenInBrandKit}
-            onApprove={onApprove}
-            onContinue={() => void onSend(t('Continue from where you stopped and finish the task.'))}
-            agentRecovery={authRecovery}
-            onSignInAgent={signInTarget ? () => setSignInAgentId(signInTarget.id) : undefined}
-            onSwitchAgent={engineId => void resendFailedTurn(engineId)}
-            onRetryTurn={() => void resendFailedTurn()}
-          />
+          <Suspense fallback={<div className="om-sa-loading"><OpenDesignLoadingMark height={26} /></div>}>
+            <LazyExecutionTimeline
+              chat={displayChat}
+              busy={busy || Boolean(pendingSubmission)}
+              sending={sending || scaffoldingGame || Boolean(pendingSubmission)}
+              hideApprovals
+              continueDisabled={sending || scaffoldingGame || busy || hasPendingApproval || runnableEngines.length === 0}
+              engineLabel={effectiveAgents.find(a => a.id === displayChat.engine)?.label ?? displayChat.engine}
+              activeViewerArtifactId={activeViewerArtifactId}
+              onOpenArtifactId={onOpenArtifactId}
+              onOpenChangedFile={onOpenChangedFile}
+              onPreviewAttachment={onPreviewAttachment}
+              onOpenFilePath={onOpenFilePath}
+              onOpenWebUrl={onOpenWebUrl}
+              onCopyText={onCopyText}
+              onNotify={onNotify}
+              onRateTurn={onRateTurn}
+              onOpenAccountSettings={onOpenAccountSettings}
+              onTriggerActionCard={onTriggerActionCard}
+              onResumeAfterAccount={onResumeAfterAccount}
+              onOpenActionCardSettings={onOpenActionCardSettings}
+              onOpenInDesignStudio={onOpenInDesignStudio}
+              onOpenInMotionStudio={onOpenInMotionStudio}
+              onOpenInAssets={onOpenInAssets}
+              onOpenInBrandKit={onOpenInBrandKit}
+              onApprove={onApprove}
+              onContinue={() => void onSend(t('Continue from where you stopped and finish the task.'))}
+              agentRecovery={authRecovery}
+              onSignInAgent={signInTarget ? () => setSignInAgentId(signInTarget.id) : undefined}
+              onSwitchAgent={engineId => void resendFailedTurn(engineId)}
+              onRetryTurn={() => void resendFailedTurn()}
+            />
+            <SuspenseMountSignal onMount={scrollTimelineToBottom} />
+          </Suspense>
           )}
           {signInDialogAgent && (
             <AgentLaunchDialog
@@ -2198,14 +2288,17 @@ export function ConversationStream({
       {createPortal(<div className="om-sa-composer-wrap">
         {hasPendingApproval && (
           <div className="om-sa-approval-dock" role="region" aria-label={t('Approval needed')}>
-            {pendingApprovals.map(approval => (
-              <ApprovalCard
-                key={approval.id}
-                approval={approval}
-                sending={sending || scaffoldingGame}
-                onApprove={onApprove}
-              />
-            ))}
+            <Suspense fallback={null}>
+              {pendingApprovals.map(approval => (
+                <LazyApprovalCard
+                  key={approval.id}
+                  approval={approval}
+                  sending={sending || scaffoldingGame}
+                  onApprove={onApprove}
+                />
+              ))}
+              <SuspenseMountSignal onMount={scrollApprovalToBottom} />
+            </Suspense>
           </div>
         )}
         {queuedMessages.length > 0 && (
@@ -2573,7 +2666,12 @@ export function ConversationStream({
             query={mentionQuery}
             category={mentionCategory}
             currentChatId={chat?.id}
-            workingDir={activeMode?.id === 'coding' ? modeOptions.codingWorkdir.trim() || chat?.workingDir : chat?.workingDir}
+            workingDir={
+              activeMode?.id === 'coding' && modeOptions.codingWorkdir.trim()
+                && (!chat?.id || modeOptions.codingWorkdir.trim() !== (chat.workingDir ?? '').trim())
+                ? modeOptions.codingWorkdir.trim()
+                : undefined
+            }
             activeArtifacts={activeArtifacts}
             conversations={conversations}
             selected={attachments}

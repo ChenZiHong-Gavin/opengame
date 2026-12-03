@@ -6,7 +6,7 @@ import { RemixIcon } from '../icons/RemixIcons';
 import { capabilityScene, sceneDestination, studioScenes, supportsScene, type StudioDestination, type StudioScene } from './creativeStudios';
 import { generationMenuModels, imageModelBadge, isOpenDesignProvider } from './imageMenuModels';
 import { MegaMenuColumn } from './ImageMegaMenu';
-import { sceneExamples } from './sceneShowcase';
+import { MEGA_MENU_DEMO_POSTERS } from './routingMeta';
 import { ModelAvatar } from './settingsPrimitives';
 import type { useMediaCatalog } from './useMediaCatalog';
 import speakerRoom from './scene-art/speaker-room.webp';
@@ -35,11 +35,11 @@ function videoCapabilityScene(cap: CapabilityDefinition): StudioScene {
 }
 
 function VideoTileArt({ kind }: { kind: 'text' | 'first-frame' | 'camera' }) {
-  const example = kind === 'text' ? sceneExamples['text-to-video'][0]
-    : kind === 'first-frame' ? sceneExamples['image-to-video'][0]
-    : sceneExamples['video-camera-control'][0];
+  const poster = kind === 'text' ? MEGA_MENU_DEMO_POSTERS['text-to-video']
+    : kind === 'first-frame' ? MEGA_MENU_DEMO_POSTERS['image-to-video']
+    : MEGA_MENU_DEMO_POSTERS['video-camera-control'];
   return <span className="om-scene-tile-art om-video-tile-art" aria-hidden="true">
-    <img src={example.poster} alt="" style={{ objectPosition: example.posterPosition }} />
+    <img src={poster} alt="" />
     {kind === 'text' && <span className="om-video-demo-play"><RemixIcon name="play-fill" size={14} /></span>}
     {kind === 'first-frame' && <span className="om-video-demo-pill"><RemixIcon name="image-line" size={12} /><span>1st</span></span>}
     {kind === 'camera' && <span className="om-video-demo-pill"><RemixIcon name="camera-line" size={12} /><span>360°</span></span>}

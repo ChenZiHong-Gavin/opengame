@@ -9,7 +9,7 @@ import type { WorkspaceStore } from '../workspace.ts';
 import { atomicAssetJson, assetHash } from './asset-library.ts';
 import type { CapabilityScriptContext, CapabilityScriptOutput, CapabilityScriptStage, CapabilityScriptTelemetryMeta } from './capability-scripts.ts';
 import { optimizeGlbTexturesForPublish } from './glb-optimize.ts';
-import { boundedUpstreamCode, ProviderError, publicProviderFetch, retryRead, withErrorMeta, type Fetcher } from './network.ts';
+import { boundedUpstreamCode, parseRetryAfterMs, ProviderError, publicProviderFetch, retryIdempotentSubmit, retryRead, withErrorMeta, type Fetcher } from './network.ts';
 import { isExplicitSafetyRejectionText, resolveRemoteTaskUpstreamCode, type MediaGenerationMode, type MediaGenerationPipelineStep } from '../tracking/tool-fields.ts';
 import { cloud3dModels, cloudSpatialCatalog, cloudWorldModels, mediaSubmitHeaders, productionApi, type Cloud3dModelEntry } from './opendesign.ts';
 import { detectReferenceImageMime, prepareCloudReference, uploadOpenDesignReference } from './reference-upload.ts';
@@ -34,6 +34,7 @@ const DEFAULT_WORLD_MODEL = 'worldlabs-atlas';
 const DEFAULT_RIG_MODEL_VERSION = 'v1.0-20240301';
 const POLL_INTERVAL_MS = 2500;
 const REQUEST_TIMEOUT_MS = 30_000;
+const SUBMIT_TIMEOUT_MS = 90_000;
 const DEFAULT_TASK_TIMEOUT_MS = 300_000;
 const DISCOVERY_CACHE_TTL_MS = 60_000;
 const MAX_REFERENCE_IMAGE_BYTES = OPEN_DESIGN_MAX_SOURCE_REFERENCE_BYTES;
@@ -90,16 +91,35 @@ export type OpenDesign3dDiscovery = {
   models: Cloud3dModelEntry[];
 };
 
+type SpatialTerminalFailure = {
+  taskId: string;
+  step: MediaGenerationPipelineStep;
+  status: string;
+  upstreamCode?: string;
+};
+
 type SpatialCheckpoint = {
   inputFingerprint?: string;
   uploadAssetIds?: string[];
   /** Meshy Text to 3D preview task, refined into `baseTaskId`. */
   previewTaskId?: string;
   baseTaskId?: string;
+  baseCompleted?: boolean;
   rigTaskId?: string;
+  rigCompleted?: boolean;
   retargetTaskId?: string;
   worldTaskId?: string;
+  terminalFailure?: SpatialTerminalFailure;
 };
+
+function assertCheckpointNotTerminal(checkpoint: SpatialCheckpoint, domain: '3D' | '3D world'): void {
+  const tf = checkpoint.terminalFailure;
+  if (!tf) return;
+  throw Object.assign(
+    new Error(`${domain} task ${tf.taskId} (${tf.step}) already ended in terminal state "${tf.status}"; this requestId cannot be retried. Use a new unique requestId for a fresh generation.`),
+    { code: 'NOT_RESUMABLE' as const },
+  );
+}
 
 const discoveryCache = new Map<string, { at: number; result: Resolved3dEndpoint | null }>();
 const worldDiscoveryCache = new Map<string, { at: number; result: Resolved3dEndpoint | null }>();
@@ -183,6 +203,29 @@ async function readSpatialCredentials(
     hash.update(`${candidate.provider}\0${candidate.baseUrl}\0${candidate.key}\0`);
   }
   return { candidates, fingerprint: hash.digest('hex').slice(0, 16) };
+}
+
+async function verifySpatialCredential(store: WorkspaceStore, config: Resolved3dEndpoint): Promise<void> {
+  if (config.provider === 'env') return;
+  const gateway = gatewayFor(store);
+  const { candidates } = await readSpatialCredentials(store, config.provider);
+  const matched = candidates.some(
+    c => c.provider === config.provider && c.baseUrl === config.baseUrl && c.key === config.apiKey,
+  );
+  if (!matched) {
+    throw new Error('Account or Cloud credentials changed before submission');
+  }
+  if (config.provider === 'opendesign') {
+    const saved = (await gateway.connections.gatewayConfig()).providers.opendesign ?? {};
+    if (saved.enabled === false) {
+      throw new Error('Provider is no longer available');
+    }
+  } else if (config.provider === 'account') {
+    const localAccount = await gateway.account.readLocalSessionState();
+    if (!localAccount.signedIn) {
+      throw new Error('Account or Cloud credentials changed before submission');
+    }
+  }
 }
 
 async function filterAvailableCandidates(
@@ -429,12 +472,14 @@ function spatialInputFingerprint(input: {
 
 function assertCheckpointMatchesInput(checkpoint: SpatialCheckpoint, fingerprint: string, requestId: string): void {
   const hasSavedState = Boolean(
-    checkpoint.uploadAssetIds?.length
+    checkpoint.inputFingerprint
+    || checkpoint.uploadAssetIds?.length
     || checkpoint.previewTaskId
     || checkpoint.baseTaskId
     || checkpoint.rigTaskId
     || checkpoint.retargetTaskId
-    || checkpoint.worldTaskId,
+    || checkpoint.worldTaskId
+    || checkpoint.terminalFailure,
   );
   if (hasSavedState && checkpoint.inputFingerprint !== fingerprint) {
     throw new Error(
@@ -474,9 +519,10 @@ async function tripoJson<T = any>(
   config: Resolved3dEndpoint,
   endpoint: string,
   init: RequestInit = {},
+  timeoutMs = REQUEST_TIMEOUT_MS,
 ): Promise<T> {
   const url = `${config.baseUrl}${endpoint}`;
-  const res = await fetcher(url, {
+  const reqInit: RequestInit = {
     ...init,
     redirect: 'error',
     headers: {
@@ -484,8 +530,11 @@ async function tripoJson<T = any>(
       ...(init.body ? { 'Content-Type': 'application/json' } : {}),
       ...(init.headers ?? {}),
     },
-    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-  });
+    signal: init.signal ? AbortSignal.any([init.signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs),
+  };
+  const res = fetcher === publicProviderFetch
+    ? await publicProviderFetch(url, reqInit, Math.max(60_000, timeoutMs))
+    : await fetcher(url, reqInit);
   const text = await res.text();
   let parsed: any;
   try {
@@ -503,7 +552,8 @@ async function tripoJson<T = any>(
     const upstreamCode = ((!rawCode || rawCode === 'provider_error') && isExplicitSafetyRejectionText(typeof detail === 'string' ? detail : undefined))
       ? 'content_policy_violation'
       : rawCode;
-    throw new ProviderError(`3D gateway HTTP ${res.status} on ${endpoint}`, res.status, upstreamCode, 'api');
+    const retryAfterMs = parseRetryAfterMs(res.headers.get('retry-after'));
+    throw new ProviderError(`3D gateway HTTP ${res.status} on ${endpoint}`, res.status, upstreamCode, 'api', retryAfterMs);
   }
   return parsed as T;
 }
@@ -513,6 +563,8 @@ async function uploadReferenceImage(
   config: Resolved3dEndpoint,
   filePath: string,
   idempotencyKey: string,
+  retryBaseDelayMs?: number,
+  verifyBeforeRetry?: () => Promise<void>,
 ): Promise<string> {
   const info = await stat(filePath);
   if (info.size <= 0 || info.size > MAX_REFERENCE_IMAGE_BYTES) {
@@ -524,6 +576,8 @@ async function uploadReferenceImage(
     throw new Error('3D reference asset must be a PNG, JPEG, or WebP image');
   }
   config.telemetry?.report('uploading');
+  const isOfficialOrigin = config.baseUrl === productionApi;
+  const uploadController = new AbortController();
 
   const { assetId } = await uploadOpenDesignReference({
     origin: config.baseUrl,
@@ -532,6 +586,7 @@ async function uploadReferenceImage(
     budgetBytes: OPEN_DESIGN_UPLOAD_SOFT_BUDGET_BYTES,
     transport: {
       uploadAttempt: async (prepared, keySuffix) => {
+        // Do not auto-retry POST /uploads: AMR allocates a fresh asset_id on every call rather than replaying Idempotency-Key.
         const created = await tripoJson<any>(fetcher, config, '/api/v1/media/uploads', {
           method: 'POST',
           headers: { 'Idempotency-Key': `${idempotencyKey}-upload${keySuffix}` },
@@ -557,25 +612,54 @@ async function uploadReferenceImage(
             if (typeof v === 'string' && !/^authorization$/i.test(k)) putHeaders[k] = v;
           }
         }
-        const putRes = await fetcher(uploadUrl, {
-          method: 'PUT',
-          headers: putHeaders,
-          body: new Uint8Array(prepared.bytes),
-          redirect: 'error',
-          signal: AbortSignal.timeout(60_000),
-        });
-        if (!putRes.ok) {
-          throw withErrorMeta(new Error(`3D reference image PUT failed with HTTP ${putRes.status}`), {
-            status: putRes.status,
-            errorSource: 'storage',
-          });
-        }
+        // Presigned storage PUT is idempotent: retry transient network drops and 5xx/429, never 4xx (e.g. 413/403).
+        let putAttempt = 0;
+        await retryRead(
+          async () => {
+            if (++putAttempt > 1) {
+              await verifyBeforeRetry?.();
+              config.telemetry?.report('uploading');
+            }
+            const putRes = await fetcher(uploadUrl, {
+              method: 'PUT',
+              headers: putHeaders,
+              body: new Uint8Array(prepared.bytes),
+              redirect: 'error',
+              signal: AbortSignal.timeout(60_000),
+            });
+            if (!putRes.ok) {
+              throw withErrorMeta(new Error(`3D reference image PUT failed with HTTP ${putRes.status}`), {
+                status: putRes.status,
+                errorSource: 'storage',
+              });
+            }
+          },
+          uploadController.signal,
+          3,
+          async () => { config.telemetry?.report('reconnecting'); },
+          undefined,
+          retryBaseDelayMs !== undefined ? { baseDelayMs: retryBaseDelayMs } : undefined,
+        );
 
-        await tripoJson(fetcher, config, `/api/v1/media/uploads/${encodeURIComponent(uploadId)}/commit`, {
-          method: 'POST',
-          headers: { 'Idempotency-Key': `${idempotencyKey}-commit${keySuffix}` },
-          body: JSON.stringify({}),
-        });
+        await retryIdempotentSubmit(
+          async attempt => {
+            if (attempt > 1) {
+              await verifyBeforeRetry?.();
+              config.telemetry?.report('uploading');
+            }
+            return tripoJson(fetcher, config, `/api/v1/media/uploads/${encodeURIComponent(uploadId)}/commit`, {
+              method: 'POST',
+              headers: { 'Idempotency-Key': `${idempotencyKey}-commit${keySuffix}` },
+              body: JSON.stringify({}),
+            });
+          },
+          uploadController.signal,
+          {
+            enabled: isOfficialOrigin,
+            ...(retryBaseDelayMs !== undefined ? { baseDelayMs: retryBaseDelayMs } : {}),
+            onRetry: async () => { config.telemetry?.report('reconnecting'); },
+          },
+        );
         return String(uploadId);
       },
     },
@@ -626,21 +710,56 @@ async function submitAndWaitTask(
     taskBasePath?: string;
     existingTaskId?: string;
     onSubmitted?: (taskId: string) => Promise<void>;
+    onTerminalFailure?: (failure: SpatialTerminalFailure) => Promise<void>;
+    onAssetNotFound?: () => Promise<void>;
+    verifyBeforeRetry?: () => Promise<void>;
   } = {},
 ): Promise<TripoTaskResult> {
   const taskBasePath = options.taskBasePath ?? '/api/v1/media/3d/tasks';
   const isWorld = taskBasePath.includes('/worlds/');
   const pipelineStep = spatialPipelineStepFor(payload.operation, isWorld);
   const mode = spatialModeFor(payload.operation, isWorld);
+  const retryBaseDelayMs = pollMs < 100 ? pollMs : undefined;
   let taskId = options.existingTaskId;
   if (!taskId) {
     config.telemetry?.report('submitting', { pipelineStep, mode });
     const submissionJobId = deterministicAttributionUuid(idempotencyKey);
-    const submitted = await tripoJson<any>(fetcher, config, taskBasePath, {
-      method: 'POST',
-      headers: mediaSubmitHeaders(config.baseUrl, submissionJobId),
-      body: JSON.stringify(payload),
-    });
+    const submitController = new AbortController();
+    let submitted: any;
+    try {
+      submitted = await retryIdempotentSubmit(
+        async attempt => {
+          if (attempt > 1) {
+            await options.verifyBeforeRetry?.();
+            config.telemetry?.report('submitting', { pipelineStep, mode });
+          }
+          return tripoJson<any>(
+            fetcher,
+            config,
+            taskBasePath,
+            {
+              method: 'POST',
+              headers: mediaSubmitHeaders(config.baseUrl, submissionJobId),
+              body: JSON.stringify(payload),
+            },
+            SUBMIT_TIMEOUT_MS,
+          );
+        },
+        submitController.signal,
+        {
+          enabled: config.baseUrl === productionApi,
+          maxNetworkRetries: 3,
+          maxBusyRetries: 3,
+          ...(retryBaseDelayMs !== undefined ? { baseDelayMs: retryBaseDelayMs } : {}),
+          onRetry: async () => { config.telemetry?.report('reconnecting', { pipelineStep, mode }); },
+        },
+      );
+    } catch (error) {
+      if (error instanceof ProviderError && error.status === 404 && error.upstreamCode === 'asset_not_found') {
+        await options.onAssetNotFound?.();
+      }
+      throw error;
+    }
     taskId = String(submitted.task_id ?? submitted.id ?? '');
     if (!taskId) {
       throw new Error(`3D task submit returned no task_id: ${JSON.stringify(submitted).slice(0, 300)}`);
@@ -659,6 +778,7 @@ async function submitAndWaitTask(
       4,
       async () => { config.telemetry?.report('reconnecting', { pipelineStep, mode, remoteId: taskId }); },
       async () => { config.telemetry?.report('polling', { pipelineStep, mode, remoteId: taskId }); },
+      retryBaseDelayMs !== undefined ? { baseDelayMs: retryBaseDelayMs } : undefined,
     );
     const rawProgress = typeof polled.progress === 'number' ? polled.progress : Number(polled.progress);
     if (Number.isFinite(rawProgress) && rawProgress >= 0 && rawProgress <= 100) {
@@ -686,6 +806,8 @@ async function submitAndWaitTask(
         'expired',
       );
       config.telemetry?.report('remote_failed', { pipelineStep, mode, remoteId: taskId, remoteTerminal: true });
+      // Best-effort checkpoint update: never mask the remote terminal failure or telemetry if disk/lock write fails.
+      await options.onTerminalFailure?.({ taskId, step: pipelineStep, status, upstreamCode }).catch(() => {});
       throw withErrorMeta(
         new Error(`3D task ${taskId} (${String(payload.operation ?? 'unknown')}) ${status}; the remote task is terminal`),
         { ...(upstreamCode ? { upstreamCode } : {}), errorSource: 'api' },
@@ -696,23 +818,58 @@ async function submitAndWaitTask(
   throw new Error(`3D task ${taskId} timed out after ${Math.round(config.taskTimeoutMs / 1000)}s`);
 }
 
-function selectGlbArtifact(artifacts: TripoArtifact[]): TripoArtifact {
-  const chosen =
-    artifacts.find(a => a.name === 'pbr_model') ??
-    artifacts.find(a => a.name === 'model') ??
-    artifacts.find(a => a.name === 'base_model') ??
-    artifacts.find(a => a.name === 'colliderMesh') ??
-    artifacts.find(a => a.name === 'mesh') ??
-    artifacts.find(a => typeof a.format === 'string' && a.format.toLowerCase() === 'glb') ??
-    artifacts.find(a => typeof a.content_path === 'string' && a.content_path.includes('artifact=pbr_model')) ??
-    artifacts.find(a => typeof a.content_path === 'string' && a.content_path.includes('artifact=model')) ??
-    artifacts.find(a => a.content_type === 'model/gltf-binary') ??
-    artifacts.find(a => typeof a.content_path === 'string' && a.content_path.endsWith('.glb')) ??
-    artifacts[0];
-  if (!chosen || (!chosen.content_path && !chosen.url)) {
-    throw new Error(`3D task completed without a downloadable model artifact: ${JSON.stringify(artifacts).slice(0, 300)}`);
+function hasExplicitGlbSignal(artifact: TripoArtifact): boolean {
+  const format = (artifact.format ?? '').trim().toLowerCase();
+  const contentType = (artifact.content_type ?? '').trim().toLowerCase();
+  const contentPath = (artifact.content_path ?? '').trim().toLowerCase();
+  const url = (artifact.url ?? '').trim().toLowerCase();
+  const name = (artifact.name ?? '').trim().toLowerCase();
+  return format === 'glb'
+    || contentType === 'model/gltf-binary'
+    || /\.glb(?:$|\?)/i.test(contentPath)
+    || /\.glb(?:$|\?)/i.test(url)
+    || name.endsWith('.glb');
+}
+
+function isExplicitNonGlbArtifact(artifact: TripoArtifact): boolean {
+  const format = (artifact.format ?? '').trim().toLowerCase();
+  const contentType = (artifact.content_type ?? '').trim().toLowerCase();
+  const contentPath = (artifact.content_path ?? '').trim().toLowerCase();
+  const url = (artifact.url ?? '').trim().toLowerCase();
+  if (format && format !== 'glb') return true;
+  if (contentType && contentType !== 'model/gltf-binary' && contentType !== 'application/octet-stream') return true;
+  const nonGlbExt = /\.(obj|fbx|usdz|stl|ply|zip|png|jpe?g|webp|gif|mp4|webm|json)(?:$|\?)/i;
+  return nonGlbExt.test(contentPath) || nonGlbExt.test(url);
+}
+
+function selectGlbArtifact(artifacts: TripoArtifact[], allowLegacyNameFallback = true): TripoArtifact {
+  const downloadable = artifacts.filter(a => Boolean(a.content_path || a.url));
+  const explicitGlb = downloadable.filter(hasExplicitGlbSignal);
+  const preferredGlb =
+    explicitGlb.find(a => a.name === 'pbr_model') ??
+    explicitGlb.find(a => a.name === 'model') ??
+    explicitGlb.find(a => a.name === 'base_model') ??
+    explicitGlb.find(a => a.name === 'colliderMesh') ??
+    explicitGlb.find(a => a.name === 'mesh') ??
+    explicitGlb[0];
+  if (preferredGlb) return preferredGlb;
+
+  if (allowLegacyNameFallback) {
+    const candidates = downloadable.filter(a => !isExplicitNonGlbArtifact(a));
+    const legacy =
+      candidates.find(a => a.name === 'pbr_model') ??
+      candidates.find(a => a.name === 'model') ??
+      candidates.find(a => a.name === 'base_model') ??
+      candidates.find(a => a.name === 'colliderMesh') ??
+      candidates.find(a => a.name === 'mesh') ??
+      candidates.find(a => typeof a.content_path === 'string' && a.content_path.includes('artifact=pbr_model')) ??
+      candidates.find(a => typeof a.content_path === 'string' && a.content_path.includes('artifact=model')) ??
+      candidates[0];
+    if (legacy) return legacy;
   }
-  return chosen;
+
+  const summary = artifacts.map(a => `${a.name ?? 'unnamed'}(${a.format ?? a.content_type ?? 'unknown'})`).join(', ') || 'none';
+  throw new Error(`3D task completed without a downloadable GLB model artifact (returned: ${summary})`);
 }
 
 function resolveArtifactDownloadTarget(config: Resolved3dEndpoint, artifact: TripoArtifact): { url: string; headers: Record<string, string> } {
@@ -800,6 +957,39 @@ async function downloadArtifact(
   return buffer.length;
 }
 
+const LOCAL_3D_CONTROL_KEYS = new Set(['model', 'operation', 'slim', 'max_texture_size', 'jpeg_quality']);
+const GENERIC_3D_BASE_OPERATIONS = new Set(['text_to_model', 'image_to_model', 'multiview_to_model']);
+const SAFE_3D_OPERATION_PATTERN = /^[a-z][a-z0-9_-]{0,63}$/i;
+
+/** Only apply Tripo v3 parameter/rig/animation rules to the verified Tripo v3 model ID. */
+function isTripoModel(modelId: string): boolean {
+  return modelId.trim() === DEFAULT_TRIPO_MODEL;
+}
+
+function resolveAllowedGeneric3dOperations(modelEntry?: Cloud3dModelEntry): Set<string> {
+  const allowed = new Set<string>(GENERIC_3D_BASE_OPERATIONS);
+  const rawOps = modelEntry?.capabilities?.operations;
+  if (Array.isArray(rawOps)) {
+    for (const op of rawOps) {
+      if (typeof op === 'string') {
+        const trimmed = op.trim();
+        if (SAFE_3D_OPERATION_PATTERN.test(trimmed)) allowed.add(trimmed);
+      }
+    }
+  }
+  return allowed;
+}
+
+function stripLocal3dControlParameters(raw: Record<string, unknown>, stripQuad = false): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(raw)) {
+    if (LOCAL_3D_CONTROL_KEYS.has(key)) continue;
+    if (stripQuad && key === 'quad') continue;
+    out[key] = value;
+  }
+  return out;
+}
+
 function sanitizeMeshParameters(raw: Record<string, unknown>, defaultFaceLimit: number): { params: Record<string, unknown>; faceLimit: number } {
   const faceRaw = Number(raw.face_limit);
   const faceLimit = Number.isFinite(faceRaw) ? Math.max(1000, Math.min(30000, Math.round(faceRaw))) : defaultFaceLimit;
@@ -813,6 +1003,22 @@ function sanitizeMeshParameters(raw: Record<string, unknown>, defaultFaceLimit: 
   }
   // Never forward quad=true because Tripo returns FBX instead of GLB.
   return { params, faceLimit };
+}
+
+function prepareMeshParameters(
+  modelId: string,
+  raw: Record<string, unknown>,
+  defaultFaceLimit: number,
+): { params: Record<string, unknown>; faceLimit?: number } {
+  if (isTripoModel(modelId)) {
+    return sanitizeMeshParameters(raw, defaultFaceLimit);
+  }
+  const params = stripLocal3dControlParameters(raw);
+  const faceRaw = typeof raw.face_limit === 'number' || (typeof raw.face_limit === 'string' && raw.face_limit.trim())
+    ? Number(raw.face_limit)
+    : NaN;
+  const faceLimit = Number.isFinite(faceRaw) && faceRaw > 0 ? Math.round(faceRaw) : undefined;
+  return { params, ...(faceLimit !== undefined ? { faceLimit } : {}) };
 }
 
 const TRIPO_BIPED_ANIMATION_SHORT_NAMES = new Set([
@@ -940,11 +1146,18 @@ export async function runOpenDesign3dScript(ctx: CapabilityScriptContext): Promi
   const rigPresetSpec = rigPresetOpt ? rigPresetMap[rigPresetOpt] : undefined;
   const rigPresetAnimation = typeof rigPresetSpec === 'string' ? rigPresetSpec : undefined;
   const rigPresetAnimations = Array.isArray(rigPresetSpec) ? [...rigPresetSpec] : [];
+  const tripoModel = isTripoModel(modelId);
+  // Meshy runs its own rig and animation chain, so it resolves presets and operations like Tripo.
+  const chainedRigModel = tripoModel || isMeshy;
+  const selectedModelEntry = resolvedConfig.models.find(m => m.modelId === modelId);
+  const allowedGenericOps = chainedRigModel ? undefined : resolveAllowedGeneric3dOperations(selectedModelEntry);
+  if (!chainedRigModel && rigPresetOpt && rigPresetOpt !== 'none') {
+    throw new Error(`3d-asset options.rigPreset="${rigPresetOpt}" is only supported on Tripo models and the Meshy provider; pass parameters.operation and model-native parameters for ${modelId}`);
+  }
+  const normalizeAnimation = (value: string) => tripoModel ? normalizeTripoAnimation(value) : value.trim();
   const rawAnimationsList = Array.isArray(params.animations)
     ? params.animations.filter((entry): entry is string => typeof entry === 'string' && entry.trim().length > 0)
     : [];
-  // Meshy resolves names against its own animation library, so only Tripo needs `preset:*` normalization.
-  const normalizeAnimation = isMeshy ? (value: string) => value.trim() : normalizeTripoAnimation;
   const animationsList = (rawAnimationsList.length > 0 ? rawAnimationsList : rigPresetAnimations).map(normalizeAnimation);
   const rawAnimation = (typeof params.animation === 'string' && params.animation.trim())
     || rigPresetAnimation
@@ -961,37 +1174,46 @@ export async function runOpenDesign3dScript(ctx: CapabilityScriptContext): Promi
   const hasRetargetAnimation = Boolean(animation || animationsList.length > 0 || meshyActionIds.length > 0);
 
   let effectiveOp = explicitParamOp ?? optionOp;
-  if (effectiveOp === 'auto') {
-    if (originalTaskIdParam) {
-      effectiveOp = hasRetargetAnimation ? 'rig_retarget' : 'rig';
-    } else if (ctx.references.length >= 2 && !hasRetargetAnimation && !rigOnlyPreset) {
-      effectiveOp = 'multiview_to_model';
-    } else if (ctx.references.length === 1) {
+  if (chainedRigModel) {
+    if (effectiveOp === 'auto') {
+      if (originalTaskIdParam) {
+        effectiveOp = hasRetargetAnimation ? 'rig_retarget' : 'rig';
+      } else if (ctx.references.length >= 2 && !hasRetargetAnimation && !rigOnlyPreset) {
+        effectiveOp = 'multiview_to_model';
+      } else if (ctx.references.length === 1) {
+        effectiveOp = hasRetargetAnimation ? 'rig_retarget' : rigOnlyPreset ? 'rig' : 'image_to_model';
+      } else {
+        effectiveOp = hasRetargetAnimation ? 'rig_retarget' : rigOnlyPreset ? 'rig' : 'text_to_model';
+      }
+    } else if (!explicitParamOp && effectiveOp === 'text_to_model' && ctx.references.length === 1) {
+      // Never silently ignore a pinned reference image when the caller left operation at text_to_model.
       effectiveOp = hasRetargetAnimation ? 'rig_retarget' : rigOnlyPreset ? 'rig' : 'image_to_model';
-    } else {
-      effectiveOp = hasRetargetAnimation ? 'rig_retarget' : rigOnlyPreset ? 'rig' : 'text_to_model';
+    } else if ((effectiveOp === 'text_to_model' || effectiveOp === 'image_to_model') && (hasRetargetAnimation || rigOnlyPreset)) {
+      if (effectiveOp === 'image_to_model' && ctx.references.length !== 1) {
+        throw new Error('3d-asset image_to_model requires exactly 1 reference image asset');
+      }
+      if (effectiveOp === 'text_to_model' && ctx.references.length > 0) {
+        throw new Error('3d-asset text_to_model does not accept reference images (use image_to_model for 1 image or multiview_to_model for 2–4 images)');
+      }
+      if (effectiveOp === 'text_to_model' && !ctx.prompt.trim()) {
+        throw new Error('3d-asset text_to_model requires a non-empty prompt');
+      }
+      effectiveOp = hasRetargetAnimation ? 'rig_retarget' : 'rig';
+    } else if (effectiveOp === 'rig' && hasRetargetAnimation) {
+      effectiveOp = 'rig_retarget';
     }
+    if (effectiveOp === 'rig_retarget' && !hasRetargetAnimation) {
+      throw new Error(
+        '3d-asset operation=rig_retarget requires an animation (pass options.rigPreset such as mixamo-locomotion/mixamo-combat/mixamo-idle/mixamo-walk/mixamo-run/mixamo-slash, or parameters.animation / parameters.animations; use operation="rig" for skeleton-only rigging)',
+      );
+    }
+  } else if (effectiveOp === 'auto') {
+    if (originalTaskIdParam) {
+      throw new Error(`3d-asset with parameters.original_model_task_id on ${modelId} requires an explicit parameters.operation`);
+    }
+    effectiveOp = ctx.references.length >= 2 ? 'multiview_to_model' : ctx.references.length === 1 ? 'image_to_model' : 'text_to_model';
   } else if (!explicitParamOp && effectiveOp === 'text_to_model' && ctx.references.length === 1) {
-    // Never silently ignore a pinned reference image when the caller left operation at text_to_model.
-    effectiveOp = hasRetargetAnimation ? 'rig_retarget' : rigOnlyPreset ? 'rig' : 'image_to_model';
-  } else if ((effectiveOp === 'text_to_model' || effectiveOp === 'image_to_model') && (hasRetargetAnimation || rigOnlyPreset)) {
-    if (effectiveOp === 'image_to_model' && ctx.references.length !== 1) {
-      throw new Error('3d-asset image_to_model requires exactly 1 reference image asset');
-    }
-    if (effectiveOp === 'text_to_model' && ctx.references.length > 0) {
-      throw new Error('3d-asset text_to_model does not accept reference images (use image_to_model for 1 image or multiview_to_model for 2–4 images)');
-    }
-    if (effectiveOp === 'text_to_model' && !ctx.prompt.trim()) {
-      throw new Error('3d-asset text_to_model requires a non-empty prompt');
-    }
-    effectiveOp = hasRetargetAnimation ? 'rig_retarget' : 'rig';
-  } else if (effectiveOp === 'rig' && hasRetargetAnimation) {
-    effectiveOp = 'rig_retarget';
-  }
-  if (effectiveOp === 'rig_retarget' && !hasRetargetAnimation) {
-    throw new Error(
-      '3d-asset operation=rig_retarget requires an animation (pass options.rigPreset such as mixamo-locomotion/mixamo-combat/mixamo-idle/mixamo-walk/mixamo-run/mixamo-slash, or parameters.animation / parameters.animations; use operation="rig" for skeleton-only rigging)',
-    );
+    effectiveOp = 'image_to_model';
   }
 
   const checkpointPath = checkpointFileFor(ctx.store, '3d', ctx.requestId);
@@ -1007,22 +1229,37 @@ export async function runOpenDesign3dScript(ctx: CapabilityScriptContext): Promi
     parameters: params,
   });
   assertCheckpointMatchesInput(checkpoint, inputFingerprint, ctx.requestId);
+  assertCheckpointNotTerminal(checkpoint, '3D');
+  const retryBaseDelayMs = pollMs < 100 ? pollMs : undefined;
+  const verifyCredentialBeforeRetry = () => verifySpatialCredential(ctx.store, config);
+  const recordTerminalFailure = async (failure: SpatialTerminalFailure) => {
+    checkpoint.terminalFailure = failure;
+    await saveCheckpoint(checkpointPath, checkpoint);
+  };
+  const invalidateUploadedAssets = async () => {
+    if (checkpoint.uploadAssetIds) {
+      delete checkpoint.uploadAssetIds;
+      await saveCheckpoint(checkpointPath, checkpoint);
+    }
+  };
   const ensureUploadedRef = async (): Promise<string> => {
     if (checkpoint.uploadAssetIds?.[0]) return checkpoint.uploadAssetIds[0];
-    const uploadId = await uploadReferenceImage(fetcher, config, ctx.references[0].filename, ctx.requestId);
+    const uploadId = await uploadReferenceImage(fetcher, config, ctx.references[0].filename, ctx.requestId, retryBaseDelayMs, verifyCredentialBeforeRetry);
     checkpoint.uploadAssetIds = [uploadId];
     await saveCheckpoint(checkpointPath, checkpoint);
     return uploadId;
   };
 
-  const { params: meshParams, faceLimit } = sanitizeMeshParameters(params, preset.faceLimit);
+  const { params: meshParams, faceLimit } = prepareMeshParameters(modelId, params, preset.faceLimit);
+  // Meshy always sends a polycount, so it falls back to the quality preset when face_limit is not given.
+  const meshyFaceLimit = faceLimit ?? preset.faceLimit;
   let baseTaskId = originalTaskIdParam ?? checkpoint.baseTaskId;
   let rigTaskId = checkpoint.rigTaskId;
   let retargetRan = false;
   let finalTask: TripoTaskResult;
   let meshyAnimationLabels: string[] = [];
   // Meshy honours parameters.target_polycount over the preset, so report the polycount actually requested.
-  const resultFaceLimit = isMeshy ? Number(meshyMeshParameters(params, faceLimit).target_polycount) : faceLimit;
+  const resultFaceLimit = isMeshy ? Number(meshyMeshParameters(params, meshyFaceLimit).target_polycount) : faceLimit;
 
   if (isMeshy) {
     const meshyRun = await runMeshyOperation({
@@ -1033,7 +1270,7 @@ export async function runOpenDesign3dScript(ctx: CapabilityScriptContext): Promi
       modelId,
       operation: effectiveOp,
       params,
-      faceLimit,
+      faceLimit: meshyFaceLimit,
       checkpoint,
       checkpointPath,
       originalTaskId: originalTaskIdParam,
@@ -1059,45 +1296,59 @@ export async function runOpenDesign3dScript(ctx: CapabilityScriptContext): Promi
     }, `${ctx.requestId}-t2m`, pollMs, {
       existingTaskId: checkpoint.baseTaskId,
       onSubmitted: async id => { checkpoint.baseTaskId = id; await saveCheckpoint(checkpointPath, checkpoint); },
+      onTerminalFailure: recordTerminalFailure,
+      verifyBeforeRetry: verifyCredentialBeforeRetry,
     });
     baseTaskId = finalTask.taskId;
-  } else if (effectiveOp === 'image_to_model') {
+  } else if (tripoModel && effectiveOp === 'image_to_model') {
     if (ctx.references.length !== 1) {
       throw new Error('3d-asset image_to_model requires exactly 1 reference image asset');
     }
-    const uploadId = await ensureUploadedRef();
+    const uploadId = checkpoint.baseTaskId ? '' : await ensureUploadedRef();
     finalTask = await submitAndWaitTask(fetcher, config, {
       model: modelId,
       operation: 'image_to_model',
-      image_asset_ids: [uploadId],
+      ...(uploadId ? { image_asset_ids: [uploadId] } : {}),
       ...(ctx.prompt.trim() ? { prompt: ctx.prompt.trim() } : {}),
       parameters: meshParams,
     }, `${ctx.requestId}-i2m`, pollMs, {
       existingTaskId: checkpoint.baseTaskId,
       onSubmitted: async id => { checkpoint.baseTaskId = id; await saveCheckpoint(checkpointPath, checkpoint); },
+      onTerminalFailure: recordTerminalFailure,
+      onAssetNotFound: invalidateUploadedAssets,
+      verifyBeforeRetry: verifyCredentialBeforeRetry,
     });
     baseTaskId = finalTask.taskId;
-  } else if (effectiveOp === 'rig_retarget' || effectiveOp === 'rig') {
+  } else if (tripoModel && (effectiveOp === 'rig_retarget' || effectiveOp === 'rig')) {
     if (ctx.references.length > 1) {
       throw new Error(`3d-asset operation=${effectiveOp} accepts at most 1 reference image (use multiview_to_model first for 2–4 images, then pass parameters.original_model_task_id)`);
     }
     if (originalTaskIdParam && ctx.references.length > 0) {
       throw new Error(`3d-asset operation=${effectiveOp} with parameters.original_model_task_id does not accept reference images`);
     }
-    if (!baseTaskId) {
+    // Resume the furthest submitted step on legacy checkpoints that already have rigTaskId/retargetTaskId
+    // (their upstream base step already completed before downstream submission, and its pointer may expire first).
+    const baseAlreadyDone = Boolean(checkpoint.baseCompleted || checkpoint.rigTaskId || checkpoint.retargetTaskId);
+    if (!originalTaskIdParam && !baseAlreadyDone) {
       if (ctx.references.length === 1) {
-        const uploadId = await ensureUploadedRef();
+        const uploadId = checkpoint.baseTaskId ? '' : await ensureUploadedRef();
         const generated = await submitAndWaitTask(fetcher, config, {
           model: modelId,
           operation: 'image_to_model',
-          image_asset_ids: [uploadId],
+          ...(uploadId ? { image_asset_ids: [uploadId] } : {}),
           ...(ctx.prompt.trim() ? { prompt: ctx.prompt.trim() } : {}),
           parameters: meshParams,
         }, `${ctx.requestId}-base`, pollMs, {
           existingTaskId: checkpoint.baseTaskId,
           onSubmitted: async id => { checkpoint.baseTaskId = id; await saveCheckpoint(checkpointPath, checkpoint); },
+          onTerminalFailure: recordTerminalFailure,
+          onAssetNotFound: invalidateUploadedAssets,
+          verifyBeforeRetry: verifyCredentialBeforeRetry,
         });
         baseTaskId = generated.taskId;
+        checkpoint.baseTaskId = baseTaskId;
+        checkpoint.baseCompleted = true;
+        await saveCheckpoint(checkpointPath, checkpoint);
       } else if (ctx.prompt.trim()) {
         const generated = await submitAndWaitTask(fetcher, config, {
           model: modelId,
@@ -1107,8 +1358,13 @@ export async function runOpenDesign3dScript(ctx: CapabilityScriptContext): Promi
         }, `${ctx.requestId}-base`, pollMs, {
           existingTaskId: checkpoint.baseTaskId,
           onSubmitted: async id => { checkpoint.baseTaskId = id; await saveCheckpoint(checkpointPath, checkpoint); },
+          onTerminalFailure: recordTerminalFailure,
+          verifyBeforeRetry: verifyCredentialBeforeRetry,
         });
         baseTaskId = generated.taskId;
+        checkpoint.baseTaskId = baseTaskId;
+        checkpoint.baseCompleted = true;
+        await saveCheckpoint(checkpointPath, checkpoint);
       } else {
         throw new Error('3d-asset rig_retarget requires parameters.original_model_task_id, a prompt, or 1 reference image');
       }
@@ -1118,24 +1374,36 @@ export async function runOpenDesign3dScript(ctx: CapabilityScriptContext): Promi
     const defaultRigVersion = rigType !== 'biped' || TRIPO_RIG_V3_ONLY_SPECS.has(rigSpec)
       ? TRIPO_RIG_V3_MODEL_VERSION
       : DEFAULT_RIG_MODEL_VERSION;
-    const rigTask = await submitAndWaitTask(fetcher, config, {
-      model: modelId,
-      operation: 'rig',
-      parameters: {
-        original_model_task_id: baseTaskId,
-        model_version: typeof params.model_version === 'string' && params.model_version.trim()
-          ? params.model_version.trim()
-          : defaultRigVersion,
-        rig_type: rigType,
-        spec: rigSpec,
-        out_format: 'glb',
-      },
-    }, `${ctx.requestId}-rig`, pollMs, {
-      existingTaskId: checkpoint.rigTaskId,
-      onSubmitted: async id => { checkpoint.rigTaskId = id; await saveCheckpoint(checkpointPath, checkpoint); },
-    });
-    rigTaskId = rigTask.taskId;
-    if (effectiveOp === 'rig_retarget' && hasRetargetAnimation) {
+    const willRetarget = effectiveOp === 'rig_retarget' && hasRetargetAnimation;
+    const rigAlreadyDone = Boolean(checkpoint.rigCompleted || checkpoint.retargetTaskId);
+    let rigTask: TripoTaskResult | undefined;
+    if (!(willRetarget && checkpoint.rigTaskId && rigAlreadyDone)) {
+      rigTask = await submitAndWaitTask(fetcher, config, {
+        model: modelId,
+        operation: 'rig',
+        parameters: {
+          original_model_task_id: baseTaskId,
+          model_version: typeof params.model_version === 'string' && params.model_version.trim()
+            ? params.model_version.trim()
+            : defaultRigVersion,
+          rig_type: rigType,
+          spec: rigSpec,
+          out_format: 'glb',
+        },
+      }, `${ctx.requestId}-rig`, pollMs, {
+        existingTaskId: checkpoint.rigTaskId,
+        onSubmitted: async id => { checkpoint.rigTaskId = id; await saveCheckpoint(checkpointPath, checkpoint); },
+        onTerminalFailure: recordTerminalFailure,
+        verifyBeforeRetry: verifyCredentialBeforeRetry,
+      });
+      rigTaskId = rigTask.taskId;
+      if (willRetarget) {
+        checkpoint.rigTaskId = rigTaskId;
+        checkpoint.rigCompleted = true;
+        await saveCheckpoint(checkpointPath, checkpoint);
+      }
+    }
+    if (willRetarget) {
       retargetRan = true;
       finalTask = await submitAndWaitTask(fetcher, config, {
         model: modelId,
@@ -1149,11 +1417,13 @@ export async function runOpenDesign3dScript(ctx: CapabilityScriptContext): Promi
       }, `${ctx.requestId}-retarget`, pollMs, {
         existingTaskId: checkpoint.retargetTaskId,
         onSubmitted: async id => { checkpoint.retargetTaskId = id; await saveCheckpoint(checkpointPath, checkpoint); },
+        onTerminalFailure: recordTerminalFailure,
+        verifyBeforeRetry: verifyCredentialBeforeRetry,
       });
     } else {
-      finalTask = rigTask;
+      finalTask = rigTask!;
     }
-  } else if (TRIPO_TASK_CHAIN_OPERATIONS.has(effectiveOp)) {
+  } else if (tripoModel && TRIPO_TASK_CHAIN_OPERATIONS.has(effectiveOp)) {
     if (!originalTaskIdParam) {
       throw new Error(`3d-asset operation=${effectiveOp} requires parameters.original_model_task_id`);
     }
@@ -1200,23 +1470,19 @@ export async function runOpenDesign3dScript(ctx: CapabilityScriptContext): Promi
     }, `${ctx.requestId}-${effectiveOp}`, pollMs, {
       existingTaskId: checkpoint.retargetTaskId,
       onSubmitted: async id => { checkpoint.retargetTaskId = id; await saveCheckpoint(checkpointPath, checkpoint); },
+      onTerminalFailure: recordTerminalFailure,
+      verifyBeforeRetry: verifyCredentialBeforeRetry,
     });
-  } else if (TRIPO_MEDIA_PASSTHROUGH_OPERATIONS.has(effectiveOp)) {
+  } else if (tripoModel && TRIPO_MEDIA_PASSTHROUGH_OPERATIONS.has(effectiveOp)) {
     if (effectiveOp === 'multiview_to_model' && ctx.references.length < 2 && !Array.isArray(params.files)) {
       throw new Error('3d-asset operation=multiview_to_model requires at least 2 reference image assets (or parameters.files)');
     }
-    const passthrough: Record<string, unknown> = { ...params };
-    delete passthrough.model;
-    delete passthrough.operation;
-    delete passthrough.slim;
-    delete passthrough.max_texture_size;
-    delete passthrough.jpeg_quality;
-    delete passthrough.quad;
-    let uploadedIds: string[] | undefined = checkpoint.uploadAssetIds;
-    if (!uploadedIds && ctx.references.length > 0) {
+    const passthrough = stripLocal3dControlParameters(params, tripoModel);
+    let uploadedIds: string[] | undefined = checkpoint.uploadAssetIds?.length === ctx.references.length ? checkpoint.uploadAssetIds : undefined;
+    if (!uploadedIds && ctx.references.length > 0 && !checkpoint.baseTaskId) {
       uploadedIds = [];
       for (const [idx, ref] of ctx.references.entries()) {
-        const uploadId = await uploadReferenceImage(fetcher, config, ref.filename, `${ctx.requestId}-ref-${idx}`);
+        const uploadId = await uploadReferenceImage(fetcher, config, ref.filename, `${ctx.requestId}-ref-${idx}`, retryBaseDelayMs, verifyCredentialBeforeRetry);
         uploadedIds.push(uploadId);
       }
       checkpoint.uploadAssetIds = uploadedIds;
@@ -1231,10 +1497,43 @@ export async function runOpenDesign3dScript(ctx: CapabilityScriptContext): Promi
     }, `${ctx.requestId}-${effectiveOp.replace(/[^a-zA-Z0-9_-]/g, '_')}`, pollMs, {
       existingTaskId: checkpoint.baseTaskId,
       onSubmitted: async id => { checkpoint.baseTaskId = id; await saveCheckpoint(checkpointPath, checkpoint); },
+      onTerminalFailure: recordTerminalFailure,
+      onAssetNotFound: invalidateUploadedAssets,
+      verifyBeforeRetry: verifyCredentialBeforeRetry,
+    });
+    baseTaskId = finalTask.taskId;
+  } else if (!tripoModel && allowedGenericOps?.has(effectiveOp)) {
+    const passthrough = stripLocal3dControlParameters(params);
+    let uploadedIds: string[] | undefined = checkpoint.uploadAssetIds?.length === ctx.references.length ? checkpoint.uploadAssetIds : undefined;
+    if (!uploadedIds && ctx.references.length > 0 && !checkpoint.baseTaskId) {
+      uploadedIds = [];
+      for (const [idx, ref] of ctx.references.entries()) {
+        const uploadId = await uploadReferenceImage(fetcher, config, ref.filename, `${ctx.requestId}-ref-${idx}`, retryBaseDelayMs, verifyCredentialBeforeRetry);
+        uploadedIds.push(uploadId);
+      }
+      checkpoint.uploadAssetIds = uploadedIds;
+      await saveCheckpoint(checkpointPath, checkpoint);
+    }
+    finalTask = await submitAndWaitTask(fetcher, config, {
+      model: modelId,
+      operation: effectiveOp,
+      ...(ctx.prompt.trim() ? { prompt: ctx.prompt.trim() } : {}),
+      ...(uploadedIds?.length ? { image_asset_ids: uploadedIds } : {}),
+      ...(Object.keys(passthrough).length ? { parameters: passthrough } : {}),
+    }, `${ctx.requestId}-${effectiveOp.replace(/[^a-zA-Z0-9_-]/g, '_')}`, pollMs, {
+      existingTaskId: checkpoint.baseTaskId,
+      onSubmitted: async id => { checkpoint.baseTaskId = id; await saveCheckpoint(checkpointPath, checkpoint); },
+      onTerminalFailure: recordTerminalFailure,
+      onAssetNotFound: invalidateUploadedAssets,
+      verifyBeforeRetry: verifyCredentialBeforeRetry,
     });
     baseTaskId = finalTask.taskId;
   } else {
-    throw new Error(`Unsupported 3d-asset operation: ${effectiveOp} (3d-asset only supports GLB-producing Tripo operations)`);
+    throw new Error(
+      tripoModel
+        ? `Unsupported 3d-asset operation: ${effectiveOp} (3d-asset only supports GLB-producing Tripo operations)`
+        : `Unsupported 3d-asset operation: ${effectiveOp} (model ${modelId} supports ${[...(allowedGenericOps ?? GENERIC_3D_BASE_OPERATIONS)].join(', ')}; rig/retarget and chained operations require ${DEFAULT_TRIPO_MODEL} or server-advertised capabilities.operations)`,
+    );
   }
 
   const tempDir = await mkdtemp(path.join(os.tmpdir(), 'openmotion-3d-'));
@@ -1248,7 +1547,7 @@ export async function runOpenDesign3dScript(ctx: CapabilityScriptContext): Promi
     const rawPath = path.join(tempDir, 'raw.glb');
     const slimPath = path.join(tempDir, 'slim.glb');
     config.telemetry?.report('decoding');
-    const artifact = selectGlbArtifact(finalTask.artifacts);
+    const artifact = selectGlbArtifact(finalTask.artifacts, tripoModel);
     const rawBytes = await downloadArtifact(fetcher, config, artifact, rawPath);
 
     const shouldSlim = params.slim !== false;
@@ -1272,7 +1571,7 @@ export async function runOpenDesign3dScript(ctx: CapabilityScriptContext): Promi
         ...(retargetRan && animation ? { animation } : {}),
         ...(retargetRan && animationsList.length > 0 ? { requestedAnimations: animationsList } : {}),
         ...(retargetRan && meshyAnimationLabels.length > 0 ? { meshyAnimations: meshyAnimationLabels } : {}),
-        faceLimit: resultFaceLimit,
+        ...(resultFaceLimit !== undefined ? { faceLimit: resultFaceLimit } : {}),
         rawBytes,
         bytes: finalGlb.bytes,
         slimmed: finalGlb.slimmed,
@@ -1714,11 +2013,14 @@ export async function runOpenDesignWorldScript(ctx: CapabilityScriptContext): Pr
     parameters: params,
   });
   assertCheckpointMatchesInput(checkpoint, inputFingerprint, ctx.requestId);
-  let imageAssetIds: string[] | undefined = checkpoint.uploadAssetIds;
-  if (!imageAssetIds && ctx.references.length > 0) {
+  assertCheckpointNotTerminal(checkpoint, '3D world');
+  const retryBaseDelayMs = pollMs < 100 ? pollMs : undefined;
+  const verifyCredentialBeforeRetry = () => verifySpatialCredential(ctx.store, config);
+  let imageAssetIds: string[] | undefined = checkpoint.uploadAssetIds?.length === ctx.references.length ? checkpoint.uploadAssetIds : undefined;
+  if (!imageAssetIds && ctx.references.length > 0 && !checkpoint.worldTaskId) {
     imageAssetIds = [];
     for (const [idx, ref] of ctx.references.entries()) {
-      const uploadId = await uploadReferenceImage(fetcher, config, ref.filename, `${ctx.requestId}-wref-${idx}`);
+      const uploadId = await uploadReferenceImage(fetcher, config, ref.filename, `${ctx.requestId}-wref-${idx}`, retryBaseDelayMs, verifyCredentialBeforeRetry);
       imageAssetIds.push(uploadId);
     }
     checkpoint.uploadAssetIds = imageAssetIds;
@@ -1741,6 +2043,14 @@ export async function runOpenDesignWorldScript(ctx: CapabilityScriptContext): Pr
       taskBasePath: '/api/v1/media/worlds/tasks',
       existingTaskId: checkpoint.worldTaskId,
       onSubmitted: async id => { checkpoint.worldTaskId = id; await saveCheckpoint(checkpointPath, checkpoint); },
+      onTerminalFailure: async failure => { checkpoint.terminalFailure = failure; await saveCheckpoint(checkpointPath, checkpoint); },
+      onAssetNotFound: async () => {
+        if (checkpoint.uploadAssetIds) {
+          delete checkpoint.uploadAssetIds;
+          await saveCheckpoint(checkpointPath, checkpoint);
+        }
+      },
+      verifyBeforeRetry: verifyCredentialBeforeRetry,
     },
   );
 

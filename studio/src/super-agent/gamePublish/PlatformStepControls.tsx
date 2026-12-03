@@ -35,6 +35,8 @@ export function PlatformStepFlow({ session, accountState, onNotify }: {
   const waitingForTool = session.toolCheck?.state === 'missing';
   const tool = waitingForTool ? gamePublishDevTool(session.toolCheck?.toolId) : undefined;
   const currentStep = !isResult ? platform.steps[session.stepIndex] : undefined;
+  // TapTap is published by the Agent, but only after the user confirms it here; reading the steps sends nothing.
+  const agentOffer = platform.id === 'taptap' && !isResult ? session.agentOffer : undefined;
 
   const progressCaption = isResult
     ? t('All {total} steps done', { total })
@@ -110,6 +112,8 @@ export function PlatformStepFlow({ session, accountState, onNotify }: {
 
       {tool ? (
         <DevToolCard session={session} tool={tool} />
+      ) : agentOffer === 'pending' ? (
+        <AgentOfferCard session={session} />
       ) : isResult ? (
         <div className="om-gp-result-card">
           <RemixIcon name="checkbox-circle-fill" size={22} className="om-gp-result-icon" />
@@ -130,6 +134,13 @@ export function PlatformStepFlow({ session, accountState, onNotify }: {
           />
         </div>
       ) : null}
+
+      {agentOffer === 'declined' && (
+        <Button variant="plain" type="button" className="om-gp-help-btn" onClick={() => gamePublishActions.offerAgentHandoff(session.artifactId)}>
+          <RemixIcon name="sparkling-line" size={13} />
+          <span>{t('Let the Agent publish it for me')}</span>
+        </Button>
+      )}
     </div>
   );
 }
@@ -246,6 +257,42 @@ function DevToolCard({ session, tool }: {
         </div>
         <Button variant="plain" type="button" className="om-gp-text-button om-gp-btn-full" onClick={() => gamePublishActions.skipDevTool(session.artifactId)}>
           {t('Later')}
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * TapTap confirmation card: choosing the TapTap tile only opens this card. It says what the Agent will send and do;
+ * the conversation is touched only when the user confirms, and "Just show me the steps" sends nothing.
+ */
+function AgentOfferCard({ session }: { session: GamePublishSession }) {
+  const { t } = useI18n();
+  return (
+    <div className="om-gp-step-card" data-testid="game-publish-agent-offer">
+      <div className="om-gp-step-head">
+        <RemixIcon name="sparkling-line" size={16} />
+        <strong>{t('Let the Agent publish this to TapTap?')}</strong>
+      </div>
+      <p className="om-gp-step-desc">
+        {t('It sends “{prompt}” in this game’s conversation and starts working right away. The Agent will:', {
+          prompt: t('Publish “{title}” to TapTap', { title: session.gameTitle }),
+        })}
+      </p>
+      <ol className="om-gp-step-todo">
+        <li>{t('Install TapTap’s official CLI if it is missing and send you the sign-in link')}</li>
+        <li>{t('Build the H5 package and upload it')}</li>
+        <li>{t('Take 3 gameplay screenshots and fill in the store page')}</li>
+      </ol>
+      <p className="om-gp-step-desc">{t('Developer verification, signing in and submitting for review stay with you.')}</p>
+      <div className="om-gp-card-stack-actions">
+        <Button variant="plain" type="button" className="om-gp-primary om-gp-btn-full" onClick={() => gamePublishActions.confirmAgentHandoff(session.artifactId)}>
+          <RemixIcon name="sparkling-line" size={14} />
+          <span>{t('Start with the Agent')}</span>
+        </Button>
+        <Button variant="plain" type="button" className="om-gp-text-button om-gp-btn-full" onClick={() => gamePublishActions.declineAgentHandoff(session.artifactId)}>
+          {t('Just show me the steps')}
         </Button>
       </div>
     </div>

@@ -40,13 +40,19 @@ function CoverMedia({ cover, video, play, large, onFail, brandedFallback }: { co
   const [readyVideo, setReadyVideo] = useState<string>();
   useEffect(() => {
     const element = player.current;
+    if (!element || !video || videoFailed) return;
+    // Restore src when an <Activity> or StrictMode cycle re-attaches after releaseMediaElement().
+    if (element.getAttribute('src') !== video) {
+      setReadyVideo(undefined);
+      element.setAttribute('src', video);
+    }
+    return () => releaseMediaElement(element);
+  }, [video, videoFailed]);
+  useEffect(() => {
+    const element = player.current;
     if (!element || !video) return;
     if (play) void element.play().catch(() => {}); else element.pause();
   }, [play, video]);
-  useEffect(() => {
-    const element = player.current;
-    return () => releaseMediaElement(element);
-  }, [video, videoFailed]);
   const preloadMode = large ? 'auto' : 'metadata';
   if (brandedFallback) return <>
     <ExploreCoverImage src={video && !videoFailed ? cover.poster : (play && cover.gif ? cover.gif : cover.poster)} />

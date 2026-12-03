@@ -23,6 +23,9 @@ import { DesignTemplateDetailModal } from '../DesignTemplateDetailModal';
 import { ScaledPreviewThumb } from '../ScaledPreviewThumb';
 import designMentionTitlesZh from '../../../../shared/design-mention-titles.zh-CN.json';
 import { DesignSceneTabs, type DesignTabId } from './DesignSceneTabs';
+import '../../motion/sceneDiscovery.css';
+import '../../motion/assets.css';
+import '../../../../packages/design-system/studio/discovery.css';
 import '../design.css';
 
 const mentionTitlesZh = {

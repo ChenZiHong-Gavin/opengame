@@ -182,12 +182,14 @@ export const ScaledPreviewThumb = memo(function ScaledPreviewThumb({
   badge,
   brandedFallback = false,
   active = true,
+  playOnHover = true,
 }: {
   src: string;
   title: string;
   badge?: string;
   brandedFallback?: boolean;
   active?: boolean;
+  playOnHover?: boolean;
 }) {
   const instanceId = useId();
   const hostRef = useRef<HTMLDivElement>(null);
@@ -201,6 +203,11 @@ export const ScaledPreviewThumb = memo(function ScaledPreviewThumb({
   const [slotGranted, setSlotGranted] = useState(false);
   const [loaded, setLoaded] = useState(false);
   const [scale, setScale] = useState(0.32);
+  // Bumped when effects re-attach to an already disposed iframe (for example after
+  // an `<Activity mode="hidden">` freeze), so React remounts a live frame instead
+  // of reusing the preserved element whose animation frames and GL contexts stopped.
+  const [iframeEpoch, setIframeEpoch] = useState(0);
+  const disposedRef = useRef(false);
 
   const waitForReady = brandedFallback && src?.startsWith('/motion-api/design/catalog/templates/');
   const thumbSrc = useMemo(
@@ -304,10 +311,24 @@ export const ScaledPreviewThumb = memo(function ScaledPreviewThumb({
   const shouldMount = wantMount && slotGranted;
 
   useEffect(() => {
-    if (!shouldMount) return;
+    if (!shouldMount) {
+      disposedRef.current = false;
+      return;
+    }
+    if (disposedRef.current) {
+      // Effects re-attached while the preserved <iframe> is still disposed: remount
+      // a fresh frame so the thumbnail resumes instead of staying blank.
+      disposedRef.current = false;
+      setLoaded(false);
+      setIframeEpoch(epoch => epoch + 1);
+      return;
+    }
     const iframe = iframeRef.current;
-    return () => disposeIframeResources(iframe);
-  }, [shouldMount, thumbSrc]);
+    return () => {
+      disposedRef.current = true;
+      disposeIframeResources(iframe);
+    };
+  }, [shouldMount, thumbSrc, iframeEpoch]);
 
   useEffect(() => {
     if (!shouldMount || !waitForReady) return;
@@ -332,13 +353,13 @@ export const ScaledPreviewThumb = memo(function ScaledPreviewThumb({
     }
     updateThumbSlotHover(instanceId, play);
     try {
-      iframeRef.current?.contentWindow?.postMessage({ type: 'om:thumb-play', play }, '*');
+      iframeRef.current?.contentWindow?.postMessage({ type: 'om:thumb-play', play: play && playOnHover }, '*');
     } catch { /* ignore */ }
   };
 
   const handleIframeLoad = () => {
     if (!waitForReady) setLoaded(true);
-    if (hoveredRef.current) {
+    if (hoveredRef.current && playOnHover) {
       try {
         iframeRef.current?.contentWindow?.postMessage({ type: 'om:thumb-play', play: true }, '*');
       } catch { /* ignore */ }
@@ -355,21 +376,24 @@ export const ScaledPreviewThumb = memo(function ScaledPreviewThumb({
     >
       {!loaded && (brandedFallback ? <CoverPlaceholder fill /> : <Skeleton className="om-design-thumb-skeleton" />)}
       {shouldMount && (
-        <iframe
-          ref={iframeRef}
-          title={title}
-          src={thumbSrc}
-          loading="lazy"
-          sandbox="allow-scripts"
-          tabIndex={-1}
-          onLoad={handleIframeLoad}
-          style={{
-            width: VIRTUAL_WIDTH,
-            height: VIRTUAL_HEIGHT,
-            transform: `scale(${scale})`,
-            opacity: loaded ? 1 : 0,
-          }}
-        />
+        <div className="om-design-thumb-art">
+          <iframe
+            key={iframeEpoch}
+            ref={iframeRef}
+            title={title}
+            src={thumbSrc}
+            loading="lazy"
+            sandbox="allow-scripts"
+            tabIndex={-1}
+            onLoad={handleIframeLoad}
+            style={{
+              width: VIRTUAL_WIDTH,
+              height: VIRTUAL_HEIGHT,
+              transform: `scale(${scale})`,
+              opacity: loaded ? 1 : 0,
+            }}
+          />
+        </div>
       )}
       {badge && <span className="om-design-thumb-badge">{badge}</span>}
     </div>

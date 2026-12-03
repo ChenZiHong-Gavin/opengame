@@ -1,3 +1,5 @@
+import '../../../packages/design-system/studio/discovery.css';
+import './sceneDiscovery.css';
 import { Button } from 'open-design-ui/button';
 import { useRef } from 'react';
 import { useI18n } from '../i18n/I18n';

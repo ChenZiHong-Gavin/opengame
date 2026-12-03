@@ -17,7 +17,7 @@ describe('scene studios', () => {
     }
     expect(studiosForScene('all')).toHaveLength(scenarioDefinitions.length);
     for (const scene of studioScenes.filter(item => item.id !== 'all')) expect(studiosForScene(scene.id).length, scene.id).toBeGreaterThan(0);
-    expect(studiosForScene('ecommerce').map(scenario => scenario.id)).toEqual(['design-full-chain', 'black-friday']);
+    expect(studiosForScene('ecommerce').map(scenario => scenario.id)).toEqual(['black-friday', 'ai-influencer', 'design-full-chain']);
   });
 
   it('hands back every step except the brief, and asks only for the idea plus required fields', () => {

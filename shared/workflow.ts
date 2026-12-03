@@ -117,6 +117,7 @@ export const workflowRegistry = {
       lookup: 'skills/openmotion-game/references/game-lookup.md',
       sourcing: 'skills/openmotion-game/references/game-model-sourcing.md',
       genres: 'skills/openmotion-game/references/game-genres.md',
+      minigame: 'skills/openmotion-game/references/game-portrait-minigame.md',
       playable: 'skills/openmotion-game/references/game-playable-ad.md',
       flow: 'skills/openmotion-game/references/game-flow.md',
       design: 'skills/openmotion-game/references/game-design-system.md',
@@ -161,6 +162,314 @@ export const opendesignStartSkillByDomain: Readonly<Record<string, string>> = {
   video: 'skills/opendesign/references/motion/start.md',
   media: 'skills/opendesign/references/media/start.md',
 };
+
+type KernelV2ToolReplacement = { bare: string; label: string };
+
+const LEGACY_TO_KERNEL_V2_TOOLS: Readonly<Record<string, KernelV2ToolReplacement>> = {
+  // Game Studio
+  openmotion_game_create: { bare: 'opendesign_project_write', label: 'opendesign_project_write(action="create", studio="game")' },
+  openmotion_game_get: { bare: 'opendesign_project_read', label: 'opendesign_project_read(action="get", studio="game")' },
+  openmotion_game_read_file: { bare: 'opendesign_file_read', label: 'opendesign_file_read(studio="game")' },
+  openmotion_game_write_files: { bare: 'opendesign_file_write', label: 'opendesign_file_write(action="write", studio="game")' },
+  openmotion_game_update_meta: { bare: 'opendesign_project_write', label: 'opendesign_project_write(action="update_meta", studio="game")' },
+  openmotion_game_set_status: { bare: 'opendesign_project_write', label: 'opendesign_project_write(action="set_status", studio="game")' },
+  openmotion_game_validate: { bare: 'opendesign_verify', label: 'opendesign_verify(studio="game", verifier="validate")' },
+  openmotion_game_simulate: { bare: 'opendesign_verify', label: 'opendesign_verify(studio="game", verifier="simulate")' },
+  openmotion_game_playtest: { bare: 'opendesign_verify', label: 'opendesign_verify(studio="game", verifier="playtest")' },
+  openmotion_game_capture_cover: { bare: 'opendesign_studio_action', label: 'opendesign_studio_action(studio="game", action="capture_cover")' },
+  openmotion_game_trailer: { bare: 'opendesign_studio_action', label: 'opendesign_studio_action(studio="game", action="trailer")' },
+  openmotion_game_tune: { bare: 'opendesign_studio_action', label: 'opendesign_studio_action(studio="game", action="tune")' },
+  openmotion_game_publish: { bare: 'opendesign_publish', label: 'opendesign_publish(target="local_market", action="publish", studio="game")' },
+  openmotion_game_wechat: { bare: 'opendesign_publish', label: 'opendesign_publish(target="wechat_minigame", action="status", studio="game")' },
+  // Design Studio
+  openmotion_design_catalog: { bare: 'opendesign_catalog', label: 'opendesign_catalog(studio="design")' },
+  openmotion_design_project: { bare: 'opendesign_project_read', label: 'opendesign_project_read / opendesign_project_write / opendesign_studio_action (studio="design")' },
+  openmotion_design_edit: { bare: 'opendesign_file_write', label: 'opendesign_file_read / opendesign_file_write (studio="design")' },
+  openmotion_design_comments: { bare: 'opendesign_studio_action', label: 'opendesign_studio_action(studio="design", action="comments")' },
+  // Motion Studio
+  openmotion_create_project: { bare: 'opendesign_project_write', label: 'opendesign_project_write(action="create", studio="motion")' },
+  openmotion_get_project: { bare: 'opendesign_project_read', label: 'opendesign_project_read(studio="motion")' },
+  openmotion_edit_project: { bare: 'opendesign_file_write', label: 'opendesign_file_write(action="write", studio="motion")' },
+  openmotion_list_versions: { bare: 'opendesign_project_read', label: 'opendesign_project_read(action="versions", studio="motion")' },
+  openmotion_restore_version: { bare: 'opendesign_project_write', label: 'opendesign_project_write(action="restore_version", studio="motion")' },
+  openmotion_import_assets: { bare: 'opendesign_file_write', label: 'opendesign_file_write(action="import_asset", studio="motion")' },
+  openmotion_export_request: { bare: 'opendesign_studio_action', label: 'opendesign_studio_action(studio="motion", action="export")' },
+  openmotion_export_cancel: { bare: 'opendesign_job_write', label: 'opendesign_job_write(action="cancel", studio="motion")' },
+  openmotion_project_archive: { bare: 'opendesign_studio_action', label: 'opendesign_studio_action(studio="motion", action="archive")' },
+  openmotion_manage_project: { bare: 'opendesign_project_write', label: 'opendesign_project_write(studio="motion")' },
+  openmotion_list_templates: { bare: 'opendesign_catalog', label: 'opendesign_catalog(kind="templates", action="list")' },
+  openmotion_get_template: { bare: 'opendesign_catalog', label: 'opendesign_catalog(kind="templates", action="get")' },
+  openmotion_list_skills: { bare: 'opendesign_catalog', label: 'opendesign_catalog(kind="skills", action="list")' },
+  openmotion_get_skill: { bare: 'opendesign_catalog', label: 'opendesign_catalog(kind="skills", action="get")' },
+  openmotion_open_preview: { bare: 'opendesign_present', label: 'opendesign_present' },
+  openmotion_show_video: { bare: 'opendesign_show_video', label: 'opendesign_show_video' },
+  openmotion_show_templates: { bare: 'opendesign_show_templates', label: 'opendesign_show_templates' },
+  // Multimodal capabilities, assets & jobs
+  openmotion_capability_discover: { bare: 'opendesign_discover', label: 'opendesign_discover(target="capabilities")' },
+  openmotion_capability_run: { bare: 'opendesign_capability_run', label: 'opendesign_capability_run' },
+  openmotion_media_use: { bare: 'opendesign_discover', label: 'opendesign_discover / opendesign_capability_run' },
+  openmotion_asset_manage: { bare: 'opendesign_asset_read', label: 'opendesign_asset_read / opendesign_asset_write' },
+  openmotion_assets_use: { bare: 'opendesign_capability_run', label: 'opendesign_capability_run / opendesign_asset_read / opendesign_asset_write' },
+  openmotion_assets: { bare: 'opendesign_asset_read', label: 'opendesign_asset_read / opendesign_asset_write' },
+  openmotion_job_manage: { bare: 'opendesign_job_read', label: 'opendesign_job_read / opendesign_job_write' },
+};
+
+function resolveContextualKernelV2Label(tool: string, before: string, after: string): string | null {
+  if (tool === 'openmotion_design_project') {
+    const actionMatch = /^\s*\(?`?action="(export|import|open_in|open|create|get)"`?/.exec(after)
+      ?? /with `action="(export|import|open_in|open|create|get)"`/.exec(after.slice(0, 60));
+    if (actionMatch) {
+      const action = actionMatch[1];
+      if (action === 'export' || action === 'import' || action === 'open_in') {
+        return `opendesign_studio_action(studio="design", action="${action}")`;
+      }
+      if (action === 'open') return 'opendesign_present(target="artifact", studio="design")';
+      if (action === 'create') return 'opendesign_project_write(action="create", studio="design")';
+      if (action === 'get') return 'opendesign_project_read(action="get", studio="design")';
+    }
+  }
+  if (tool === 'openmotion_design_edit') {
+    const actionMatch = /^\s*\(?`?action="(read_file|write|list_versions|restore_version)"`?/.exec(after);
+    if (actionMatch) {
+      const action = actionMatch[1];
+      if (action === 'read_file') return 'opendesign_file_read(studio="design")';
+      if (action === 'write') return 'opendesign_file_write(action="write", studio="design")';
+      if (action === 'list_versions') return 'opendesign_project_read(action="versions", studio="design")';
+      if (action === 'restore_version') return 'opendesign_project_write(action="restore_version", studio="design")';
+    }
+  }
+  if (tool === 'openmotion_asset_manage') {
+    if (/\b(?:search_models|browse_models)\b|"kind":"models_(?:2d|3d)"/.test(after)) {
+      return 'opendesign_catalog(kind="models_2d"|"models_3d", action="search"|"list")';
+    }
+    if (/\bacquire_model\b/.test(after)) return 'opendesign_asset_write(action="acquire_catalog")';
+    if (/\bimport_to_project\b/.test(after)) return 'opendesign_file_write(action="import_asset", studio="motion"|"game"|"design")';
+    if (/action\s*[=:]\s*"(?:get|read|list)"/.test(after.slice(0, 80))) return 'opendesign_asset_read';
+  }
+  if (tool === 'openmotion_assets_use' || tool === 'openmotion_assets') {
+    if (/\bweb_publish\b/.test(after.slice(0, 80))) return 'opendesign_publish(target="cloud_web", action="publish")';
+    if (/\btranscript\b/.test(after.slice(0, 80))) return 'opendesign_studio_action(studio="motion", action="captions")';
+    if (/\bimport_to_project\b/.test(after.slice(0, 80))) return 'opendesign_file_write(action="import_asset", studio="motion"|"game"|"design")';
+    if (/action\s*[=:]\s*"(?:get|read|list)"/.test(after.slice(0, 80))) return 'opendesign_asset_read';
+    if (/\bgenerate\b/i.test(before.slice(-80)) || /\bgenerate\b/i.test(after.slice(0, 80)) || /codex:image-generation|submit through/i.test(before.slice(-80))) {
+      return 'opendesign_capability_run';
+    }
+  }
+  if (tool === 'openmotion_media_use') {
+    if (/\b(?:inspect|models|reference)\b/.test(after.slice(0, 80)) || /\bdiscover\b/i.test(before.slice(-60))) {
+      return 'opendesign_discover(target="providers"|"models")';
+    }
+    if (/submitted through|keeps its own reference form/i.test(before.slice(-100)) || /\b(?:generate|referenceAsset)\b/.test(after.slice(0, 100))) {
+      return 'opendesign_capability_run';
+    }
+  }
+  if (tool === 'openmotion_open_preview') {
+    if (/target\s*[=:]\s*"providers"/.test(after.slice(0, 80))) {
+      return 'opendesign_present(target="workspace_surface", surface="providers")';
+    }
+    if (/target\s*[=:]\s*"templates"/.test(after.slice(0, 80))) {
+      return 'opendesign_present(target="workspace_surface", surface="templates")';
+    }
+  }
+  return null;
+}
+
+function stripLegacyToolMappingColumn(content: string): string {
+  const lines = content.split('\n');
+  const out: string[] = [];
+  let inLegacyTable = false;
+  for (const line of lines) {
+    if (/^###\s+Tool mapping \(Kernel v2 and Legacy\)\s*$/.test(line)) {
+      out.push('### Tool mapping (Kernel v2)');
+      continue;
+    }
+    if (/^\|\s*Operation\s*\|\s*Kernel v2 \(`opendesign_\*`\)\s*\|\s*Legacy \(`openmotion_\*`\)\s*\|\s*$/.test(line)) {
+      inLegacyTable = true;
+      out.push('| Operation | Kernel v2 (`opendesign_*`) |');
+      continue;
+    }
+    if (inLegacyTable) {
+      if (line.trim().startsWith('|')) {
+        const cells = line.split('|');
+        if (cells.length >= 5) {
+          out.push(`${cells.slice(0, 3).join('|')}|`);
+          continue;
+        }
+      }
+      inLegacyTable = false;
+    }
+    out.push(line);
+  }
+  return out.join('\n');
+}
+
+export function adaptWorkflowForOpendesignKernel(content: string): string {
+  let adapted = stripLegacyToolMappingColumn(content);
+
+  // Structured JSON and parenthesized call-site rewrites preserve required Kernel v2 discriminators.
+  adapted = adapted.replace(
+    /\{"tool":"openmotion_game_create","arguments":\{(\s*\})?/g,
+    (_m, closing) => (closing
+      ? `{"tool":"opendesign_project_write","arguments":{"action":"create","studio":"game"${closing}`
+      : '{"tool":"opendesign_project_write","arguments":{"action":"create","studio":"game",'),
+  );
+  adapted = adapted.replace(
+    /\bopenmotion_game_set_status\(\s*"(building|ready|failed)"\s*\)/g,
+    'opendesign_project_write(action="set_status", studio="game", status="$1")',
+  );
+  adapted = adapted.replace(
+    /\bopenmotion_game_update_meta\(\s*/g,
+    'opendesign_project_write(action="update_meta", studio="game", ',
+  );
+  adapted = adapted.replace(
+    /`openmotion_game_trailer`\s*\(`action:\s*"start"\s*\|\s*"status"`\)/g,
+    '`opendesign_studio_action(studio="game", action="trailer")` (`params: { subAction: "start" | "status" }`)',
+  );
+  adapted = adapted.replace(
+    /\bopenmotion_game_tune\(\s*id\s*,\s*action="([^"]+)"(?:\s*,\s*([^)]*))?\)/g,
+    (_m, subAction, rest) => (rest
+      ? `opendesign_studio_action(studio="game", action="tune", projectId=id, params={subAction:"${subAction}", ${rest.trim()}})`
+      : `opendesign_studio_action(studio="game", action="tune", projectId=id, params={subAction:"${subAction}"})`),
+  );
+  adapted = adapted.replace(
+    /`openmotion_assets_use`\s+`action:"web_publish"`,\s*`targetKind:"game"`/g,
+    '`opendesign_publish(target="cloud_web", action="publish", studio="game")`',
+  );
+  adapted = adapted.replace(
+    /\bopenmotion_open_preview\(\s*\{\s*target:\s*"templates"\s*\}\s*\)/g,
+    'opendesign_present({target: "workspace_surface", surface: "templates"})',
+  );
+  adapted = adapted.replace(
+    /\bopenmotion_open_preview\(\s*target:\s*"providers"\s*,/g,
+    'opendesign_present(target: "workspace_surface", surface: "providers",',
+  );
+  adapted = adapted.replace(
+    /`openmotion_open_preview`\s*\(`target:\s*"providers"`/g,
+    '`opendesign_present` (`target: "workspace_surface", surface: "providers"`',
+  );
+  adapted = adapted.replace(
+    /\bopenmotion_open_preview\(\s*\{\s*projectId\s*\}\s*\)/g,
+    'opendesign_present({target:"artifact",studio:"motion",projectId})',
+  );
+  adapted = adapted.replace(
+    /\bopenmotion_open_preview\(\s*\{\s*action:\s*"begin"\s*,\s*projectId\s*,\s*requestId\s*,\s*([^}]+)\}\s*\)/g,
+    'opendesign_studio_action({studio:"motion",action:"work_round",projectId,requestId,params:{subAction:"begin",$1}})',
+  );
+  adapted = adapted.replace(
+    /\bopenmotion_open_preview\(\s*\{\s*action:\s*"complete_generation"\s*,\s*projectId\s*,\s*workId\s*,\s*requestId\s*,\s*([^}]+)\}\s*\)/g,
+    'opendesign_studio_action({studio:"motion",action:"work_round",projectId,requestId,params:{subAction:"complete_generation",workId,$1}})',
+  );
+  adapted = adapted.replace(
+    /\bopenmotion_open_preview\(\s*\{\s*action:\s*"record_display"\s*,\s*projectId\s*,\s*requestId\s*,\s*presentation\s*,\s*display:\s*(\{[^}]+\})\s*\}\s*\)/g,
+    'opendesign_studio_action({studio:"motion",action:"work_round",projectId,requestId,params:{subAction:"record_display",presentation,display:$1}})',
+  );
+  adapted = adapted.replace(
+    /\bopenmotion_get_project\(\s*\{\s*projectId\s*,\s*file:\s*\{\s*path\s*,\s*offset\s*,\s*length\s*\}\s*,\s*expectedRevision\s*\}\s*\)/g,
+    'opendesign_file_read({studio:"motion",projectId,path,offset,length})',
+  );
+  adapted = adapted.replace(
+    /\bopenmotion_get_project\(\s*\{/g,
+    'opendesign_project_read({action:"get",studio:"motion",',
+  );
+  adapted = adapted.replace(
+    /\bopenmotion_import_assets\(\s*\{\s*projectId\s*,\s*requestId\s*,\s*items:/g,
+    'opendesign_file_write({action:"import_asset",studio:"motion",projectId,requestId,expectedRevision,expectedVersionId,items:',
+  );
+  adapted = adapted.replace(
+    /\bopenmotion_import_assets\(\s*\{/g,
+    'opendesign_file_write({action:"import_asset",studio:"motion",',
+  );
+  adapted = adapted.replace(
+    /\bopenmotion_edit_project\(\s*\{/g,
+    'opendesign_file_write({action:"write",studio:"motion",',
+  );
+  adapted = adapted.replace(
+    /\bopenmotion_list_versions\(\s*\{/g,
+    'opendesign_project_read({action:"versions",studio:"motion",',
+  );
+  adapted = adapted.replace(
+    /\bopenmotion_export_request\(\s*\{\s*projectId\s*,\s*(workId\s*,\s*)?requestId\s*,\s*([^}]+)\}\s*\)/g,
+    (_m, workIdPart, rest) => `opendesign_studio_action({studio:"motion",action:"export",projectId,requestId,params:{subAction:"request",${workIdPart ? 'workId,' : ''}${rest}}})`,
+  );
+  adapted = adapted.replace(
+    /\bopenmotion_export_cancel\(\s*\{/g,
+    'opendesign_job_write({action:"cancel",studio:"motion",',
+  );
+  adapted = adapted.replace(
+    /\bopenmotion_assets_use\(\s*\{\s*action:\s*"transcript"\s*,\s*transcript:\s*\{\s*command:\s*"([^"]+)"\s*,\s*projectId\s*,\s*([^}]+)\}\s*\}\s*\)/g,
+    'opendesign_studio_action({studio:"motion",action:"captions",projectId,params:{command:"$1",$2}})',
+  );
+  adapted = adapted.replace(
+    /\bopenmotion_asset_manage\(\s*action="import"\s*,/g,
+    'opendesign_asset_write(action="import",',
+  );
+  adapted = adapted.replace(
+    /\bopenmotion_job_manage\(\s*action="(cancel|retry_save|resume)"/g,
+    'opendesign_job_write(action="$1"',
+  );
+  adapted = adapted.replace(
+    /\bopenmotion_capability_discover\(\s*/g,
+    'opendesign_discover(target="capabilities", ',
+  );
+  adapted = adapted.replace(
+    /\bopenmotion_media_use\(\s*action:\s*"inspect"\s*,\s*/g,
+    'opendesign_discover(target="providers", ',
+  );
+  // Media jobs guide: strip legacy action discriminators on opendesign_capability_run and obsolete openmotion_assets fallback prose.
+  adapted = adapted.replace(
+    /`openmotion_capability_run`\s*\(`action:\s*"run"`,\s*/g,
+    '`opendesign_capability_run` (',
+  );
+  adapted = adapted.replace(
+    /If only `openmotion_assets` is exposed, use its compatible asset actions; it has no `read`, so inspect adopted local files with `ffprobe`, extracted frames and available playback tools\./g,
+    'In Kernel v2, use `opendesign_asset_read` / `opendesign_asset_write` for library assets and `opendesign_capability_run` for generation.',
+  );
+  adapted = adapted.replace(
+    /Submit `action: "generate"` with a deterministic `requestId`/g,
+    'Submit `opendesign_capability_run` with a deterministic `requestId`',
+  );
+  // Provider request templates target opendesign_capability_run in Kernel v2 (which forbids an "action" property).
+  adapted = adapted.replace(
+    /(These are |Its request templates are )`openmotion_assets_use`( arguments)/g,
+    '$1`opendesign_capability_run`$2',
+  );
+  // Adapt legacy action-discriminated JSON argument templates across all provider and studio guides.
+  adapted = adapted.replace(/\{"action":"generate",(?="requestId":)/g, '{');
+  adapted = adapted.replace(/\{"action":"models",/g, '{"target":"models",');
+  adapted = adapted.replace(/\{"action":"inspect",/g, '{"target":"providers",');
+  adapted = adapted.replace(
+    /\{"action":"transcript","transcript":\{"command":"models"\}\}/g,
+    '{"target":"capabilities","action":"list","modality":"audio"}',
+  );
+  adapted = adapted.replace(
+    /\{"action":"transcript","transcript":\{"command":"submit",([^\n]+)\}\}/g,
+    '{"capabilityId":"asr-transcribe",$1}',
+  );
+  adapted = adapted.replace(/\{"action":"search_models",/g, '{"kind":"models_3d","action":"search",');
+  adapted = adapted.replace(
+    /\{"action":"browse_models","conversationId":"[^"]+",/g,
+    '{"kind":"models_3d","action":"list",',
+  );
+  adapted = adapted.replace(/\{"action":"browse_models",/g, '{"kind":"models_3d","action":"list",');
+  adapted = adapted.replace(
+    /then call `\{"action":"acquire_model","conversationId":"<conversation UUID>","id":"<selected result ID>"\}`/g,
+    'then call `opendesign_asset_write(action="acquire_catalog", catalogId="<selected result ID>", dimension="2d"|"3d")`',
+  );
+
+  adapted = adapted.replace(/\b(?:openmotion|opengame):\/\//g, 'opendesign://');
+  adapted = adapted.replace(/\bopenmotion_(?:[a-z0-9_]+_)?\*/g, 'opendesign_*');
+  adapted = adapted.replace(/\b(openmotion_[a-z0-9_]+)\b/g, (match, _g1, offset: number, source: string) => {
+    const mapped = LEGACY_TO_KERNEL_V2_TOOLS[match];
+    if (!mapped) throw new Error(`Unmapped legacy workflow tool for opendesign_v2: ${match}`);
+    const prev = offset > 0 ? source[offset - 1] : '';
+    const next = source[offset + match.length] ?? '';
+    if (next === '(' || prev === '"' || prev === "'" || next === '"' || next === "'") return mapped.bare;
+    const before = source.slice(Math.max(0, offset - 120), offset);
+    const after = source.slice(offset + match.length, offset + match.length + 160);
+    return resolveContextualKernelV2Label(match, before, after) ?? mapped.label;
+  });
+  return adapted;
+}
 
 export function workflowResources(scheme: WorkflowUriScheme = 'openmotion') {
   const brandTitle = scheme === 'opendesign' ? 'OpenDesign' : scheme === 'opengame' ? 'OpenGame' : 'OpenMotion';
@@ -224,12 +533,15 @@ export async function readWorkflowResource(uri: unknown, dataDirectory: string) 
     if (phase1WorkflowNames.includes(resolvedWorkflow)) {
       const baseDoc = await getWorkflow(section, resolvedWorkflow);
       if (scheme === 'opendesign') {
-        const kernelBridge = 'Kernel v2 session: use the 15 opendesign_* tools from opendesign://workflow/<domain>/start rather than legacy openmotion_* names referenced in shared craft guides.';
+        const adaptedContent = adaptWorkflowForOpendesignKernel(baseDoc.content);
+        const kernelBridge = 'Kernel v2 session: use the 15 opendesign_* tools from opendesign://workflow/<domain>/start; tool names and URIs in this guide are adapted for opendesign_v2.';
         return {
           uri,
           mimeType: 'application/json',
           text: JSON.stringify({
             ...baseDoc,
+            content: adaptedContent,
+            contentHash: createHash('sha256').update(adaptedContent).digest('hex'),
             toolSurface: 'opendesign_v2',
             workflows: [...phase1WorkflowNames, 'motion'],
             readNext: `${kernelBridge} ${baseDoc.readNext}`,

@@ -25,7 +25,7 @@ it('admits Studio views and generations, splits real provider:model keys and lea
   pages.reportAssetGenerationSubmit('audio', 'success', 0, false, { studio: 'sound', scene: 'sfx', model: 'fal:fal-ai/elevenlabs/sound-effects/v2', capabilityId: 'invalid cap id!' });
   pages.reportAssetGenerationSubmit('image', 'failure', 0, false);
   explore.reportCreativeClick('creative_studio', 'studio_bar', 'scene_tab', { studio: 'design', scene: 'image-edit', model: null });
-  expect(of('page_view')[0].properties).toMatchObject({ page_name: 'creative_studio', studio_id: 'cinema', scene_id: 'text-to-video', landing: true });
+  expect(of('page_view')[0].properties).toMatchObject({ page_name: 'creative_studio', studio_id: 'cinema', scene_id: 'text-to-video', landing: true, nav_layout: 'sidebar' });
   expect(of('page_view')[0].properties).not.toHaveProperty('model_id');
   expect(of('page_view')[0].properties).not.toHaveProperty('model_provider');
   expect(of('asset_generation_submit_result').map(row => row.properties)).toEqual([

@@ -1,8 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { Phase1Service } from '../phase1.ts';
 import { pluginRoot } from '../hyperframes.ts';
 import {
@@ -18,10 +19,44 @@ import {
 } from '../shared/super-agent.ts';
 import { SuperAgentConversations, extractActionCardFromTool } from '../gateway/super-agent.ts';
 import { resolveAcpModelAndEffort, runAcpAdapter, runAgyPrintStreamAdapter, type ProviderAdapterCallbacks } from '../gateway/super-agent-adapters.ts';
-import { AssetAgentRpc, classifyAgentCloseError } from '../gateway/asset-chat.ts';
+import { AgentConnectionClosedError, AssetAgentRpc, classifyAgentCloseError } from '../gateway/asset-chat.ts';
+import { apply as installDeepSeekToolArgumentRecovery } from '../gateway/dsh-tool-argument-recovery.mjs';
 import { superAgentError, superAgentErrorAttribution } from '../tracking/tool-fields.ts';
 import { agentSupportsOpenMotionTools, localAgents } from '../shared/local-agents.ts';
 import { fixture } from './fixtures.ts';
+
+test('DeepSeek recovers a malformed tool-call model step once per turn and leaves other failures alone', () => {
+  type RequestFailure = {
+    agent: { session: object };
+    turn: number;
+    failure: { code: string; message: string };
+    signal: AbortSignal;
+  };
+  let onError!: (request: RequestFailure, next: () => undefined) => { kind: string } | undefined;
+  installDeepSeekToolArgumentRecovery({
+    on(event: string, listener: typeof onError) {
+      assert.equal(event, 'agent/request-error');
+      onError = listener;
+    },
+  });
+  const request = {
+    agent: { session: {} },
+    turn: 1,
+    signal: new AbortController().signal,
+    failure: { code: 'MALFORMED_RESPONSE', message: 'DeepSeek Messages stream: tool input is invalid JSON' },
+  };
+  const next = () => undefined;
+  assert.equal(onError({ ...request, signal: AbortSignal.abort() }, next), undefined);
+  assert.equal(onError({ ...request, failure: { ...request.failure, code: 'MISSING_CREDENTIAL' } }, next), undefined);
+  assert.equal(onError({ ...request, failure: { ...request.failure, message: 'DeepSeek Messages stream: invalid block index' } }, next), undefined);
+  assert.deepEqual(onError(request, next), { kind: 'retry' });
+  assert.equal(onError(request, next), undefined);
+  assert.deepEqual(onError({
+    ...request,
+    turn: 2,
+    failure: { ...request.failure, message: 'Tool call "read_file": Expected property name in JSON at position 1 (line 1 column 2)' },
+  }, next), { kind: 'retry' });
+});
 
 function fakePhase1(store: any) {
   return new Phase1Service(store, pluginRoot, {
@@ -173,6 +208,60 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
     assert.equal(finished[0].args?.entry, 'agent_media_signed_out');
   } finally {
     await rm(scriptDir, { recursive: true, force: true });
+  }
+});
+
+test('runAcpAdapter passes a readable DeepSeek recovery overlay and removes its directory afterwards', async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'openmotion-dsh-acp-fixture-'));
+  try {
+    const cli = path.join(dir, 'mock-dsh.mjs');
+    await writeFile(cli, `#!/usr/bin/env node
+import { appendFileSync, readFileSync } from 'node:fs';
+import readline from 'node:readline';
+const argv = process.argv.slice(2);
+const index = argv.indexOf('--patch');
+const patch = index === -1 ? null : JSON.parse(readFileSync(argv[index + 1], 'utf8'));
+appendFileSync('launch.jsonl', JSON.stringify({ argv, patch }) + '\\n');
+const results = {
+  initialize: { protocolVersion: 1, agentCapabilities: {} },
+  'session/new': { sessionId: 'dsh-fixture' },
+  'session/prompt': { stopReason: 'end_turn' },
+};
+for await (const line of readline.createInterface({ input: process.stdin })) {
+  const msg = JSON.parse(line);
+  if (msg.id !== undefined) console.log(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: results[msg.method] ?? {} }));
+}
+`, { mode: 0o755 });
+    const bin = process.platform === 'win32' ? path.join(dir, 'dsh.cmd') : cli;
+    if (process.platform === 'win32') {
+      await writeFile(bin, `@"${process.execPath}" "%~dp0mock-dsh.mjs" %*\r\n`);
+    }
+    const noop = () => {};
+    await runAcpAdapter({
+      agentDef: localAgents.find(agent => agent.id === 'deepseek-harness')!,
+      bin,
+      cwd: dir,
+      prompt: 'Read the fixture',
+      permissionMode: 'auto',
+      mcpServers: [],
+      signal: AbortSignal.timeout(10_000),
+      callbacks: {
+        onThreadId: noop, onStatus: noop, onReasoningDelta: noop, onReasoningComplete: noop,
+        onMessageDelta: noop, onMessageComplete: noop, onToolStarted: noop, onToolUpdated: noop,
+        onToolFinished: noop, onPlanUpdate: noop, onUsageUpdate: noop, onApprovalRequest: async () => true,
+      },
+    });
+    const launches = (await readFile(path.join(dir, 'launch.jsonl'), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+    assert.equal(launches.length, 1);
+    const { argv, patch } = launches[0];
+    assert.deepEqual(argv.slice(0, 3), ['--profile', 'acp', '--patch']);
+    assert.equal(argv.length, 4);
+    const modulePath = fileURLToPath(new URL('../gateway/dsh-tool-argument-recovery.mjs', import.meta.url));
+    assert.deepEqual(patch, [{ insert: [{ id: 'openmotion-tool-argument-recovery', name: modulePath }] }]);
+    assert.ok((await stat(modulePath)).isFile());
+    await assert.rejects(stat(path.dirname(argv[3])), { code: 'ENOENT' });
+  } finally {
+    await rm(dir, { recursive: true, force: true });
   }
 });
 
@@ -782,6 +871,82 @@ test('resolveAcpModelAndEffort flattens grouped ACP configOptions and maps effor
   );
 });
 
+test('DeepSeek sends a prompt only after ACP confirms the advertised account route', async t => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'openmotion-dsh-selection-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const fixturePath = path.join(directory, 'dsh.mjs');
+  const official = '["deepseek-official","deepseek-flash"]';
+  const account = '["deepseek-account","deepseek-flash"]';
+  await writeFile(fixturePath, `
+import fs from 'node:fs';
+import readline from 'node:readline';
+const [, , mode, trace] = process.argv;
+const official = ${JSON.stringify(official)};
+const account = ${JSON.stringify(account)};
+const state = currentValue => [{ id: 'model', category: 'model', currentValue, options: [
+  { group: 'deepseek-official', options: [{ value: official }] },
+  { group: 'deepseek-account', options: [{ value: account }] },
+] }];
+readline.createInterface({ input: process.stdin }).on('line', line => {
+  const { id, method, params } = JSON.parse(line);
+  fs.appendFileSync(trace, JSON.stringify({ method, value: params?.value }) + '\\n');
+  let result = {};
+  if (method === 'session/new') result = { sessionId: 'fixture', configOptions: state(official) };
+  if (method === 'session/set_config_option') {
+    if (mode === 'rejected') {
+      console.log(JSON.stringify({ jsonrpc: '2.0', id, error: { code: -32602, message: 'Selection rejected' } }));
+      return;
+    }
+    if (mode !== 'missing-confirmation') result = { configOptions: state(mode === 'accepted' ? params.value : official) };
+  }
+  if (method === 'session/prompt') result = { stopReason: 'end_turn' };
+  console.log(JSON.stringify({ jsonrpc: '2.0', id, result }));
+});
+`, 'utf8');
+  const definition = localAgents.find(agent => agent.id === 'deepseek-harness')!;
+  const noop = () => {};
+  const settings = [
+    { mode: 'accepted', requested: 'deepseek-account/deepseek-flash', sentSelection: true, sentPrompt: true },
+    { mode: 'rejected', requested: 'deepseek-account/deepseek-flash', sentSelection: true, sentPrompt: false },
+    { mode: 'wrong-route', requested: 'deepseek-account/deepseek-flash', sentSelection: true, sentPrompt: false },
+    { mode: 'missing-confirmation', requested: 'deepseek-account/deepseek-flash', sentSelection: true, sentPrompt: false },
+    { mode: 'ambiguous', requested: 'deepseek-flash', sentSelection: false, sentPrompt: false },
+  ];
+  for (const { mode, requested, sentSelection, sentPrompt } of settings) {
+    const tracePath = path.join(directory, mode + '.jsonl');
+    const resolved: string[] = [];
+    const run = runAcpAdapter({
+      agentDef: {
+        ...definition,
+        acpArgs: [fixturePath, mode, tracePath],
+        acpFallbacks: [[fixturePath, 'unexpected-fallback', tracePath]],
+      },
+      bin: process.execPath,
+      cwd: directory,
+      model: requested,
+      prompt: 'Create a game',
+      permissionMode: 'auto',
+      mcpServers: [],
+      signal: AbortSignal.timeout(5_000),
+      callbacks: {
+        onThreadId: noop, onModelResolved: id => { resolved.push(id); },
+        onStatus: noop, onTitleSuggested: noop, onReasoningDelta: noop, onReasoningComplete: noop,
+        onMessageDelta: noop, onMessageComplete: noop, onToolStarted: noop, onToolUpdated: noop,
+        onToolFinished: noop, onPlanUpdate: noop, onUsageUpdate: noop, onApprovalRequest: async () => true,
+      },
+    });
+    if (sentPrompt) await run;
+    else await assert.rejects(run, /did not confirm the selected model/, mode);
+    const trace = (await readFile(tracePath, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+    assert.deepEqual(trace, [
+      { method: 'initialize' }, { method: 'session/new' },
+      ...(sentSelection ? [{ method: 'session/set_config_option', value: account }] : []),
+      ...(sentPrompt ? [{ method: 'session/prompt' }] : []),
+    ], mode);
+    assert.deepEqual(resolved, sentPrompt ? ['deepseek-account/deepseek-flash'] : [], mode);
+  }
+});
+
 test('SuperAgentConversations forwards model and reasoning to Claude, Codex turn/start, and ACP re-resolved configOptions', () => fixture(async store => {
   let capturedClaudeModel: string | undefined;
   let capturedClaudeReasoning: string | undefined;
@@ -880,6 +1045,12 @@ test('AssetAgentRpc classifies spawn failures, exit codes, and private stderr wi
   // Real spawned child process: stderr flush on immediate non-zero exit must classify safely and never leak raw stderr.
   const tempDir = await mkdtemp(path.join(os.tmpdir(), 'openmotion-rpc-close-'));
   try {
+    const { promise: closed, resolve: reportClose } = Promise.withResolvers<Error>();
+    const rpc = new AssetAgentRpc(process.execPath, tempDir, () => {}, reportClose, ['-e', 'process.exit(0);']);
+    const closeError = await closed;
+    assert.ok(closeError instanceof AgentConnectionClosedError);
+    await assert.rejects(rpc.request('thread/start', {}), error => error === closeError);
+
     const authCloseErr = await new Promise<Error>(resolve => {
       new AssetAgentRpc(
         process.execPath,

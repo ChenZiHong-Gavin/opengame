@@ -3,11 +3,10 @@
  * the two never drift. `aria-label` is required for screen readers.
  */
 
-import { forwardRef } from "react";
 import type { ReactNode } from "react";
 import { buttonClasses, type ButtonBaseProps, type ButtonSize } from "./button.js";
 
-interface IconButtonProps extends ButtonBaseProps {
+export interface IconButtonProps extends ButtonBaseProps {
   icon: ReactNode;
   "aria-label": string;
 }
@@ -19,21 +18,27 @@ const iconSizeStyles: Record<ButtonSize, string> = {
   lg: "size-ctl-lg rounded-md",
 };
 
-export const IconButton = forwardRef<HTMLButtonElement, IconButtonProps>(
-  ({ icon, size = "md", variant = "ghost", className, disabled, ...props }, ref) => {
-    const classes = buttonClasses(variant, iconSizeStyles[size], className);
-    return (
-      <button
-        ref={ref}
-        disabled={disabled}
-        aria-disabled={disabled || undefined}
-        className={classes}
-        {...props}
-        data-odui-component="icon-button"
-      >
-        {icon}
-      </button>
-    );
-  },
-);
-IconButton.displayName = "IconButton";
+export function IconButton({
+  icon,
+  size = "md",
+  variant = "ghost",
+  className,
+  disabled,
+  ref,
+  ...props
+}: IconButtonProps) {
+  const classes = buttonClasses(variant, iconSizeStyles[size], className);
+  return (
+    <button
+      ref={ref}
+      data-slot="icon-button"
+      disabled={disabled}
+      aria-disabled={disabled || undefined}
+      className={classes}
+      {...props}
+      data-odui-component="icon-button"
+    >
+      {icon}
+    </button>
+  );
+}

@@ -7,8 +7,17 @@ import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL, fileURLToPath } from 'node:url';
-import { ensureNativeRuntime, nativeConfiguration, nativeRuntimeStatus, requireNativeRuntime, startNativePreparation } from '../scripts/npm-runtime.mjs';
-import { download, runFile, sha256, writeJSON, withCacheLock } from '../scripts/runtime-assets.mjs';
+import {
+  clearNativeRuntimeProbeCache,
+  ensureNativeRuntime,
+  markNativeComponentFailed,
+  nativeConfiguration,
+  nativeRuntimeStatus,
+  requireNativeRuntime,
+  resetNativeRuntimeCachesForTest,
+  startNativePreparation,
+} from '../scripts/npm-runtime.mjs';
+import { download, removeWithRetry, renameWithRetry, runFile, sha256, writeJSON, withCacheLock } from '../scripts/runtime-assets.mjs';
 import { nativeRouteCapability } from '../shared/native-runtime.ts';
 import { transport } from './http.ts';
 import { WorkspaceStore } from '../workspace.ts';
@@ -191,7 +200,8 @@ test('a stalled response body is aborted by the idle timer and retries stay boun
     error => error.name === 'TimeoutError' && /no progress/.test(error.message));
   assert.equal(attempts, 3);
   assert.equal(aborts, 3);
-  await assert.rejects(readFile(filename + '.part'), { code: 'ENOENT' });
+  // Transient timeout retains the partial file so a subsequent retry can resume via HTTP Range.
+  assert.equal((await readFile(filename + '.part')).length, 50);
 });
 
 test('exhausted timeout retries remain actionable and successful components are reused', { skip: process.platform === 'win32' }, async t => {
@@ -288,16 +298,26 @@ test('an unreadable component state is reported without blocking basic service h
 });
 
 test('requireNativeRuntime supports bounded preparation wait, fails fast on failed components, and honors abort signal', { skip: process.platform === 'win32', timeout: 20_000 }, async t => {
+  const origDisableFallback = process.env.OPENMOTION_DISABLE_SYSTEM_FFMPEG_FALLBACK;
+  process.env.OPENMOTION_DISABLE_SYSTEM_FFMPEG_FALLBACK = '1';
+  resetNativeRuntimeCachesForTest();
+  t.after(() => {
+    if (origDisableFallback === undefined) delete process.env.OPENMOTION_DISABLE_SYSTEM_FFMPEG_FALLBACK;
+    else process.env.OPENMOTION_DISABLE_SYSTEM_FFMPEG_FALLBACK = origDisableFallback;
+    resetNativeRuntimeCachesForTest();
+  });
   const { root, assets } = await fixture(t);
   const native = await nativeConfiguration(root);
   await mkdir(native.cache, { recursive: true });
 
-  // 1. Fail fast when a required media component is already in `failed` stage (do not burn waitMs).
+  // 1. Fail fast when a required media component is already in `failed` stage inside its retry backoff (do not burn waitMs).
   await writeJSON(path.join(native.cache, 'ffmpeg-' + assets.ffmpeg.sha256 + '.status.json'), {
     pid: 2147483647,
     stage: 'failed',
     errorCode: 'download',
     error: 'simulated download error',
+    retryable: true,
+    nextRetryAt: Date.now() + 60_000,
   });
   const failStart = Date.now();
   await assert.rejects(
@@ -354,4 +374,481 @@ test('requireNativeRuntime supports bounded preparation wait, fails fast on fail
     if (origFfmpeg === undefined) delete process.env.HYPERFRAMES_FFMPEG_PATH; else process.env.HYPERFRAMES_FFMPEG_PATH = origFfmpeg;
     if (origBrowser === undefined) delete process.env.HYPERFRAMES_BROWSER_PATH; else process.env.HYPERFRAMES_BROWSER_PATH = origBrowser;
   }
+});
+
+test('download resumes partial transfers via HTTP Range and falls back across HTTPS mirrors', async t => {
+  const { directory, assets } = await fixture(t);
+  const bytes = await readFile(new URL(assets.browser.url));
+  const split = Math.floor(bytes.length / 2);
+  const seenUrls: string[] = [];
+  const seenRanges: Array<string | null> = [];
+  let mirrorHits = 0;
+
+  t.mock.method(globalThis, 'fetch', async (url: URL, init?: RequestInit) => {
+    const href = String(url);
+    seenUrls.push(href);
+    const range = new Headers(init?.headers).get('range');
+    seenRanges.push(range);
+    if (href.startsWith('https://mirror.invalid/')) {
+      mirrorHits++;
+      return new Response('mirror down', { status: 404 });
+    }
+    if (!range) {
+      let sent = false;
+      return new Response(new ReadableStream({
+        async pull(controller) {
+          if (!sent) {
+            sent = true;
+            controller.enqueue(bytes.subarray(0, split));
+            return;
+          }
+          await delay(30);
+          controller.error(Object.assign(new TypeError('network reset'), { cause: { code: 'ECONNRESET' } }));
+        },
+      }), { status: 200, headers: { 'content-length': String(bytes.length) } });
+    }
+    assert.equal(range, `bytes=${split}-`);
+    return new Response(bytes.subarray(split), {
+      status: 206,
+      headers: {
+        'content-length': String(bytes.length - split),
+        'content-range': `bytes ${split}-${bytes.length - 1}/${bytes.length}`,
+      },
+    });
+  });
+
+  const filename = path.join(directory, 'resumed.tar.gz');
+  await download({
+    ...assets.browser,
+    url: 'https://primary.invalid/browser.tar.gz',
+    mirrors: ['https://mirror.invalid/browser.tar.gz'],
+  }, filename);
+  assert.equal(mirrorHits, 1);
+  assert.equal(await sha256(filename), assets.browser.sha256);
+  assert(seenRanges.includes(`bytes=${split}-`));
+  assert(seenUrls.some(u => u.startsWith('https://primary.invalid/')));
+});
+
+test('failed managed component auto-retries after backoff and recovers corrupt ready.json and fake ready', { skip: process.platform === 'win32', timeout: 20_000 }, async t => {
+  const origDisableFallback = process.env.OPENMOTION_DISABLE_SYSTEM_FFMPEG_FALLBACK;
+  const origBaseMs = process.env.OPENMOTION_NATIVE_RETRY_BASE_MS;
+  process.env.OPENMOTION_DISABLE_SYSTEM_FFMPEG_FALLBACK = '1';
+  process.env.OPENMOTION_NATIVE_RETRY_BASE_MS = '25';
+  resetNativeRuntimeCachesForTest();
+  t.after(() => {
+    if (origDisableFallback === undefined) delete process.env.OPENMOTION_DISABLE_SYSTEM_FFMPEG_FALLBACK;
+    else process.env.OPENMOTION_DISABLE_SYSTEM_FFMPEG_FALLBACK = origDisableFallback;
+    if (origBaseMs === undefined) delete process.env.OPENMOTION_NATIVE_RETRY_BASE_MS;
+    else process.env.OPENMOTION_NATIVE_RETRY_BASE_MS = origBaseMs;
+    resetNativeRuntimeCachesForTest();
+  });
+
+  const { root, assets, waitForPreparation } = await fixture(t);
+  await ensureNativeRuntime(root, ['ffmpeg', 'ffprobe']);
+  const native = await nativeConfiguration(root);
+  const ffmpegDir = path.join(native.cache, 'ffmpeg-' + assets.ffmpeg.sha256);
+
+  // 1. Corrupt ready.json is treated as unready (never crashes status) and recovers cleanly.
+  await writeFile(path.join(ffmpegDir, 'ready.json'), '{corrupt');
+  assert.equal((await nativeRuntimeStatus(root, ['ffmpeg', 'ffprobe'])).capabilities.media, false);
+
+  // 2. markNativeComponentFailed invalidates fake ready and sets retryable backoff metadata.
+  await writeFile(path.join(ffmpegDir, 'ready.json'), JSON.stringify({ sha256: assets.ffmpeg.sha256 }));
+  await markNativeComponentFailed(root, 'ffmpeg', { errorCode: 'execution', error: 'broken binary' });
+  const failedStatus = await nativeRuntimeStatus(root, ['ffmpeg', 'ffprobe']);
+  const failedComp = failedStatus.components.find((c: any) => c.id === 'ffmpeg');
+  assert.equal(failedComp?.stage, 'failed');
+  assert.equal(failedComp?.errorCode, 'execution');
+  assert.equal(failedComp?.retryable, true);
+  assert.equal(typeof failedComp?.nextRetryAt, 'number');
+
+  // 3. Once nextRetryAt passes, startNativePreparation(root, false) auto-retries without manual retry=true.
+  await delay(40);
+  await startNativePreparation(root, false, ['ffmpeg', 'ffprobe']);
+  await waitForPreparation();
+  assert.equal((await nativeRuntimeStatus(root, ['ffmpeg', 'ffprobe'])).capabilities.media, true);
+});
+
+test('managed runtime falls back to verified system ffmpeg/ffprobe and supports hot recheck via /motion-api/runtime', { skip: process.platform === 'win32' }, async t => {
+  const { directory, root, assets } = await fixture(t);
+  const binDir = path.join(directory, 'sys-bin');
+  await mkdir(binDir, { recursive: true });
+  for (const tool of ['ffmpeg', 'ffprobe']) {
+    const target = path.join(binDir, tool);
+    await writeFile(target, '#!/bin/sh\necho system-tool\n');
+    await chmod(target, 0o755);
+  }
+  const origPath = process.env.PATH;
+  const origSkipCommon = process.env.OPENMOTION_SKIP_COMMON_BIN_DIRS;
+  process.env.PATH = binDir;
+  process.env.OPENMOTION_SKIP_COMMON_BIN_DIRS = '1';
+  resetNativeRuntimeCachesForTest();
+  t.after(() => {
+    if (origPath === undefined) delete process.env.PATH; else process.env.PATH = origPath;
+    if (origSkipCommon === undefined) delete process.env.OPENMOTION_SKIP_COMMON_BIN_DIRS;
+    else process.env.OPENMOTION_SKIP_COMMON_BIN_DIRS = origSkipCommon;
+    resetNativeRuntimeCachesForTest();
+  });
+
+  // Mark managed ffmpeg as failed, yet verified system ffmpeg+ffprobe satisfies media capability immediately.
+  const native = await nativeConfiguration(root);
+  await mkdir(native.cache, { recursive: true });
+  await writeJSON(path.join(native.cache, 'ffmpeg-' + assets.ffmpeg.sha256 + '.status.json'), {
+    pid: 2147483647, stage: 'failed', errorCode: 'download', error: 'offline', retryable: false, nextRetryAt: null,
+  });
+  const status = await nativeRuntimeStatus(root, ['ffmpeg', 'ffprobe']);
+  assert.equal(status.capabilities.media, true);
+  assert.equal(status.mediaSource, 'system');
+  // Auto-managed renderer env vars must point to the verified system binaries while managed media is unready.
+  assert.equal(process.env.HYPERFRAMES_FFMPEG_PATH, path.join(binDir, 'ffmpeg'));
+  assert.equal(process.env.HYPERFRAMES_FFPROBE_PATH, path.join(binDir, 'ffprobe'));
+  await requireNativeRuntime(root, 'media', { waitMs: 0 });
+
+  // Remove system tools and verify POST /motion-api/runtime { recheck: true } hot-clears probe cache.
+  await rm(path.join(binDir, 'ffprobe'), { force: true });
+  const store = new WorkspaceStore(path.join(directory, 'data-recheck'));
+  const request = transport(store, { nativeRoot: root, runtimeRoot: root, studio: { alive: () => true } as any });
+  const res = await request('/motion-api/runtime', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ recheck: true }),
+  });
+  assert.equal(res.status, 200);
+  const updated = await res.json();
+  assert.equal(updated.capabilities.media, false);
+  assert.equal(process.env.HYPERFRAMES_FFMPEG_PATH, native.paths.HYPERFRAMES_FFMPEG_PATH);
+  assert.equal(process.env.HYPERFRAMES_FFPROBE_PATH, native.paths.HYPERFRAMES_FFPROBE_PATH);
+  clearNativeRuntimeProbeCache();
+});
+
+test('Desktop mode activates managed configuration from runtime-lock.json without .npm-install.json', async t => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'motion-desktop-managed-'));
+  const origDesktop = process.env.MOTION_DESKTOP_APP;
+  const origCache = process.env.MOTION_DESKTOP_NATIVE_CACHE_DIR;
+  t.after(async () => {
+    if (origDesktop === undefined) delete process.env.MOTION_DESKTOP_APP; else process.env.MOTION_DESKTOP_APP = origDesktop;
+    if (origCache === undefined) delete process.env.MOTION_DESKTOP_NATIVE_CACHE_DIR; else process.env.MOTION_DESKTOP_NATIVE_CACHE_DIR = origCache;
+    await rm(directory, { recursive: true, force: true });
+  });
+
+  const root = path.join(directory, 'app');
+  await mkdir(path.join(root, 'scripts'), { recursive: true });
+  await writeJSON(path.join(root, 'scripts/runtime-lock.json'), {
+    targets: {
+      fixture: {
+        platform: process.platform,
+        arch: process.arch,
+        browser: { url: 'https://example.invalid/browser.zip', sha256: '1'.repeat(64), executable: 'browser' },
+        ffmpeg: { url: 'https://example.invalid/ffmpeg.zip', sha256: '2'.repeat(64), executable: 'ffmpeg' },
+        ffprobe: { url: 'https://example.invalid/ffprobe.zip', sha256: '3'.repeat(64), executable: 'ffprobe' },
+      },
+    },
+  });
+  process.env.MOTION_DESKTOP_APP = '1';
+  process.env.MOTION_DESKTOP_NATIVE_CACHE_DIR = path.join(directory, 'desktop-cache');
+
+  const native = await nativeConfiguration(root);
+  assert(native);
+  assert.equal(native.managedOrigin, 'desktop');
+  assert.equal(native.config.cacheDirectory, path.join(directory, 'desktop-cache'));
+});
+
+test('claimed auto-retries preserve attempt count and stop retrying repeated integrity failures', { skip: process.platform === 'win32', timeout: 20_000 }, async t => {
+  const { directory, root, assets } = await fixture(t);
+  const native = await nativeConfiguration(root);
+  assert(native);
+  // Corrupt the local archive so checksum verification always fails with errorCode='integrity'.
+  await writeFile(new URL(assets.ffmpeg.url), 'corrupted-archive');
+
+  await assert.rejects(ensureNativeRuntime(root, ['ffmpeg']), /SHA256/);
+  const statusPath = path.join(native.cache, 'ffmpeg-' + assets.ffmpeg.sha256 + '.status.json');
+  const firstFailure = JSON.parse(await readFile(statusPath, 'utf8'));
+  assert.equal(firstFailure.stage, 'failed');
+  assert.equal(firstFailure.errorCode, 'integrity');
+  assert.equal(firstFailure.attempts, 1);
+  assert.equal(firstFailure.retryable, true);
+  assert.equal(typeof firstFailure.nextRetryAt, 'number');
+
+  // Make the first failure due for automatic retry, then let startNativePreparation claim and spawn the worker.
+  await writeJSON(statusPath, { ...firstFailure, nextRetryAt: Date.now() - 1_000 });
+  const beforeSecond = Date.now();
+  await startNativePreparation(root, false, ['ffmpeg']);
+
+  let secondFailure: any = null;
+  const deadline = Date.now() + 10_000;
+  while (Date.now() < deadline) {
+    const current = JSON.parse(await readFile(statusPath, 'utf8'));
+    if (current.stage === 'failed' && current.failedAt >= beforeSecond) {
+      secondFailure = current;
+      break;
+    }
+    await delay(25);
+  }
+  assert(secondFailure, 'Expected auto-retried detached worker to record a second failure');
+  assert.equal(secondFailure.errorCode, 'integrity');
+  assert.equal(secondFailure.attempts, 2);
+  assert.equal(secondFailure.retryable, false);
+  assert.equal(secondFailure.nextRetryAt, null);
+});
+
+test('requireNativeRuntime honors retryScope and caches negative system media discovery until cleared', { skip: process.platform === 'win32' }, async t => {
+  const { directory, root, assets } = await fixture(t);
+  const binDir = path.join(directory, 'empty-bin');
+  await mkdir(binDir, { recursive: true });
+  const origPath = process.env.PATH;
+  const origSkipCommon = process.env.OPENMOTION_SKIP_COMMON_BIN_DIRS;
+  process.env.PATH = binDir;
+  process.env.OPENMOTION_SKIP_COMMON_BIN_DIRS = '1';
+  resetNativeRuntimeCachesForTest();
+  t.after(() => {
+    if (origPath === undefined) delete process.env.PATH; else process.env.PATH = origPath;
+    if (origSkipCommon === undefined) delete process.env.OPENMOTION_SKIP_COMMON_BIN_DIRS;
+    else process.env.OPENMOTION_SKIP_COMMON_BIN_DIRS = origSkipCommon;
+    resetNativeRuntimeCachesForTest();
+  });
+
+  const native = await nativeConfiguration(root);
+  await mkdir(native.cache, { recursive: true });
+  await writeJSON(path.join(native.cache, 'ffmpeg-' + assets.ffmpeg.sha256 + '.status.json'), {
+    pid: 2147483647, stage: 'failed', errorCode: 'download', error: 'offline', retryable: false, nextRetryAt: null,
+  });
+
+  // Default retryScope is 'same_request' for pre-mutation/import gates; post-enqueue workers opt into 'new_request'.
+  await assert.rejects(
+    requireNativeRuntime(root, 'media', { waitMs: 0 }),
+    (err: any) => err?.code === 'NATIVE_RUNTIME_NOT_READY' && /same requestId/.test(err.message) && !/new requestId/.test(err.message),
+  );
+  await assert.rejects(
+    requireNativeRuntime(root, 'media', { waitMs: 0, retryScope: 'new_request' }),
+    (err: any) => err?.code === 'NATIVE_RUNTIME_NOT_READY' && /new requestId/.test(err.message) && !/same requestId/.test(err.message),
+  );
+
+  // Installing tools on PATH stays hidden behind the negative cache until explicit recheck clears it.
+  for (const tool of ['ffmpeg', 'ffprobe']) {
+    const target = path.join(binDir, tool);
+    await writeFile(target, '#!/bin/sh\necho system-tool\n');
+    await chmod(target, 0o755);
+  }
+  const cachedMiss = await nativeRuntimeStatus(root, ['ffmpeg', 'ffprobe']);
+  assert.equal(cachedMiss.capabilities.media, false);
+
+  clearNativeRuntimeProbeCache();
+  const recovered = await nativeRuntimeStatus(root, ['ffmpeg', 'ffprobe']);
+  assert.equal(recovered.capabilities.media, true);
+  assert.equal(recovered.mediaSource, 'system');
+});
+
+test('legacy failed status without nextRetryAt/retryable migrates on upgrade and auto-recovers', { skip: process.platform === 'win32', timeout: 20_000 }, async t => {
+  const { root, assets } = await fixture(t);
+  const native = await nativeConfiguration(root);
+  assert(native);
+  await mkdir(native.cache, { recursive: true });
+
+  // Simulate a pre-upgrade failed/download status file with no retryable or nextRetryAt fields.
+  const ffmpegStatusPath = path.join(native.cache, 'ffmpeg-' + assets.ffmpeg.sha256 + '.status.json');
+  await writeJSON(ffmpegStatusPath, {
+    pid: 2147483647,
+    stage: 'failed',
+    errorCode: 'download',
+    error: 'legacy network error',
+    updatedAt: Date.now() - 120_000,
+  });
+  // Simulate a single-attempt permission failure persisted with explicit retryable=false by earlier builds.
+  const ffprobeStatusPath = path.join(native.cache, 'ffprobe-' + assets.ffprobe.sha256 + '.status.json');
+  await writeJSON(ffprobeStatusPath, {
+    pid: 2147483647,
+    stage: 'failed',
+    errorCode: 'permission',
+    error: 'EPERM: operation not permitted, rename',
+    failedAt: Date.now() - 120_000,
+    attempts: 1,
+    retryable: false,
+    nextRetryAt: null,
+    updatedAt: Date.now() - 120_000,
+  });
+  // Legacy permanent platform failure stays non-retryable.
+  const browserStatusPath = path.join(native.cache, 'browser-' + assets.browser.sha256 + '.status.json');
+  await writeJSON(browserStatusPath, {
+    pid: 2147483647,
+    stage: 'failed',
+    errorCode: 'platform',
+    error: 'Pinned browser runtime requires Windows 11 or later',
+    updatedAt: Date.now() - 120_000,
+  });
+
+  const before = await nativeRuntimeStatus(root, ['ffmpeg', 'ffprobe', 'browser']);
+  const ffmpegBefore = before.components.find((c: any) => c.id === 'ffmpeg');
+  const ffprobeBefore = before.components.find((c: any) => c.id === 'ffprobe');
+  const browserBefore = before.components.find((c: any) => c.id === 'browser');
+  assert.equal(ffmpegBefore?.stage, 'failed');
+  assert.equal(ffmpegBefore?.retryable, true);
+  assert.equal(typeof ffmpegBefore?.nextRetryAt, 'number');
+  assert(ffmpegBefore.nextRetryAt <= Date.now());
+  assert.equal(ffprobeBefore?.stage, 'failed');
+  assert.equal(ffprobeBefore?.retryable, true);
+  assert.equal(typeof ffprobeBefore?.nextRetryAt, 'number');
+  assert(ffprobeBefore.nextRetryAt <= Date.now());
+  assert.equal(browserBefore?.stage, 'failed');
+  assert.equal(browserBefore?.retryable, false);
+  assert.equal(browserBefore?.nextRetryAt, null);
+
+  // Calling startNativePreparation without manual retry=true must auto-claim and recover both legacy failed/download
+  // and one-shot failed/permission states.
+  await startNativePreparation(root, false, ['ffmpeg', 'ffprobe']);
+  const deadline = Date.now() + 10_000;
+  let recovered = false;
+  while (Date.now() < deadline) {
+    const status = await nativeRuntimeStatus(root, ['ffmpeg', 'ffprobe']);
+    const readyFfmpeg = status.components.find((c: any) => c.id === 'ffmpeg')?.stage === 'ready';
+    const readyFfprobe = status.components.find((c: any) => c.id === 'ffprobe')?.stage === 'ready';
+    if (readyFfmpeg && readyFfprobe) {
+      recovered = true;
+      break;
+    }
+    await delay(25);
+  }
+  assert.equal(recovered, true, 'Expected legacy failed/download and one-shot permission states to auto-recover without manual retry');
+
+  // Exhausted second-attempt permission failure (attempts >= 2) must remain non-retryable.
+  await writeJSON(browserStatusPath, {
+    pid: 2147483647,
+    stage: 'failed',
+    errorCode: 'permission',
+    error: 'EACCES: persistent directory denial',
+    failedAt: Date.now() - 120_000,
+    attempts: 2,
+    retryable: false,
+    nextRetryAt: null,
+    updatedAt: Date.now() - 120_000,
+  });
+  const afterExhausted = await nativeRuntimeStatus(root, ['browser']);
+  const browserExhausted = afterExhausted.components.find((c: any) => c.id === 'browser');
+  assert.equal(browserExhausted?.retryable, false);
+  assert.equal(browserExhausted?.nextRetryAt, null);
+});
+
+test('renameWithRetry and removeWithRetry recover from transient Windows EPERM/EBUSY/EACCES locks', async t => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'motion-fs-retry-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+
+  const src = path.join(dir, 'temp-dir');
+  const dst = path.join(dir, 'final-dir');
+  await mkdir(src, { recursive: true });
+  await writeFile(path.join(src, 'marker.txt'), 'ok');
+
+  let renameCalls = 0;
+  await renameWithRetry(src, dst, {
+    delaysMs: [1, 1, 1, 1],
+    renameFn: async (from, to) => {
+      renameCalls++;
+      if (renameCalls === 1) throw Object.assign(new Error('transient EPERM'), { code: 'EPERM' });
+      if (renameCalls === 2) throw Object.assign(new Error('transient EBUSY'), { code: 'EBUSY' });
+      if (renameCalls === 3) throw Object.assign(new Error('transient EACCES'), { code: 'EACCES' });
+      const { rename: realRename } = await import('node:fs/promises');
+      return await realRename(from, to);
+    },
+  });
+  assert.equal(renameCalls, 4);
+  assert.equal(await readFile(path.join(dst, 'marker.txt'), 'utf8'), 'ok');
+
+  // Non-lock errors fail immediately without retrying.
+  let nonLockCalls = 0;
+  await assert.rejects(
+    removeWithRetry(dst, {
+      delaysMs: [1, 1, 1],
+      rmFn: async () => {
+        nonLockCalls++;
+        throw Object.assign(new Error('invalid path'), { code: 'EINVAL' });
+      },
+    }),
+    (err: any) => err?.code === 'EINVAL',
+  );
+  assert.equal(nonLockCalls, 1);
+});
+
+test('download handles ignored Range (200), HTTP 416, malformed 206, stale partial SHA256 mismatch, and mirror partial cleanup', async t => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'motion-dl-edges-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const payload = Buffer.from('0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ');
+  const expectedFile = path.join(dir, 'expected.bin');
+  await writeFile(expectedFile, payload);
+  const expectedHash = await sha256(expectedFile);
+  const origFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = origFetch; });
+
+  // 1. Server ignores Range header and returns 200 full body over existing .part.
+  const out1 = path.join(dir, 'case-200.tar.gz');
+  await writeFile(out1 + '.part', payload.subarray(0, 10));
+  globalThis.fetch = (async () => new Response(payload, { status: 200, headers: { 'content-length': String(payload.length) } })) as typeof fetch;
+  await download({ url: 'https://primary.example/a.tar.gz', sha256: expectedHash }, out1);
+  assert.equal(await sha256(out1), expectedHash);
+
+  // 2. HTTP 416 clears stale oversized .part and retries cleanly from byte 0.
+  const out2 = path.join(dir, 'case-416.tar.gz');
+  await writeFile(out2 + '.part', Buffer.alloc(payload.length + 16, 0x41));
+  let calls2 = 0;
+  globalThis.fetch = (async (_url, init) => {
+    calls2++;
+    if (calls2 === 1) {
+      assert.ok((init?.headers as Record<string, string>)?.Range);
+      return new Response('Range Not Satisfiable', { status: 416 });
+    }
+    assert.equal((init?.headers as Record<string, string>)?.Range, undefined);
+    return new Response(payload, { status: 200, headers: { 'content-length': String(payload.length) } });
+  }) as typeof fetch;
+  await download({ url: 'https://primary.example/b.tar.gz', sha256: expectedHash }, out2);
+  assert.equal(calls2, 2);
+  assert.equal(await sha256(out2), expectedHash);
+
+  // 3. Malformed 206 Content-Range (wrong start offset) discards .part and retries cleanly.
+  const out3 = path.join(dir, 'case-bad-206.tar.gz');
+  await writeFile(out3 + '.part', payload.subarray(0, 12));
+  let calls3 = 0;
+  globalThis.fetch = (async () => {
+    calls3++;
+    if (calls3 === 1) {
+      return new Response(payload.subarray(0, 20), { status: 206, headers: { 'content-range': `bytes 0-19/${payload.length}` } });
+    }
+    return new Response(payload, { status: 200, headers: { 'content-length': String(payload.length) } });
+  }) as typeof fetch;
+  await download({ url: 'https://primary.example/c.tar.gz', sha256: expectedHash }, out3);
+  assert.equal(calls3, 2);
+  assert.equal(await sha256(out3), expectedHash);
+
+  // 4. Stale corrupted .part produces SHA256 mismatch on 206 resume -> clears .part and recovers on next attempt.
+  const out4 = path.join(dir, 'case-stale-part.tar.gz');
+  await writeFile(out4 + '.part', Buffer.alloc(10, 0x78));
+  let calls4 = 0;
+  globalThis.fetch = (async () => {
+    calls4++;
+    if (calls4 === 1) {
+      return new Response(payload.subarray(10), { status: 206, headers: { 'content-range': `bytes 10-${payload.length - 1}/${payload.length}` } });
+    }
+    return new Response(payload, { status: 200, headers: { 'content-length': String(payload.length) } });
+  }) as typeof fetch;
+  await download({ url: 'https://primary.example/d.tar.gz', sha256: expectedHash }, out4);
+  assert.equal(calls4, 2);
+  assert.equal(await sha256(out4), expectedHash);
+
+  // 5. Broken mirror leaves partial bytes -> switching to primary URL clears .part and sends no Range header.
+  const out5 = path.join(dir, 'case-mirror-clean.tar.gz');
+  let sawPrimary = false;
+  globalThis.fetch = (async (input, init) => {
+    const href = String(input);
+    if (href.startsWith('https://mirror.example/')) {
+      // Simulate corrupted partial bytes left behind before permanent 403/failure on mirror.
+      await writeFile(out5 + '.part', Buffer.from('garbage-from-mirror'));
+      return new Response('Forbidden', { status: 403 });
+    }
+    sawPrimary = true;
+    assert.equal((init?.headers as Record<string, string>)?.Range, undefined);
+    return new Response(payload, { status: 200, headers: { 'content-length': String(payload.length) } });
+  }) as typeof fetch;
+  await download({
+    url: 'https://primary.example/e.tar.gz',
+    mirrors: ['https://mirror.example/e.tar.gz'],
+    sha256: expectedHash,
+  }, out5);
+  assert.equal(sawPrimary, true);
+  assert.equal(await sha256(out5), expectedHash);
 });

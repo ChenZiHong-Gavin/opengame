@@ -1,9 +1,10 @@
 import { constants } from 'node:fs';
-import { open, rename, rm } from 'node:fs/promises';
+import { open, rm } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { MAX_MEDIA_BYTES, streamMedia, withErrorMeta } from './network.ts';
+import { renameWithWinRetry } from '../shared/fs-retry.ts';
 
 export type DownloadProgress = { assetId: string; receivedBytes: number; totalBytes: number };
 export type DownloadAsset = { assetId: string; size: number; mime: string; url: string };
@@ -52,7 +53,7 @@ export async function resumableDownload(directory: string, resolve: () => Promis
         await rm(temporary, { force: true });
         const out = await open(temporary, 'wx', 0o600);
         try { await out.writeFile(JSON.stringify(checkpoint)); await out.sync(); } finally { await out.close(); }
-        await rename(temporary, metadata); await report();
+        await renameWithWinRetry(temporary, metadata); await report();
       };
       try {
         await report();

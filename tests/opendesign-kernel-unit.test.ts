@@ -7,11 +7,14 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   OPENDESIGN_KERNEL_TOOLS,
+  OPENDESIGN_OPTIONAL_EXTENSION_NAMES,
+  opendesignAutomationTool,
+  opendesignShowVideoTool,
   evaluateKernelGates,
   kernelInstructions,
   kernelToolAnnotations,
 } from '../shared/opendesign-kernel-tools.ts';
-import { phase1Tools, phase1McpCapabilities, phase1TransportTool } from '../shared/phase1-tools.ts';
+import { phase1Tools, phase1McpCapabilities, phase1TransportTool, validateInput } from '../shared/phase1-tools.ts';
 import { STUDIO_SPECS, describeStudio, summarizeStudioSpecs } from '../shared/registries/studio-registry.ts';
 import { KERNEL_GATE_LIMITS } from '../shared/registries/types.ts';
 import {
@@ -1581,4 +1584,258 @@ test('opendesign_catalog fixes workflow documentId round-trip, opendesign skill 
   assert.equal(allSkillsTruncated.game.workflowsTotal, gameSkills.workflows.length);
   assert.ok(allSkillsTruncated.game.skills.length <= 3);
   assert.ok(allSkillsTruncated.game.workflows.length <= 3);
+});
+
+test('opendesign://workflow/game/start matches gameStyles contract and single-player authoring constraint', async () => {
+  const { readWorkflowResource } = await import('../shared/workflow.ts');
+  const { gameStyles } = await import('../shared/game-contract.ts');
+  const doc = JSON.parse((await readWorkflowResource('opendesign://workflow/game/start', '/unused')).text);
+  for (const style of gameStyles) {
+    assert.match(doc.content, new RegExp(`"${style}"`), `game/start should list valid style "${style}"`);
+  }
+  assert.doesNotMatch(doc.content, /style\??:\s*"2d"/i, 'game/start must not document invalid style "2d"');
+  assert.doesNotMatch(doc.content, /multiplayer\?|explicitly requested multiplayer/i, 'game/start must not promise multiplayer authoring');
+  assert.match(doc.content, /single-player only/i, 'game/start should state single-player authoring explicitly');
+});
+
+test('every opendesign://workflow/* resource adapts legacy tool names and URIs without mutating openmotion:// resources', async () => {
+  const { createHash } = await import('node:crypto');
+  const { readWorkflowResource, workflowResources, adaptWorkflowForOpendesignKernel } = await import('../shared/workflow.ts');
+  const opendesignWorkflows = workflowResources('opendesign').filter(r => r.uri.startsWith('opendesign://workflow/'));
+  assert.ok(opendesignWorkflows.length >= 80);
+
+  const schemaByTool = new Map(
+    [...OPENDESIGN_KERNEL_TOOLS, opendesignAutomationTool, opendesignShowVideoTool].map(tool => [tool.name, tool.inputSchema]),
+  );
+  const validKernelTools = new Set([
+    ...OPENDESIGN_KERNEL_TOOLS.map(tool => tool.name),
+    ...OPENDESIGN_OPTIONAL_EXTENSION_NAMES,
+  ]);
+  const studioScopedTools = new Set([
+    'opendesign_project_read',
+    'opendesign_project_write',
+    'opendesign_file_read',
+    'opendesign_file_write',
+    'opendesign_verify',
+    'opendesign_studio_action',
+  ]);
+  const targetScopedTools = new Set([
+    'opendesign_present',
+    'opendesign_publish',
+    'opendesign_discover',
+  ]);
+
+  const parseTopLevelArgs = (argText: string) => {
+    let s = argText.trim();
+    if (s.startsWith('{')) {
+      let depth = 0;
+      let end = -1;
+      for (let i = 0; i < s.length; i++) {
+        if (s[i] === '{') depth++;
+        else if (s[i] === '}') {
+          depth--;
+          if (depth === 0) { end = i; break; }
+        }
+      }
+      s = end > 0 ? s.slice(1, end) : s.slice(1);
+    }
+    const entries: Array<{ key: string; literal?: string }> = [];
+    let depth = 0;
+    let start = 0;
+    let quote: string | null = null;
+    const parts: string[] = [];
+    for (let i = 0; i < s.length; i++) {
+      const ch = s[i];
+      if (quote) {
+        if (ch === quote && s[i - 1] !== '\\') quote = null;
+        continue;
+      }
+      if (ch === '"' || ch === "'") { quote = ch; continue; }
+      if (ch === '{' || ch === '[' || ch === '(') depth++;
+      else if (ch === '}' || ch === ']' || ch === ')') depth = Math.max(0, depth - 1);
+      else if (ch === ',' && depth === 0) {
+        parts.push(s.slice(start, i).trim());
+        start = i + 1;
+      }
+    }
+    parts.push(s.slice(start).trim());
+    for (const part of parts) {
+      if (!part || part === '...') continue;
+      const m = /^([a-zA-Z_][a-zA-Z0-9_]*)\??(?:\s*[=:]\s*"([^"]+)"|\s*[=:]|$)/.exec(part);
+      if (m) entries.push({ key: m[1], ...(m[2] !== undefined ? { literal: m[2] } : {}) });
+    }
+    return entries;
+  };
+
+  for (const resource of opendesignWorkflows) {
+    const res = await readWorkflowResource(resource.uri, '/unused');
+    const body = JSON.parse(res.text);
+    assert.equal(body.toolSurface, 'opendesign_v2', resource.uri);
+    assert.equal(
+      body.contentHash,
+      createHash('sha256').update(body.content).digest('hex'),
+      `${resource.uri} contentHash must match adapted content`,
+    );
+    const content = String(body.content ?? '');
+    const readNext = String(body.readNext ?? '');
+    assert.doesNotMatch(content, /\bopenmotion_[a-z0-9_*]+/, `${resource.uri} content leaked legacy tool`);
+    assert.doesNotMatch(readNext, /\bopenmotion_[a-z0-9_*]+/, `${resource.uri} readNext leaked legacy tool`);
+    assert.doesNotMatch(content, /\b(?:openmotion|opengame):\/\//i, `${resource.uri} content leaked legacy URI`);
+    assert.doesNotMatch(readNext, /\b(?:openmotion|opengame):\/\//i, `${resource.uri} readNext leaked legacy URI`);
+    for (const match of content.matchAll(/\b(opendesign_[a-z0-9_]+)\b/g)) {
+      assert.ok(validKernelTools.has(match[1]), `${resource.uri} referenced non-existent Kernel v2 tool "${match[1]}"`);
+    }
+    for (const match of content.matchAll(/\b(opendesign_[a-z0-9_]+)\(([^)\n]{1,300})\)/g)) {
+      const [, tool, args] = match;
+      const schema = schemaByTool.get(tool) as { properties?: Record<string, { enum?: string[] }> } | undefined;
+      if (!schema?.properties) continue;
+      const entries = parseTopLevelArgs(args);
+      const keys = entries.map(e => e.key);
+      for (const entry of entries) {
+        assert.ok(
+          Object.hasOwn(schema.properties, entry.key),
+          `${resource.uri} call ${tool}(${args}) has unknown top-level property "${entry.key}"`,
+        );
+        const propEnum = schema.properties[entry.key]?.enum;
+        if (entry.literal && Array.isArray(propEnum) && !args.includes(`"${entry.literal}"|`)) {
+          assert.ok(
+            propEnum.includes(entry.literal),
+            `${resource.uri} call ${tool}(${args}) has invalid ${entry.key}="${entry.literal}" (allowed: ${propEnum.join(', ')})`,
+          );
+        }
+      }
+      if (studioScopedTools.has(tool)) {
+        assert.ok(keys.includes('studio'), `${resource.uri} studio-scoped call ${tool}(${args}) is missing studio`);
+      }
+      if (targetScopedTools.has(tool)) {
+        assert.ok(keys.includes('target'), `${resource.uri} target-scoped call ${tool}(${args}) is missing target`);
+      }
+    }
+
+    // Validate every documented JSON argument template (fenced and inline) against shipped Kernel v2 schemas.
+    const sanitizePlaceholders = (val: unknown): unknown => {
+      if (typeof val === 'string') {
+        if (val === '<new-uuid>' || val === 'A' || val === 'A1' || val === 'B' || val === 'B1') {
+          return '00000000-0000-4000-8000-000000000001';
+        }
+        return val.replace(/<[^>]+>/g, 'sample-id');
+      }
+      if (Array.isArray(val)) return val.map(sanitizePlaceholders);
+      if (val && typeof val === 'object') {
+        const out: Record<string, unknown> = {};
+        for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
+          if ((k === 'assetId' || k === 'versionId' || k === 'parentVersionId' || k === 'conversationId') && typeof v === 'string') {
+            out[k] = '00000000-0000-4000-8000-000000000001';
+          } else {
+            out[k] = sanitizePlaceholders(v);
+          }
+        }
+        return out;
+      }
+      return val;
+    };
+    const jsonCandidates = [
+      ...[...content.matchAll(/```json\n([\s\S]*?)```/g)].map(m => m[1].trim()),
+      ...[...content.matchAll(/`(\{[^`\n]+\})`/g)].map(m => m[1].trim()),
+    ];
+    for (const raw of jsonCandidates) {
+      let parsed: unknown;
+      try { parsed = JSON.parse(raw); } catch { continue; }
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue;
+      const obj = parsed as Record<string, unknown>;
+      assert.ok(
+        !['generate', 'models', 'inspect', 'transcript', 'search_models', 'browse_models', 'acquire_model'].includes(String(obj.action ?? '')),
+        `${resource.uri} leaked legacy action="${String(obj.action)}" in JSON template: ${raw.slice(0, 120)}`,
+      );
+      let targetTool: string | null = null;
+      let targetArgs: unknown = obj;
+      if (typeof obj.tool === 'string' && obj.arguments && typeof obj.arguments === 'object') {
+        targetTool = obj.tool;
+        targetArgs = obj.arguments;
+      } else if ('requestId' in obj && ('model' in obj || 'capabilityId' in obj)) {
+        targetTool = 'opendesign_capability_run';
+      } else if (typeof obj.target === 'string' && ['studios', 'capabilities', 'providers', 'models', 'automation', 'workspace'].includes(obj.target)) {
+        targetTool = 'opendesign_discover';
+      } else if (typeof obj.kind === 'string' && ['templates', 'skills', 'design_systems', 'models_2d', 'models_3d', 'workflows'].includes(obj.kind)) {
+        targetTool = 'opendesign_catalog';
+      } else if (obj.action === 'status' && 'jobId' in obj) {
+        targetTool = 'opendesign_job_read';
+      }
+      if (!targetTool) continue;
+      const toolSchema = schemaByTool.get(targetTool);
+      assert.ok(toolSchema, `${resource.uri} JSON template references unknown tool ${targetTool}`);
+      assert.doesNotThrow(
+        () => validateInput(toolSchema as any, sanitizePlaceholders(targetArgs)),
+        `${resource.uri} JSON template failed ${targetTool} validateInput: ${raw.slice(0, 140)}`,
+      );
+    }
+  }
+
+  // Targeted semantic adaptation checks across studios and multi-purpose legacy tools.
+  const v2Flow = JSON.parse((await readWorkflowResource('opendesign://workflow/game/flow', '/unused')).text);
+  assert.match(v2Flow.content, /\{"tool":"opendesign_project_write","arguments":\{"action":"create","studio":"game",/);
+  assert.match(v2Flow.content, /opendesign_project_write\(action="set_status", studio="game", status="ready"\)/);
+  assert.match(v2Flow.content, /opendesign_publish\(target="cloud_web", action="publish", studio="game"\)/);
+  assert.match(v2Flow.content, /opendesign_studio_action\(studio="game", action="trailer"\)` \(`params: \{ subAction: "start" \| "status" \}`\)/);
+  const legacyFlow = JSON.parse((await readWorkflowResource('openmotion://workflow/game/flow', '/unused')).text);
+  assert.match(legacyFlow.content, /"tool":"openmotion_game_create"/);
+  assert.equal(legacyFlow.toolSurface, undefined);
+
+  const v2Native = JSON.parse((await readWorkflowResource('opendesign://workflow/production/native', '/unused')).text);
+  assert.match(v2Native.content, /opendesign_file_read\(\{studio:"motion",projectId,path,offset,length\}\)/);
+  assert.match(v2Native.content, /opendesign_present\(\{target:"artifact",studio:"motion",projectId\}\)/);
+  assert.match(v2Native.content, /opendesign_studio_action\(\{studio:"motion",action:"export",projectId,requestId,params:\{subAction:"request",versionId,expectedRevision,audio\}\}\)/);
+  assert.match(v2Native.content, /opendesign_file_write\(\{action:"import_asset",studio:"motion",projectId,requestId,expectedRevision,expectedVersionId,items:/);
+
+  const v2DesignExport = JSON.parse((await readWorkflowResource('opendesign://workflow/design/export', '/unused')).text);
+  assert.match(v2DesignExport.content, /opendesign_studio_action\(studio="design", action="export"\)/);
+  assert.match(v2DesignExport.content, /opendesign_studio_action\(studio="design", action="import"\)/);
+  assert.match(v2DesignExport.content, /opendesign_studio_action\(studio="design", action="open_in"\)/);
+
+  for (const providerUri of [
+    'opendesign://workflow/media/fal',
+    'opendesign://workflow/media/account',
+    'opendesign://workflow/media/compatible',
+    'opendesign://workflow/media/atlascloud',
+    'opendesign://workflow/media/codex',
+  ]) {
+    const providerDoc = JSON.parse((await readWorkflowResource(providerUri, '/unused')).text);
+    assert.doesNotMatch(providerDoc.content, /\{"action":"generate","requestId":/, providerUri);
+    assert.doesNotMatch(providerDoc.content, /\{"action":"models",/, providerUri);
+  }
+  const v2Compatible = JSON.parse((await readWorkflowResource('opendesign://workflow/media/compatible', '/unused')).text);
+  assert.match(v2Compatible.content, /\{"target":"capabilities","action":"list","modality":"audio"\}/);
+  assert.match(v2Compatible.content, /\{"capabilityId":"asr-transcribe","projectId":/);
+  const v2Audio = JSON.parse((await readWorkflowResource('opendesign://workflow/game/audio', '/unused')).text);
+  assert.match(v2Audio.content, /\{"target":"providers","modality":"audio"\}/);
+
+  const v2Sourcing = JSON.parse((await readWorkflowResource('opendesign://workflow/game/sourcing', '/unused')).text);
+  assert.match(v2Sourcing.content, /opendesign_catalog\(kind="models_2d"\|"models_3d", action="search"\|"list"\)/);
+  assert.match(v2Sourcing.content, /\{"kind":"models_3d","action":"search","query":"low-poly lighthouse"\}/);
+  assert.match(v2Sourcing.content, /\{"kind":"models_3d","action":"list","query":"lighthouse"\}/);
+  assert.match(v2Sourcing.content, /opendesign_asset_write\(action="acquire_catalog"/);
+
+  const v2Jobs = JSON.parse((await readWorkflowResource('opendesign://workflow/media/jobs', '/unused')).text);
+  assert.match(v2Jobs.content, /`opendesign_present` \(`target: "workspace_surface", surface: "providers"`/);
+  assert.doesNotMatch(v2Jobs.content, /`opendesign_capability_run` \(`action: "run"/);
+
+  const v2Taptap = JSON.parse((await readWorkflowResource('opendesign://workflow/game/taptap', '/unused')).text);
+  assert.match(v2Taptap.content, /opendesign_present\(target: "workspace_surface", surface: "providers", entry: "agent_media_upgrade_free"\)/);
+  assert.match(v2Taptap.content, /opendesign_asset_write\(action="import", sourcePath=/);
+
+  const v2Wechat = JSON.parse((await readWorkflowResource('opendesign://workflow/game/wechat', '/unused')).text);
+  assert.match(v2Wechat.content, /### Tool mapping \(Kernel v2\)/);
+  assert.doesNotMatch(v2Wechat.content, /Legacy \(`openmotion_\*`\)/);
+  const legacyWechat = JSON.parse((await readWorkflowResource('openmotion://workflow/game/wechat', '/unused')).text);
+  assert.match(legacyWechat.content, /Legacy \(`openmotion_\*`\)/);
+
+  // Empty-arguments JSON produces valid JSON without a trailing comma, and unknown legacy tools fail fast.
+  assert.deepEqual(
+    JSON.parse(adaptWorkflowForOpendesignKernel('{"tool":"openmotion_game_create","arguments":{}}')),
+    { tool: 'opendesign_project_write', arguments: { action: 'create', studio: 'game' } },
+  );
+  assert.throws(
+    () => adaptWorkflowForOpendesignKernel('Call openmotion_nonexistent_tool next.'),
+    /Unmapped legacy workflow tool/,
+  );
 });

@@ -2,9 +2,24 @@ import { ToolInputError } from './tool-input-error.ts';
 import { normalizeToolInput, phase1Tools, validateInput } from './phase1-tools.ts';
 import { assetReadToolResult } from './asset-library.ts';
 
-function failure(message: string, applied: boolean | 'unknown', fallback = 'WEBMCP_CALL_FAILED', validation?: { invalid_field?: string; validation_rule?: string }) {
+function failure(
+  message: string,
+  applied: boolean | 'unknown',
+  fallback = 'WEBMCP_CALL_FAILED',
+  details?: { invalid_field?: string; validation_rule?: string; retryable?: unknown; retryAfterMs?: unknown },
+) {
   const code = /^([A-Z][A-Z_]+)(?::|$)/.exec(message)?.[1] ?? fallback;
-  return { isError: true, error: { code, message, applied, ...(validation?.invalid_field ? { invalid_field: validation.invalid_field, validation_rule: validation.validation_rule } : {}) } };
+  return {
+    isError: true,
+    error: {
+      code,
+      message,
+      applied,
+      ...(typeof details?.retryable === 'boolean' ? { retryable: details.retryable } : {}),
+      ...(typeof details?.retryAfterMs === 'number' ? { retryAfterMs: details.retryAfterMs } : {}),
+      ...(details?.invalid_field ? { invalid_field: details.invalid_field, validation_rule: details.validation_rule } : {}),
+    },
+  };
 }
 
 /** Page registration reuses the public contract and the existing service authority. */

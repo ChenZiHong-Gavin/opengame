@@ -1,6 +1,4 @@
 /* Skills page geometry. Materials, controls and colors come from the design-system package. */
-.om-skills-host { flex: 1; display: flex; min-width: 0; min-height: 0; overflow: hidden; }
-.om-skills-host[hidden] { display: none; }
 /* The shared discovery surface sits inside the workspace on this page. */
 .om-skills-page.om-skills-library { position: relative; inset: auto; height: auto; flex: 1; display: flex; min-width: 0; min-height: 0; overflow: hidden; }
 .om-skills-main { flex: 1; min-width: 0; overflow-y: auto; overscroll-behavior: contain; container-type: inline-size; }

@@ -113,6 +113,8 @@ export type CampaignEntrySource =
   | 'opengame_resolution_gate'
   | 'opengame_studio_free_gate'
   | 'opengame_agent_upgrade'
+  | 'opengame_agent_tier_upgrade'
+  | 'opengame_agent_billing_attention'
   | 'opengame_publish_unlisted'
   | 'opengame_model_hub_bf_pill'
   | 'opengame_explore_bf_hero';
@@ -125,6 +127,8 @@ const entrySourceHookId: Record<CampaignEntrySource, EntitlementHookId> = {
   opengame_resolution_gate: 'studio_res_gate',
   opengame_studio_free_gate: 'studio_free_gate',
   opengame_agent_upgrade: 'studio_free_gate',
+  opengame_agent_tier_upgrade: 'failure_card_tier_upgrade',
+  opengame_agent_billing_attention: 'failure_card_billing_attention',
   opengame_publish_unlisted: 'game_publish_unlisted_upgrade',
   opengame_model_hub_bf_pill: 'model_hub_bf_pill',
   opengame_explore_bf_hero: 'explore_bf_hero',
@@ -138,6 +142,8 @@ const defaultStudioForSource: Record<CampaignEntrySource, string> = {
   opengame_resolution_gate: 'unknown',
   opengame_studio_free_gate: 'assets',
   opengame_agent_upgrade: 'game',
+  opengame_agent_tier_upgrade: 'game',
+  opengame_agent_billing_attention: 'game',
   opengame_publish_unlisted: 'game',
   opengame_model_hub_bf_pill: 'model_hub',
   opengame_explore_bf_hero: 'explore',

@@ -40,6 +40,8 @@ import { isFeatureScene } from './creativeStudios';
 import { isSupportedReferenceMime, OPEN_DESIGN_MAX_REFERENCE_BYTES, prepareReferenceImage, ReferenceImageError } from './compressReferenceImage';
 import { imageModelLabel, isOpenDesignProvider } from './imageMenuModels';
 import { AssetGalleryToolbar } from './AssetGalleryToolbar';
+import '../../../packages/design-system/studio/mcp.css';
+import '../../../packages/design-system/studio/media-detail.css';
 import './assets.css';
 export type LibraryAssetTab = AssetKind | 'games';
 

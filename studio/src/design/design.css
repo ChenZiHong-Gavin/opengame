@@ -743,6 +743,12 @@
   gap: var(--motion-space-16);
 }
 
+/* Virtualized rows are absolutely positioned against this block, so it reserves their total height. */
+.om-design-grid-virtual {
+  position: relative;
+  width: 100%;
+}
+
 .om-design-card {
   display: flex;
   flex-direction: column;
@@ -780,6 +786,7 @@
   border-radius: 0;
 }
 
+.om-design-thumb-art { position: absolute; inset: 0; }
 .om-design-card-thumb iframe {
   position: absolute;
   top: 0;

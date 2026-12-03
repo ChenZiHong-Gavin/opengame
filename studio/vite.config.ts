@@ -29,7 +29,11 @@ function openmotionBootLoadingPlugin() {
           loader: { '.svg': 'dataurl' },
         });
         const code = result.outputFiles[0]?.text ?? '';
-        return html.replace(tag, `<script>${code.replace(/<\/script>/gi, '<\\/script>')}</script>`);
+        return html
+          // `studio/src/styles/studio.css` already bundles `tokens.css` via `theme.css`;
+          // strip the dev-boot `<link>` in production builds so tokens are emitted once.
+          .replace(/\s*<link rel="stylesheet" href="\/design-system\/tokens\.css" \/>/g, '')
+          .replace(tag, `<script>${code.replace(/<\/script>/gi, '<\\/script>')}</script>`);
       },
     },
   };
@@ -108,9 +112,6 @@ export default defineConfig({
           if (id.includes('/node_modules/@base-ui/')) {
             return 'vendor-base-ui';
           }
-          if (id.includes('/node_modules/lucide-react/')) {
-            return 'vendor-icons';
-          }
           if (id.includes('/node_modules/mediabunny/')) {
             return 'vendor-mediabunny';
           }
@@ -137,7 +138,41 @@ export default defineConfig({
             return 'vendor-ast';
           }
           if (id.includes('/node_modules/@hyperframes/')) {
-            return 'vendor-hyperframes';
+            const isPureParserHelper =
+              id.includes('/node_modules/@hyperframes/parsers/dist/mediaDuration.')
+              || id.includes('/node_modules/@hyperframes/parsers/dist/compositionContract.')
+              || id.includes('/node_modules/@hyperframes/parsers/dist/colorGradingContract.')
+              || id.includes('/node_modules/@hyperframes/parsers/dist/compositionDuration.')
+              || id.includes('/node_modules/@hyperframes/parsers/dist/timeSpans.')
+              || id.includes('/node_modules/@hyperframes/parsers/dist/mediaTiming.')
+              || id.includes('/node_modules/@hyperframes/parsers/dist/slideshow.')
+              || id.includes('/node_modules/@hyperframes/parsers/dist/gsapConstants.');
+            if (
+              id.includes('/node_modules/@hyperframes/sdk/')
+              || id.includes('/node_modules/@hyperframes/player/')
+              || id.includes('/node_modules/@hyperframes/studio-server/')
+              || id.includes('/node_modules/@hyperframes/shader-transitions/')
+              || (id.includes('/node_modules/@hyperframes/parsers/') && !isPureParserHelper)
+              || (
+                id.includes('/node_modules/@hyperframes/core/')
+                && (
+                  (id.includes('/dist/compiler/') && !id.includes('/dist/compiler/mediaRenderIds.'))
+                  || id.includes('/dist/parsers/')
+                  || id.includes('/dist/fonts/')
+                  || id.includes('/dist/figma/')
+                  || id.includes('/dist/beats/')
+                  || id.includes('/dist/timelineAssetId.')
+                  || id.includes('/dist/runtime/validateVariables.')
+                  || id.includes('/dist/utils/richTextSanitize.')
+                  || id.includes('/dist/generators/richTextHtml.')
+                )
+              )
+            ) {
+              return 'vendor-hyperframes';
+            }
+            // Keep lightweight @hyperframes runtime helpers in their own chunk so Rollup
+            // never folds them into the heavy AST/linkedom `vendor-hyperframes` editor chunk.
+            return 'vendor-hyperframes-runtime';
           }
           if (id.includes('/node_modules/gsap/')) {
             return 'vendor-gsap';

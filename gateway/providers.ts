@@ -1,6 +1,7 @@
 import { setTimeout as delay } from 'node:timers/promises';
+import { isSpeechModel } from '../shared/audio-kind.ts';
 import type { GenerationJob, Model } from '../shared/gateway.ts';
-import { apiJson, boundedUpstreamCode, ProviderError, withErrorMeta, type Fetcher } from './network.ts';
+import { apiJson, boundedUpstreamCode, ProviderError, retryRead, withErrorMeta, type Fetcher } from './network.ts';
 import { normalizeModels } from './catalog.ts';
 import { opendesign } from './opendesign.ts';
 import { registeredProvider, type MediaProviderId } from '../shared/provider-registry.ts';
@@ -8,6 +9,9 @@ import { registeredProvider, type MediaProviderId } from '../shared/provider-reg
 const atlasOrigin = registeredProvider('atlascloud')!.baseUrl;
 const falOrigin = registeredProvider('fal')!.baseUrl;
 const waveSpeedOrigin = registeredProvider('wavespeed')!.baseUrl;
+
+/** Queue/submission POSTs on built-in BYOK providers (Atlas, WaveSpeed, fal) can exceed 30s under load. */
+export const BUILTIN_SUBMIT_TIMEOUT_MS = 120_000;
 
 export type ProviderContext = { key: string; fetcher: Fetcher; signal: AbortSignal;
   baseUrl?: string;
@@ -63,8 +67,14 @@ function extractAsyncUpstreamCode(raw: unknown, numericMap?: Readonly<Record<num
 }
 function predictionData(body: any, provider: string, numericMap?: Readonly<Record<number, string>>) {
   if (body.code !== undefined && String(body.code) !== '200') {
+    const rawCode = Number(body.code);
     const upstreamCode = extractAsyncUpstreamCode(body, numericMap, true);
-    throw new ProviderError(`${provider} rejected the request`, Number(body.code), upstreamCode, 'api');
+    // Only forward valid HTTP status codes (100-599) or explicit transient service codes (5000/5003 -> 503);
+    // non-HTTP vendor business codes (e.g. 1039 content policy, 1407 insufficient balance) must not look like HTTP >=500.
+    const httpStatus = Number.isInteger(rawCode) && rawCode >= 100 && rawCode <= 599
+      ? rawCode
+      : (rawCode === 5000 || rawCode === 5003 ? 503 : undefined);
+    throw new ProviderError(`${provider} rejected the request`, httpStatus, upstreamCode, 'api');
   }
   return body.data ?? body;
 }
@@ -75,12 +85,20 @@ const atlas: ProviderAdapter = {
     const endpoint = { image: 'generateImage', video: 'generateVideo', audio: 'generateAudio' }[job.modality];
     const data = predictionData(await apiJson(ctx.fetcher, `${atlasOrigin}/api/v1/model/${endpoint}`, {
       method: 'POST', headers: auth, body: JSON.stringify(payload), signal: ctx.signal,
-    }), 'Atlas', atlasTaskCodes);
+    }, { timeoutMs: BUILTIN_SUBMIT_TIMEOUT_MS }), 'Atlas', atlasTaskCodes);
     if (!data.id || !/^[a-zA-Z0-9_-]+$/.test(String(data.id))) throw new Error('Atlas did not return a prediction ID');
     await ctx.progress('submitted', String(data.id));
+    const pollRetryOpts = ctx.pollMs !== undefined ? { baseDelayMs: Math.min(ctx.pollMs, 2000) } : undefined;
     for (;;) {
       await delay(ctx.pollMs ?? (job.modality === 'video' ? 5000 : 2000), undefined, { signal: ctx.signal });
-      const result = predictionData(await apiJson(ctx.fetcher, `${atlasOrigin}/api/v1/model/prediction/${data.id}`, { headers: auth, signal: ctx.signal }), 'Atlas', atlasTaskCodes);
+      const result = await retryRead(
+        async () => predictionData(await apiJson(ctx.fetcher, `${atlasOrigin}/api/v1/model/prediction/${data.id}`, { headers: auth, signal: ctx.signal }), 'Atlas', atlasTaskCodes),
+        ctx.signal,
+        4,
+        () => ctx.progress('reconnecting'),
+        () => ctx.progress('generating'),
+        pollRetryOpts,
+      );
       if (['completed', 'succeeded'].includes(result.status)) {
         const media = outputs(result, job.modality);
         if (!media.length) throw new Error('Atlas completed without media output');
@@ -105,10 +123,11 @@ const wavespeed: ProviderAdapter = {
     const payload = { ...job.model.defaults, ...job.parameters, [job.model.mode === 'text-to-speech' ? 'text' : 'prompt']: job.prompt };
     let data = predictionData(await apiJson(ctx.fetcher, `${waveSpeedOrigin}/api/v3/${job.model.modelId}`, {
       method: 'POST', headers, body: JSON.stringify(payload), signal: ctx.signal,
-    }), 'WaveSpeed', waveSpeedTaskCodes);
+    }, { timeoutMs: BUILTIN_SUBMIT_TIMEOUT_MS }), 'WaveSpeed', waveSpeedTaskCodes);
     if (typeof data.id !== 'string' || !/^[a-zA-Z0-9_-]{1,180}$/.test(data.id)) throw new Error('WaveSpeed did not return a prediction ID');
     const taskId = data.id;
     await ctx.progress('submitted', taskId);
+    const pollRetryOpts = ctx.pollMs !== undefined ? { baseDelayMs: Math.min(ctx.pollMs, 2000) } : undefined;
     for (;;) {
       if (data.status === 'completed') {
         const media = outputs(data, job.modality);
@@ -120,7 +139,14 @@ const wavespeed: ProviderAdapter = {
         throw withErrorMeta(new Error(`WaveSpeed generation ${data.status}`), { upstreamCode: extractAsyncUpstreamCode(data, waveSpeedTaskCodes) });
       }
       await delay(ctx.pollMs ?? (job.modality === 'video' ? 5000 : 2000), undefined, { signal: ctx.signal });
-      data = predictionData(await apiJson(ctx.fetcher, `${waveSpeedOrigin}/api/v3/predictions/${taskId}/result`, { headers, signal: ctx.signal }), 'WaveSpeed', waveSpeedTaskCodes);
+      data = await retryRead(
+        async () => predictionData(await apiJson(ctx.fetcher, `${waveSpeedOrigin}/api/v3/predictions/${taskId}/result`, { headers, signal: ctx.signal }), 'WaveSpeed', waveSpeedTaskCodes),
+        ctx.signal,
+        4,
+        () => ctx.progress('reconnecting'),
+        () => ctx.progress('generating'),
+        pollRetryOpts,
+      );
       await ctx.progress('generating');
     }
   },
@@ -134,26 +160,49 @@ function falUrl(raw: unknown): string {
 const fal: ProviderAdapter = {
   async generate(job, ctx) {
     const headers = { Authorization: `Key ${ctx.key}`, 'Content-Type': 'application/json' };
-    // Sound effects use text too; the input key does not make a model a speech model.
-    const textInput = ['fal-ai/elevenlabs/sound-effects', 'fal-ai/elevenlabs/sound-effects/v2', 'elevenlabs/sound-effects/v3', 'fal-ai/elevenlabs/sound-effects/v3'].includes(job.model.modelId)
-      || job.model.mode === 'text-to-speech' && job.model.modelId !== 'fal-ai/kokoro/american-english';
+    // ElevenLabs sound-effects and most Fal TTS endpoints accept `text` instead of `prompt`;
+    // Kokoro TTS and other Fal SFX/music endpoints (e.g. CassetteAI / MMAudio) expect `prompt`.
+    const isElevenLabsSfx = /(?:^|\/)elevenlabs\/sound-effects(?:\/|$)/i.test(job.model.modelId);
+    const isKokoro = /(?:^|\/)kokoro(?:[-_./]|$)/i.test(job.model.modelId);
+    const textInput = job.model.modality === 'audio'
+      && (isElevenLabsSfx || (isSpeechModel(job.model) && !isKokoro));
     const promptField = textInput ? 'text' : 'prompt';
     const payload = { ...job.model.defaults, ...job.parameters, [promptField]: job.prompt };
-    const submitted = await apiJson(ctx.fetcher, `${falOrigin}/${job.model.modelId}`, { method: 'POST', headers, body: JSON.stringify(payload), signal: ctx.signal });
+    const submitted = await apiJson(
+      ctx.fetcher,
+      `${falOrigin}/${job.model.modelId}`,
+      { method: 'POST', headers, body: JSON.stringify(payload), signal: ctx.signal },
+      { timeoutMs: BUILTIN_SUBMIT_TIMEOUT_MS },
+    );
     const statusUrl = falUrl(submitted.status_url), resultUrl = falUrl(submitted.response_url);
     const cancelUrl = submitted.cancel_url ? falUrl(submitted.cancel_url) : undefined;
     if (typeof submitted.request_id !== 'string') throw new Error('fal did not return a request ID');
     await ctx.progress('submitted', submitted.request_id);
+    const pollRetryOpts = ctx.pollMs !== undefined ? { baseDelayMs: Math.min(ctx.pollMs, 2000) } : undefined;
     try {
       for (;;) {
         await delay(ctx.pollMs ?? 2000, undefined, { signal: ctx.signal });
-        const status = await apiJson(ctx.fetcher, statusUrl, { headers, signal: ctx.signal });
+        const status = await retryRead(
+          () => apiJson(ctx.fetcher, statusUrl, { headers, signal: ctx.signal }),
+          ctx.signal,
+          4,
+          () => ctx.progress('reconnecting'),
+          () => ctx.progress('generating'),
+          pollRetryOpts,
+        );
         if (status.status === 'COMPLETED') {
           if (status.error) {
             await ctx.progress('remote_failed');
             throw withErrorMeta(new Error('fal generation failed'), { upstreamCode: extractAsyncUpstreamCode(status.error, undefined, false) });
           }
-          const result = await apiJson(ctx.fetcher, resultUrl, { headers, signal: ctx.signal });
+          const result = await retryRead(
+            () => apiJson(ctx.fetcher, resultUrl, { headers, signal: ctx.signal }),
+            ctx.signal,
+            4,
+            () => ctx.progress('reconnecting'),
+            () => ctx.progress('generating'),
+            pollRetryOpts,
+          );
           const media = outputs(result, job.modality);
           if (!media.length) throw new Error('fal completed without media output');
           return media;

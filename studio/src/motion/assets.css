@@ -26,13 +26,14 @@
 .om-asset-gallery-clear { flex-basis: 100%; }
 .om-assets-main .om-asset-results > p { margin-bottom: var(--motion-space-12); }
 .om-asset-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(190px, 100%), 1fr)); gap: var(--motion-space-20); }
+/* Virtualized rows are absolutely positioned against this block, so it reserves their total height. */
+.om-asset-grid-virtual { position: relative; width: 100%; }
 .om-assets-main .om-asset-grid { grid-template-columns: repeat(auto-fill, minmax(min(200px, 100%), 1fr)); }
 [data-motion-studio] .om-assets-page .om-asset-tile, [data-motion-studio] .om-asset-picker .om-asset-tile { padding: 0; overflow: hidden; min-width: 0; }
 [data-motion-studio] .om-assets-page .om-asset-results .om-asset-grid > .om-asset-tile:nth-child(n+13) { content-visibility: auto; contain-intrinsic-block-size: auto 220px; }
 [data-motion-studio] .om-assets-page .om-asset-open, [data-motion-studio] .om-asset-picker .om-asset-open { display: flex; flex-direction: column; align-items: stretch; gap: var(--motion-space-8); width: 100%; height: 100%; padding: var(--motion-space-4); text-align: left; }
 .om-asset-preview { position: relative; display: grid; place-items: center; aspect-ratio: 4/3; width: 100%; overflow: hidden; }
 .om-asset-preview img, .om-asset-preview video { display: block; width: 100%; height: 100%; object-fit: contain; min-height: 0; }
-.om-asset-hover-video { position: absolute; inset: 0; pointer-events: none; }
 .om-asset-preview audio { width: calc(100% - var(--motion-space-24)); }
 /* The checkerboard must cover only the picture, not the letterbox around it. */
 .om-asset-preview[data-transparent] > img { width: auto; height: auto; max-width: 100%; max-height: 100%; margin: auto; }
@@ -48,7 +49,6 @@
 .om-asset-skeleton-subline { height: 19px; border-radius: var(--motion-radius-sm); }
 .om-asset-games-skeleton .om-asset-games-heading { min-height: var(--motion-control); }
 .om-asset-empty { min-height: 320px; align-content: center; }
-.om-asset-pagination { display: flex; justify-content: center; align-items: center; gap: var(--motion-space-16); margin-block: var(--motion-space-24); }
 .om-asset-composer { width: 460px; max-width: 48%; flex: none; display: flex; flex-direction: column; min-height: 0; padding: var(--motion-space-20); gap: var(--motion-space-12); overflow: hidden; }
 .om-asset-direct { flex: 1; display: flex; flex-direction: column; gap: var(--motion-space-12); overflow-y: auto; min-height: 0; padding: var(--motion-space-4); margin: calc(var(--motion-space-4) * -1); }
 .om-asset-direct > * { flex-shrink: 0; }
@@ -91,15 +91,13 @@
   .om-assets-main { padding: var(--motion-space-16); }
   .om-assets-heading { align-items: flex-start; flex-wrap: wrap; }
   .om-asset-composer { width: 100%; max-width: none; flex: 1; padding: var(--motion-space-16); }
-  .om-asset-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--motion-space-12); }
+  /* Container queries add no specificity, so name the main-grid rule they must outrank. */
+  .om-asset-grid, .om-assets-main .om-asset-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--motion-space-12); }
   .om-asset-toolbar-divider { display: none; }
   .om-asset-filters { gap: var(--motion-space-8); }
   .om-asset-filters > [role="combobox"] { flex: 1; min-width: 100px; }
   .om-asset-search { flex-basis: 100%; }
 }
-
-.om-assets-host { container: asset-workspace / inline-size; flex: 1; display: flex; min-width: 0; min-height: 0; overflow: hidden; contain: layout style; }
-.om-assets-host[hidden] { display: none; }
 
 .om-asset-chat-panel { flex: 1; min-height: 0; }
 .om-asset-chat-panel[hidden] { display: none; }
@@ -230,7 +228,6 @@
 .om-generation-summary { flex: 1; min-width: 0; }
 .om-generation-summary > span:not(.contents), .om-generation-summary > .contents > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .om-generation-popover { width: 360px; max-width: calc(100vw - 32px); max-height: min(640px, var(--available-height)); overflow-y: auto; display: grid; gap: var(--motion-space-12); }
-.om-agent-settings-popover { width: 300px; max-width: calc(100vw - 32px); display: grid; gap: var(--motion-space-16); }
 .om-generation-fields { display: grid; gap: var(--motion-space-12); }
 .om-generation-field { display: grid; gap: var(--motion-space-8); }
 .om-generation-field:has(> .om-switch) { grid-template-columns: 1fr auto; align-items: center; }
@@ -362,7 +359,7 @@
   .om-asset-filters { gap: var(--motion-space-8); }
   .om-asset-search { flex-basis: 100%; min-width: 0; }
   .om-asset-filters > [role="combobox"] { flex: 1; min-width: 0; }
-  .om-asset-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--motion-space-12); }
+  .om-asset-grid, .om-assets-main .om-asset-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--motion-space-12); }
 }
 @container asset-workspace (max-width: 799px) {
   .om-assets-view-switch { display: flex; }
@@ -594,11 +591,15 @@
 .om-gen-view-scale .om-nav-item { min-width: 28px; padding-inline: var(--motion-space-8); }
 
 .om-gen-stream { display: grid; gap: var(--motion-space-20); }
+/* Virtualized justified rows are absolutely positioned against this block. */
+.om-gen-stream-virtual { position: relative; width: 100%; }
 .om-gen-day-group { display: grid; gap: var(--motion-space-10); }
 .om-gen-day-heading { margin: 0; }
 
 .om-gen-flow { display: flex; flex-wrap: wrap; gap: var(--motion-space-10); align-items: flex-start; }
 .om-gen-flow::after { content: ''; flex: 1e6 1 0; }
+.om-gen-flow[data-justified-full="true"] { flex-wrap: nowrap; }
+.om-gen-flow[data-justified-full="true"]::after { display: none; }
 
 .om-gen-card { --ar: 1; flex: calc(var(--ar) * 100) 1 calc(var(--gen-row-h) * var(--ar)); max-width: min(100%, calc(var(--gen-row-h) * var(--ar) * 1.5)); container-type: inline-size; min-width: 0; display: flex; flex-direction: column; gap: var(--motion-space-6); }
 .om-gen-card-pending { animation: om-gen-card-enter 150ms ease-out; }

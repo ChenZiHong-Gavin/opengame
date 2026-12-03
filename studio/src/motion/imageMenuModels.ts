@@ -2,7 +2,7 @@ import { generationOptions } from '../../../shared/generation-options';
 import { isModelRunnableOnProvider, type Model, type ProviderState } from '../../../shared/gateway';
 import { providerRegistry, registeredProvider } from '../../../shared/provider-registry';
 import { openDesignImageReferenceCap, openDesignModelLabel, openDesignModels } from '../../../shared/opendesign-models';
-import { videoModelBadge, videoModelLabel } from '../../../shared/video-features';
+import { openDesignVideoModels, videoModelBadge, videoModelLabel } from '../../../shared/video-features';
 import { supportsScene, studioScenes, type StudioScene } from './creativeStudios';
 
 export const imageScene = studioScenes.find(scene => scene.id === 'text-to-image')!;
@@ -104,8 +104,32 @@ export function withOpenDesignModels(models: Model[], providers: ProviderState[]
       const placeholder: Model = { id: provider + ':' + model.modelId, provider, modelId: model.modelId, label: model.label, modality: model.modality, mode: model.mode, source: 'builtin' };
       // Image entries can edit and OpenDesign video entries accept a first frame, so reference-based scenes list them before setup too.
       const cap = model.modality === 'image' ? openDesignImageReferenceCap(model.modelId) : undefined;
+      const video = model.modality === 'video' ? openDesignVideoModels.find(entry => entry.modelId === model.modelId) : undefined;
       if (cap) Object.assign(placeholder, { supportsImageReference: true, maxInputImages: cap });
-      else if (model.modality === 'video') Object.assign(placeholder, { maxInputImages: 1 });
+      else if (model.modality === 'video') {
+        Object.assign(placeholder, {
+          maxInputImages: 1,
+          ...(video ? {
+            nativeOptions: {
+              resolutions: {
+                values: [...video.resolutions],
+                default: video.resolutions.includes('720p') ? '720p' : video.resolutions[0],
+              },
+              ratios: {
+                values: [...video.ratios],
+                default: video.ratios[0] ?? '16:9',
+              },
+              durations: {
+                default: video.durations.default,
+                values: Array.from(
+                  { length: video.durations.max - video.durations.min + 1 },
+                  (_, index) => video.durations.min + index,
+                ),
+              },
+            },
+          } : {}),
+        });
+      }
       const options = generationOptions(placeholder);
       return options ? { ...placeholder, generationOptions: options } : placeholder;
     }));

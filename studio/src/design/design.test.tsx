@@ -1060,4 +1060,44 @@ describe('DesignProjectEditor', () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it('shares a single actions Popover across DesignProjectList cards and targets the clicked project', async () => {
+    const projectA = { ...mockProject, id: 'proj-alpha', title: 'Alpha Concept' };
+    const projectB = { ...mockProject, id: 'proj-beta', title: 'Beta Concept' };
+    const duplicateSpy = vi.spyOn(designClient, 'duplicateProject').mockResolvedValue({ project: projectB });
+    vi.spyOn(designClient, 'listProjects').mockResolvedValue({ projects: [projectA, projectB], total: 2 });
+    vi.spyOn(designClient, 'detectEditors').mockResolvedValue({ editors: [] });
+
+    await act(async () => {
+      root.render(
+        <I18nProvider>
+          <DesignProjectList onOpen={vi.fn()} />
+        </I18nProvider>,
+      );
+      await Promise.resolve();
+    });
+
+    const triggers = Array.from(container.querySelectorAll<HTMLButtonElement>('button[aria-label="Project actions"]'));
+    expect(triggers.length).toBe(2);
+    // No actions popup is mounted while closed.
+    expect(document.querySelector('.om-design-popover')).toBeNull();
+
+    await act(async () => {
+      triggers[1].click();
+      await new Promise(resolve => setTimeout(resolve, 0));
+    });
+
+    const popups = document.querySelectorAll('.om-design-popover');
+    expect(popups.length).toBe(1);
+
+    const duplicateBtn = Array.from(popups[0].querySelectorAll('button')).find(btn => btn.textContent?.includes('Duplicate'));
+    expect(duplicateBtn).toBeTruthy();
+
+    await act(async () => {
+      duplicateBtn!.click();
+      await new Promise(resolve => setTimeout(resolve, 0));
+    });
+
+    expect(duplicateSpy).toHaveBeenCalledWith('proj-beta');
+  });
 });

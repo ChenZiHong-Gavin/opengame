@@ -43,8 +43,22 @@ const MAX_COMMENT_PREVIEW_CACHE = 48;
 const MAX_PENDING_COMMENT_PREVIEWS = 24;
 const MAX_COMMENT_PREVIEW_DIMENSION = 960;
 const MAX_COMMENT_SCROLL_CONTAINERS = 24;
+const MAX_BLOCKED_EXTERNAL_RESOURCES = 20;
+// Unique blocked URLs are counted up to this higher cap so warnings and response
+// headers can report the real total. Beyond it the reported count becomes an
+// explicit lower bound ("at least N").
+const MAX_BLOCKED_EXTERNAL_RESOURCE_COUNT = 500;
+const MAX_VISUAL_EXPORT_SUBFRAME_NAVIGATIONS = 16;
 const READ_LIMIT_DEFAULT = 200_000;
 const IGNORED_DIRS = new Set(['node_modules', '.git', '__MACOSX', 'dist', 'build', '.next']);
+const DESIGN_HEADLESS_BASE_ARGS = [
+  '--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
+  '--disable-background-networking',
+  '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1',
+] as const;
+const VISUAL_EXPORT_DATA_RESOURCE_TYPES = new Set(['image', 'media', 'font']);
+const VISUAL_EXPORT_BLOB_RESOURCE_TYPES = new Set(['image', 'media']);
+const BLOCKED_EXTERNAL_PROTOCOLS = new Set(['http:', 'https:', 'ws:', 'wss:', 'file:', 'ftp:']);
 
 const TEXT_EXTS = new Set(['html', 'htm', 'css', 'js', 'mjs', 'cjs', 'ts', 'tsx', 'jsx', 'json', 'md', 'markdown', 'txt', 'svg', 'xml', 'csv', 'yaml', 'yml', 'glsl', 'vert', 'frag']);
 const BINARY_IMPORT_EXTS = new Set(['png', 'jpg', 'jpeg', 'webp', 'gif', 'avif', 'ico', 'bmp', 'svg', 'woff', 'woff2', 'ttf', 'otf', 'mp3', 'wav', 'ogg', 'mp4', 'webm']);
@@ -184,6 +198,143 @@ export function cleanDesignPath(raw: unknown): string {
 function isTextFile(filePath: string) {
   const ext = path.extname(filePath).slice(1).toLowerCase();
   return TEXT_EXTS.has(ext) || /^(license|notice|readme)(\.|$)/i.test(path.basename(filePath));
+}
+
+export function allowDesignExportNoSandbox(
+  env: Record<string, string | undefined> = process.env,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  return platform === 'linux' && env.OPENDESIGN_ALLOW_UNSANDBOXED_EXPORT === '1';
+}
+
+export type LaunchDesignHeadlessOptions =
+  | {
+      executablePath: string;
+      mode: 'export';
+      allowedOrigin: string;
+      env?: Record<string, string | undefined>;
+      platform?: NodeJS.Platform;
+    }
+  | {
+      executablePath: string;
+      mode: 'comment-preview';
+      allowedOrigin?: undefined;
+      env?: Record<string, string | undefined>;
+      platform?: NodeJS.Platform;
+    };
+
+export async function launchDesignHeadlessBrowser(
+  puppeteer: { launch: (options: Record<string, unknown>) => Promise<Browser> },
+  options: LaunchDesignHeadlessOptions,
+): Promise<Browser> {
+  const platform = options.platform ?? process.platform;
+  const env = options.env ?? process.env;
+  const args: string[] = [...DESIGN_HEADLESS_BASE_ARGS];
+  if (options.mode === 'export') {
+    const allowed = new URL(options.allowedOrigin);
+    // Route every non-snapshot host/port (including loopback and preconnect) into the rejecting local proxy.
+    args.push(
+      `--proxy-server=http://${allowed.host}`,
+      `--proxy-bypass-list=<-loopback>;${allowed.host}`,
+    );
+  }
+  const noSandboxAllowed = options.mode === 'export' && allowDesignExportNoSandbox(env, platform);
+  if (noSandboxAllowed) {
+    args.push('--no-sandbox', '--disable-setuid-sandbox');
+  }
+  const launchOpts = {
+    executablePath: options.executablePath,
+    headless: true,
+    pipe: true,
+    protocolTimeout: options.mode === 'comment-preview' ? 5000 : 30_000,
+    args,
+  };
+  try {
+    return await puppeteer.launch(launchOpts);
+  } catch (error) {
+    if (options.mode === 'comment-preview') throw error;
+    const message = error instanceof Error ? error.message : String(error);
+    const hint = platform === 'linux' && !noSandboxAllowed
+      ? ' If running inside an isolated Linux container without Chromium sandbox support, set OPENDESIGN_ALLOW_UNSANDBOXED_EXPORT=1 explicitly.'
+      : '';
+    throw new DesignError('UNSUPPORTED', `Headless browser failed to launch for visual export: ${message}${hint}`, 503);
+  }
+}
+
+export function isAllowedVisualExportRequest(input: {
+  url: string;
+  baseUrl: string;
+  pageUrl: string;
+  resourceType: string;
+  isNavigation: boolean;
+  isMainFrame: boolean;
+  loadedEntry: boolean;
+  subframeNavigations?: number;
+}): boolean {
+  const { url, baseUrl, pageUrl, resourceType, isNavigation, isMainFrame, loadedEntry, subframeNavigations = 0 } = input;
+  if (isNavigation) {
+    if (isMainFrame) return !loadedEntry && url === pageUrl;
+    if (!loadedEntry || subframeNavigations >= MAX_VISUAL_EXPORT_SUBFRAME_NAVIGATIONS) return false;
+    try {
+      const parsed = new URL(url);
+      if (parsed.protocol !== 'http:' || parsed.origin !== baseUrl) return false;
+      if (`${parsed.origin}${parsed.pathname}` === pageUrl) return false;
+      const rel = decodeURIComponent(parsed.pathname).replace(/^\/+/, '');
+      return fileKind(rel) === 'html';
+    } catch {
+      return false;
+    }
+  }
+  if (resourceType === 'document') return false;
+  if (url.startsWith('data:')) {
+    return VISUAL_EXPORT_DATA_RESOURCE_TYPES.has(resourceType);
+  }
+  if (url.startsWith('blob:')) {
+    return VISUAL_EXPORT_BLOB_RESOURCE_TYPES.has(resourceType)
+      && (url.startsWith('blob:null/') || url.startsWith(`blob:${baseUrl}/`));
+  }
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === 'http:' && parsed.origin === baseUrl;
+  } catch {
+    return false;
+  }
+}
+
+function formatBlockedExternalResource(rawUrl: string, baseUrl: string): string | null {
+  const trimmed = rawUrl.trim();
+  if (!trimmed || trimmed === 'inline' || trimmed === 'eval' || trimmed === 'about:blank') return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (!BLOCKED_EXTERNAL_PROTOCOLS.has(parsed.protocol)) return null;
+    if (parsed.origin === baseUrl) return null;
+    const summary = parsed.protocol === 'file:'
+      ? `file://${parsed.pathname}`
+      : `${parsed.origin}${parsed.pathname}`;
+    const sanitized = summary.replace(/[^\x20-\x7e]+/g, '').slice(0, 200);
+    return sanitized || null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Describe blocked external resources with an accurate count.
+ *
+ * `blocked` holds at most MAX_BLOCKED_EXTERNAL_RESOURCES samples, while `total`
+ * is the real number of unique blocked URLs. `countIsLowerBound` is only set
+ * when the separate tracking cap was exceeded, so `total` is then a floor.
+ */
+export function buildBlockedResourceWarning(blocked: string[], total = blocked.length, countIsLowerBound = false): string {
+  const count = Math.max(total, blocked.length, 0);
+  const subject = countIsLowerBound ? `at least ${count} external resource(s)` : `${count} external resource(s)`;
+  const preview = blocked.slice(0, 3).join(', ');
+  const remaining = count - Math.min(blocked.length, 3);
+  const extra = remaining > 0 ? ` (+${remaining}${countIsLowerBound ? ' or more' : ' more'})` : '';
+  const hint = 'Bundle local copies in the project if they are required.';
+  return preview
+    ? `Isolated export blocked ${subject}: ${preview}${extra}. ${hint}`
+    : `Isolated export blocked ${subject}. ${hint}`;
 }
 
 function computeRevision(files: { path: string; size: number; sha256: string }[]) {
@@ -1429,7 +1580,12 @@ export class DesignProjects {
     try {
       const browser = await launching;
       return await this.withSnapshotServer(files, async baseUrl => {
-        const context = await browser.createBrowserContext({ downloadBehavior: { policy: 'deny' } });
+        const snapshotHost = new URL(baseUrl).host;
+        const context = await browser.createBrowserContext({
+          downloadBehavior: { policy: 'deny' },
+          proxyServer: `http://${snapshotHost}`,
+          proxyBypassList: ['<-loopback>', snapshotHost],
+        });
         try {
           const page = await context.newPage();
           const pageUrl = `${baseUrl}/${anchor.filePath.split('/').map(encodeURIComponent).join('/')}`;
@@ -1570,9 +1726,18 @@ export class DesignProjects {
     return html;
   }
 
-  private async withSnapshotServer<T>(files: Map<string, Buffer>, fn: (baseUrl: string) => Promise<T>, options?: { isolated?: boolean }): Promise<T> {
-    let origin: string;
+  private async withSnapshotServer<T>(
+    files: Map<string, Buffer>,
+    fn: (baseUrl: string) => Promise<T>,
+    options?: { isolated?: boolean; allowLocalFrames?: boolean },
+  ): Promise<T> {
+    let origin = '';
     const server = http.createServer((req, res) => {
+      if (options?.isolated && (req.method === 'CONNECT' || /^[a-z][a-z0-9+.-]*:\/\//i.test(req.url || ''))) {
+        res.writeHead(403, { 'Cache-Control': 'no-store', Connection: 'close' });
+        res.end('Blocked');
+        return;
+      }
       let rel: string;
       try {
         const u = new URL(req.url || '/', origin);
@@ -1589,6 +1754,7 @@ export class DesignProjects {
           headers['Content-Security-Policy'] = [
             'sandbox allow-scripts',
             "default-src 'none'",
+            ...(options.allowLocalFrames ? [`frame-src ${origin}`] : []),
             `script-src ${origin} 'unsafe-inline'`,
             `style-src ${origin} 'unsafe-inline'`,
             `img-src ${origin} data: blob:`,
@@ -1603,26 +1769,53 @@ export class DesignProjects {
       res.writeHead(200, headers);
       res.end(body);
     });
-    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', () => resolve()));
-    const addr = server.address() as { port: number };
-    origin = `http://127.0.0.1:${addr.port}`;
+    if (options?.isolated) {
+      server.on('connect', (_req, socket) => {
+        socket.on('error', () => {});
+        socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
+      });
+    }
+    await new Promise<void>(resolve => {
+      server.listen(0, '127.0.0.1', () => {
+        const addr = server.address() as { port: number };
+        origin = `http://127.0.0.1:${addr.port}`;
+        resolve();
+      });
+    });
     try { return await fn(origin); } finally {
+      server.closeAllConnections?.();
       await new Promise<void>(resolve => server.close(() => resolve()));
     }
   }
 
-  private async launchHeadless(mode: 'export' | 'comment-preview' = 'export') {
+  private async launchHeadless(mode: 'comment-preview'): Promise<Browser>;
+  private async launchHeadless(mode: 'export', options: { allowedOrigin: string }): Promise<Browser>;
+  private async launchHeadless(mode: 'export' | 'comment-preview', options?: { allowedOrigin: string }): Promise<Browser> {
     const executablePath = await browserExecutable();
     if (!executablePath) throw new DesignError('UNSUPPORTED', 'Chrome/Chromium executable not found for visual export');
     const puppeteer = (await import('puppeteer-core')).default;
     if (mode === 'comment-preview') {
-      return puppeteer.launch({ executablePath, headless: true, pipe: true, protocolTimeout: 5000,
-        args: ['--force-webrtc-ip-handling-policy=disable_non_proxied_udp'] });
+      return launchDesignHeadlessBrowser(puppeteer, { executablePath, mode: 'comment-preview' });
     }
-    return puppeteer.launch({ executablePath, headless: true, args: ['--no-sandbox', '--disable-gpu-sandbox'] });
+    return launchDesignHeadlessBrowser(puppeteer, {
+      executablePath,
+      mode: 'export',
+      allowedOrigin: options!.allowedOrigin,
+    });
   }
 
-  async exportProject(id: string, input: { format: DesignExportFormat; versionId?: string | null; filePath?: string | null }): Promise<{ filename: string; mime: string; data: Buffer }> {
+  async exportProject(
+    id: string,
+    input: { format: DesignExportFormat; versionId?: string | null; filePath?: string | null },
+  ): Promise<{
+    filename: string;
+    mime: string;
+    data: Buffer;
+    blockedExternalResources?: string[];
+    blockedExternalResourceCount?: number;
+    blockedExternalCountIsLowerBound?: boolean;
+    warnings?: string[];
+  }> {
     if (!designExportFormats.includes(input.format)) throw new DesignError('INVALID_ARGUMENT', `Unsupported export format: ${input.format}`);
     const { stored, files, entry: snapshotEntry } = await this.snapshotMap(id, input.versionId);
     const slug = stored.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'design-project';
@@ -1647,65 +1840,157 @@ export class DesignProjects {
       return { filename: `${slug}.html`, mime: 'text/html; charset=utf-8', data: Buffer.from(this.inlineHtml(entry, files), 'utf8') };
     }
 
-    // Visual exports (PDF, PNG, PPTX) use Chrome via puppeteer-core.
+    if (!files.has(entry)) throw new DesignError('NOT_FOUND', `Entry file ${entry} not found`);
+    if (fileKind(entry) !== 'html') {
+      throw new DesignError('INVALID_ARGUMENT', `Visual export requires an HTML entry file: ${entry}`);
+    }
+
+    // Visual exports (PDF, PNG, PPTX) render inside an isolated snapshot context with egress blocked.
     return this.withSnapshotServer(files, async baseUrl => {
-      const browser = await this.launchHeadless();
+      const browser = await this.launchHeadless('export', { allowedOrigin: baseUrl });
       try {
-        const page = await browser.newPage();
-        const isDeck = stored.scenario === 'deck';
-        await page.setViewport(isDeck ? { width: 1920, height: 1080, deviceScaleFactor: 1 } : { width: 1440, height: 900, deviceScaleFactor: 2 });
-        await page.goto(`${baseUrl}/${encodeURI(entry)}`, { waitUntil: 'networkidle0', timeout: 30_000 });
-        await page.evaluate(() => document.fonts?.ready).catch(() => undefined);
-
-        if (input.format === 'png') {
-          const buf = Buffer.from(await page.screenshot({ type: 'png', fullPage: !isDeck }));
-          return { filename: `${slug}.png`, mime: 'image/png', data: buf };
-        }
-
-        if (input.format === 'pdf') {
-          const pdf = Buffer.from(await page.pdf(isDeck
-            ? { width: '1920px', height: '1080px', printBackground: true, margin: { top: 0, right: 0, bottom: 0, left: 0 } }
-            : { format: 'A4', printBackground: true, preferCSSPageSize: true }));
-          return { filename: `${slug}.pdf`, mime: 'application/pdf', data: pdf };
-        }
-
-        // PPTX: capture every slide (via OD deck protocol or slide elements) + speaker notes.
-        const slideInfo = await page.evaluate(() => {
-          const selector = '.slide, [data-screen-label], .deck-slide, .ppt-slide, .slide-frame';
-          const count = document.querySelectorAll(selector).length;
-          let notes: string[] = [];
-          const script = document.getElementById('speaker-notes');
-          if (script?.textContent) {
-            try {
-              const parsed = JSON.parse(script.textContent);
-              notes = Array.isArray(parsed) ? parsed.map(String) : Array.isArray(parsed?.notes) ? parsed.notes.map(String) : [];
-            } catch {}
-          }
-          if (!notes.length) {
-            notes = Array.from(document.querySelectorAll(selector)).map(el => el.querySelector('aside.notes, .notes')?.textContent?.trim() ?? '');
-          }
-          return { count: Math.max(1, count), notes };
+        const snapshotHost = new URL(baseUrl).host;
+        const context = await browser.createBrowserContext({
+          downloadBehavior: { policy: 'deny' },
+          proxyServer: `http://${snapshotHost}`,
+          proxyBypassList: ['<-loopback>', snapshotHost],
         });
+        try {
+          const page = await context.newPage();
+          const pageUrl = `${baseUrl}/${entry.split('/').map(encodeURIComponent).join('/')}`;
+          const isDeck = stored.scenario === 'deck';
+          await page.setViewport(isDeck ? { width: 1920, height: 1080, deviceScaleFactor: 1 } : { width: 1440, height: 900, deviceScaleFactor: 2 });
+          await page.setBypassServiceWorker(true);
 
-        const pptxMod = await import('pptxgenjs');
-        const PptxGenJS = ((pptxMod as any).default ?? pptxMod) as new () => any;
-        const pptx = new PptxGenJS();
-        pptx.layout = 'LAYOUT_WIDE';
-        pptx.title = stored.title;
+          // Deduplicates every blocked URL up to the counting cap, so the reported
+          // total stays exact even when only the first samples are returned.
+          const blockedExternalSeen = new Set<string>();
+          let blockedExternalCountTruncated = false;
+          const blockedExternalSamples: string[] = [];
+          const recordBlockedExternal = (rawUrl?: string) => {
+            if (!rawUrl) return;
+            const formatted = formatBlockedExternalResource(rawUrl, baseUrl);
+            if (!formatted || blockedExternalSeen.has(formatted)) return;
+            if (blockedExternalSeen.size >= MAX_BLOCKED_EXTERNAL_RESOURCE_COUNT) {
+              blockedExternalCountTruncated = true;
+              return;
+            }
+            blockedExternalSeen.add(formatted);
+            if (blockedExternalSamples.length < MAX_BLOCKED_EXTERNAL_RESOURCES) blockedExternalSamples.push(formatted);
+          };
 
-        for (let i = 0; i < slideInfo.count; i++) {
-          await showSnapshotSlide(page, i);
-          const shot = Buffer.from(await page.screenshot({ type: 'png' }));
-          const slide = pptx.addSlide();
-          slide.addImage({ data: `data:image/png;base64,${shot.toString('base64')}`, x: 0, y: 0, w: '100%', h: '100%' });
-          if (slideInfo.notes[i]) slide.addNotes(slideInfo.notes[i]);
+          const cdp = await page.createCDPSession().catch(() => null);
+          try {
+            if (cdp) {
+              cdp.on('Audits.issueAdded', (event?: { issue?: { code?: string; details?: { contentSecurityPolicyIssueDetails?: { blockedURL?: string } } } }) => {
+                const issue = event?.issue;
+                if (issue?.code === 'ContentSecurityPolicyIssue') {
+                  recordBlockedExternal(issue.details?.contentSecurityPolicyIssueDetails?.blockedURL);
+                }
+              });
+              await cdp.send('Audits.enable').catch(() => {});
+            }
+
+            await page.setRequestInterception(true);
+            let loadedEntry = false;
+            let subframeNavigations = 0;
+            page.on('request', request => {
+              const url = request.url();
+              const isNavigation = request.isNavigationRequest();
+              const isMainFrame = request.frame() === page.mainFrame();
+              const allowed = isAllowedVisualExportRequest({
+                url,
+                baseUrl,
+                pageUrl,
+                resourceType: request.resourceType(),
+                isNavigation,
+                isMainFrame,
+                loadedEntry,
+                subframeNavigations,
+              });
+              if (allowed && isNavigation) {
+                if (isMainFrame) loadedEntry = true;
+                else subframeNavigations++;
+              }
+              if (!allowed) recordBlockedExternal(url);
+              void (allowed ? request.continue() : request.abort('blockedbyclient')).catch(() => {});
+            });
+
+            const response = await page.goto(pageUrl, { waitUntil: 'networkidle0', timeout: 30_000 });
+            if (!response?.ok()) throw new DesignError('NOT_FOUND', `Visual export could not load ${entry}`);
+            await page.evaluate(() => document.fonts?.ready).catch(() => undefined);
+
+            const diagnostics = () => {
+              const count = blockedExternalSeen.size;
+              if (!count) return {};
+              return {
+                blockedExternalResources: blockedExternalSamples,
+                blockedExternalResourceCount: count,
+                ...(blockedExternalCountTruncated ? { blockedExternalCountIsLowerBound: true } : {}),
+                warnings: [buildBlockedResourceWarning(blockedExternalSamples, count, blockedExternalCountTruncated)],
+              };
+            };
+
+            if (input.format === 'png') {
+              const buf = Buffer.from(await page.screenshot({ type: 'png', fullPage: !isDeck }));
+              return { filename: `${slug}.png`, mime: 'image/png', data: buf, ...diagnostics() };
+            }
+
+            if (input.format === 'pdf') {
+              const pdf = Buffer.from(await page.pdf(isDeck
+                ? { width: '1920px', height: '1080px', printBackground: true, margin: { top: 0, right: 0, bottom: 0, left: 0 } }
+                : { format: 'A4', printBackground: true, preferCSSPageSize: true }));
+              return { filename: `${slug}.pdf`, mime: 'application/pdf', data: pdf, ...diagnostics() };
+            }
+
+            // PPTX: capture every slide (via OD deck protocol or slide elements) + speaker notes.
+            const slideInfo = await page.evaluate(() => {
+              const selector = '.slide, [data-screen-label], .deck-slide, .ppt-slide, .slide-frame';
+              const count = document.querySelectorAll(selector).length;
+              let notes: string[] = [];
+              const script = document.getElementById('speaker-notes');
+              if (script?.textContent) {
+                try {
+                  const parsed = JSON.parse(script.textContent);
+                  notes = Array.isArray(parsed) ? parsed.map(String) : Array.isArray(parsed?.notes) ? parsed.notes.map(String) : [];
+                } catch {}
+              }
+              if (!notes.length) {
+                notes = Array.from(document.querySelectorAll(selector)).map(el => el.querySelector('aside.notes, .notes')?.textContent?.trim() ?? '');
+              }
+              return { count: Math.max(1, count), notes };
+            });
+
+            const pptxMod = await import('pptxgenjs');
+            const PptxGenJS = ((pptxMod as any).default ?? pptxMod) as new () => any;
+            const pptx = new PptxGenJS();
+            pptx.layout = 'LAYOUT_WIDE';
+            pptx.title = stored.title;
+
+            for (let i = 0; i < slideInfo.count; i++) {
+              await showSnapshotSlide(page, i);
+              const shot = Buffer.from(await page.screenshot({ type: 'png' }));
+              const slide = pptx.addSlide();
+              slide.addImage({ data: `data:image/png;base64,${shot.toString('base64')}`, x: 0, y: 0, w: '100%', h: '100%' });
+              if (slideInfo.notes[i]) slide.addNotes(slideInfo.notes[i]);
+            }
+            const out = await pptx.write({ outputType: 'nodebuffer' }) as Buffer;
+            return {
+              filename: `${slug}.pptx`,
+              mime: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+              data: Buffer.from(out),
+              ...diagnostics(),
+            };
+          } finally {
+            await cdp?.detach().catch(() => {});
+          }
+        } finally {
+          await context.close().catch(() => {});
         }
-        const out = await pptx.write({ outputType: 'nodebuffer' }) as Buffer;
-        return { filename: `${slug}.pptx`, mime: 'application/vnd.openxmlformats-officedocument.presentationml.presentation', data: Buffer.from(out) };
       } finally {
-        await browser.close();
+        await browser.close().catch(() => {});
       }
-    });
+    }, { isolated: true, allowLocalFrames: true });
   }
 
   private async registerImportedFiles(rawEntries: Map<string, Buffer>, titleHint?: string, origin = ''): Promise<DesignProjectDetail> {
@@ -1789,11 +2074,12 @@ export class DesignProjects {
     const info = await stat(resolved);
     if (info.isFile()) {
       const handle = await open(resolved, constants.O_RDONLY | constants.O_NOFOLLOW);
+      let data: Buffer;
       try {
         if (info.size > MAX_IMPORT_BYTES) throw new DesignError('INVALID_ARGUMENT', 'ZIP exceeds 100 MB limit');
-        const data = await handle.readFile();
-        return this.importZip(data, { titleHint: opts.titleHint ?? path.basename(resolved, path.extname(resolved)), origin: opts.origin });
+        data = await handle.readFile();
       } finally { await handle.close(); }
+      return await this.importZip(data, { titleHint: opts.titleHint ?? path.basename(resolved, path.extname(resolved)), origin: opts.origin });
     }
     if (!info.isDirectory()) throw new DesignError('INVALID_ARGUMENT', 'sourcePath must be a ZIP file or folder');
     const map = new Map<string, Buffer>();
@@ -2203,6 +2489,12 @@ export async function designHttp(
         'Content-Type': result.mime,
         'Content-Disposition': attachmentDisposition(result.filename),
         'Content-Length': result.data.length,
+        ...(result.blockedExternalResourceCount ? {
+          // Full count of unique blocked URLs; a trailing '+' means the tracking cap
+          // was exceeded and the number is a lower bound.
+          'X-OpenMotion-Blocked-External-Resources': `${result.blockedExternalResourceCount}${result.blockedExternalCountIsLowerBound ? '+' : ''}`,
+          ...(result.warnings?.[0] ? { 'X-OpenMotion-Export-Warning': result.warnings[0].replace(/[^\x20-\x7e]+/g, ' ').trim() } : {}),
+        } : {}),
         'Cache-Control': 'no-store',
         'X-Content-Type-Options': 'nosniff',
       });
@@ -2389,7 +2681,20 @@ export async function dispatchDesignTool(
         const outPath = args.outputPath ? path.resolve(args.outputPath) : path.join(exportDir, `${Date.now()}-${exported.filename}`);
         await mkdir(path.dirname(outPath), { recursive: true });
         await writeFile(outPath, exported.data);
-        return { projectId: args.projectId, format: args.format, filename: exported.filename, mime: exported.mime, bytes: exported.data.length, outputPath: outPath };
+        return {
+          projectId: args.projectId,
+          format: args.format,
+          filename: exported.filename,
+          mime: exported.mime,
+          bytes: exported.data.length,
+          outputPath: outPath,
+          ...(exported.blockedExternalResourceCount ? {
+            blockedExternalResources: exported.blockedExternalResources,
+            blockedExternalResourceCount: exported.blockedExternalResourceCount,
+            ...(exported.blockedExternalCountIsLowerBound ? { blockedExternalCountIsLowerBound: true } : {}),
+            warnings: exported.warnings,
+          } : {}),
+        };
       }
       case 'import': {
         if (!args.sourcePath) throw new DesignError('INVALID_ARGUMENT', 'sourcePath is required');

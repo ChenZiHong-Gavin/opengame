@@ -57,6 +57,7 @@ export function toGatewayModel(model: DirectoryModel): Model | null {
     modality,
     source: model.source,
     mode: model.mode ?? `text-to-${modality}`,
+    ...(model.audioKind ? { audioKind: model.audioKind } : {}),
     ...(model.defaults ? { defaults: model.defaults } : {}),
     ...(model.supportsImageReference !== undefined ? { supportsImageReference: model.supportsImageReference } : {}),
     ...(maxInputImages !== undefined ? { maxInputImages } : {}),

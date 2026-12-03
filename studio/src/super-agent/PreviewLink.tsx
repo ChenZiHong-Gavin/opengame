@@ -8,7 +8,7 @@ import { useI18n } from '../i18n/I18n';
 
 export const PreviewLinkContext = createContext<{
   chatId?: string | null;
-  workingDir?: string;
+  rootId?: string;
   rootKey?: string;
   resolvePath?: (path: string) => string;
   onNotify?: (message: string, tone: 'error') => void;
@@ -39,7 +39,7 @@ export function PreviewLink({ children, href, filePath, artifact, onOpen, classN
   label?: string;
   current?: boolean;
 }) {
-  const { chatId, workingDir, rootKey, resolvePath, onNotify } = useContext(PreviewLinkContext);
+  const { chatId, rootId, rootKey, resolvePath, onNotify } = useContext(PreviewLinkContext);
   const { t } = useI18n();
   let target: Target | undefined;
   const resolved = artifact?.filePath ?? (filePath && (resolvePath ? resolvePath(filePath) : filePath));
@@ -53,14 +53,16 @@ export function PreviewLink({ children, href, filePath, artifact, onOpen, classN
     target = { href: assetMediaUrl(artifact.assetId, artifact.versionId), file: { kind: 'library-asset', assetId: artifact.assetId, versionId: artifact.versionId } };
   } else if (libraryRef) {
     target = { href: assetMediaUrl(libraryRef.assetId, libraryRef.versionId), file: { kind: 'library-asset', assetId: libraryRef.assetId, versionId: libraryRef.versionId } };
-  } else if (isLocalPath && (chatId || workingDir)) {
+  } else if (isLocalPath && (chatId || rootId)) {
     const params = new URLSearchParams({ path, raw: '1' });
-    if (chatId) params.set('chatId', chatId);
-    else if (workingDir) params.set('workingDir', workingDir);
     const key = path.startsWith('/') || windowsDrive ? undefined : artifact?.rootKey || rootKey;
+    const useRegisteredRoot = Boolean(rootId && key?.startsWith('registered:'));
+    if (useRegisteredRoot && rootId) params.set('rootId', rootId);
+    else if (chatId) params.set('chatId', chatId);
+    else if (rootId) params.set('rootId', rootId);
     if (key) params.set('rootKey', key);
     target = { href: `${SUPER_AGENT_API}/file-content?${params}`,
-      file: chatId ? { kind: 'workspace-file', conversationId: chatId, path, ...(key ? { rootKey: key } : {}) } : undefined };
+      file: chatId && !useRegisteredRoot ? { kind: 'workspace-file', conversationId: chatId, path, ...(key ? { rootKey: key } : {}) } : undefined };
   } else if (href) {
     target = { href, file: linkedFile(href, chatId) };
   }

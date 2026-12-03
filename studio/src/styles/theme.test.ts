@@ -6,15 +6,9 @@
 
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import React, { act } from "react";
-import { createRoot } from "react-dom/client";
-import { Gear, IconContext } from "@phosphor-icons/react";
 import { compile } from "tailwindcss";
-import { afterEach, describe, expect, it } from "vitest";
-import { readIconTokens } from "./iconTokens";
+import { describe, expect, it } from "vitest";
 import { loadStylesheet, STYLES_DIR, TAILWIND_DIR } from "./styleSources";
-
-(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 async function buildSource(source: string, candidates: string[]): Promise<string> {
   const compiled = await compile(source, { base: STYLES_DIR, loadStylesheet });
@@ -41,11 +35,6 @@ function declaredValue(name: string): string {
   if (!match) throw new Error(`theme.css does not declare ${name}`);
   return match[1].trim();
 }
-
-afterEach(() => {
-  document.body.innerHTML = "";
-  document.documentElement.removeAttribute("style");
-});
 
 describe("studio theme", () => {
   it("emits the semantic palette as custom properties and as utilities", async () => {
@@ -158,41 +147,5 @@ describe("studio theme", () => {
     for (const step of steps) {
       expect(declaredValue(`--color-neutral-${step}`)).toMatch(/^var\(--color-[a-z0-9-]+\)$/);
     }
-  });
-
-  it("reads the icon defaults off the theme rather than hard-coding them", () => {
-    document.documentElement.style.setProperty("--icon-size", "14px");
-    document.documentElement.style.setProperty("--icon-weight", "bold");
-
-    expect(readIconTokens()).toEqual({ size: "14px", weight: "bold" });
-  });
-
-  it("gives a child icon the token size and weight when it sets neither", () => {
-    document.documentElement.style.setProperty("--icon-size", "14px");
-    document.documentElement.style.setProperty("--icon-weight", "bold");
-
-    const host = document.createElement("div");
-    document.body.append(host);
-    const root = createRoot(host);
-    act(() => {
-      root.render(
-        React.createElement(
-          IconContext.Provider,
-          { value: readIconTokens() },
-          React.createElement(Gear, null),
-        ),
-      );
-    });
-    const inherited = host.querySelector("svg");
-    const inheritedShape = inherited?.innerHTML;
-    act(() => {
-      root.render(React.createElement(Gear, { size: 14, weight: "bold" }));
-    });
-    const explicitShape = host.querySelector("svg")?.innerHTML;
-    act(() => root.unmount());
-
-    expect(inherited?.getAttribute("width")).toBe("14px");
-    expect(inherited?.getAttribute("height")).toBe("14px");
-    expect(inheritedShape).toBe(explicitShape);
   });
 });

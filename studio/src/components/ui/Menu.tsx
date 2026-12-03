@@ -46,6 +46,51 @@ const VIEWPORT_MARGIN = 8;
 
 const menuPopup = cn(popupSurface, "min-w-36 p-1 shadow-menu");
 
+/**
+ * The one popup recipe every menu root renders: inline portal host, positioner, popup chrome,
+ * panel presentation and preview state. `Menu` and `SharedMenuRoot` differ only in their
+ * trigger, so the surface they show cannot drift.
+ */
+function MenuPopupSurface({
+  side = "bottom",
+  align = "start",
+  sideOffset = SIDE_OFFSET,
+  container,
+  className,
+  "aria-label": ariaLabel,
+  "data-preview-state": previewState,
+  presentation = "standard",
+  children,
+}: Pick<PositionedProps, "side" | "align" | "sideOffset" | "container" | "className" | "aria-label" | "data-preview-state"> & {
+  presentation?: "standard" | "panel";
+  children: ReactNode;
+}) {
+  const inline = useInlinePortal(container);
+  return (
+    <>
+      {inline.host}
+      <BaseMenu.Portal {...inline.portal}>
+        <BaseMenu.Positioner
+          side={side}
+          align={align}
+          sideOffset={sideOffset}
+          collisionPadding={VIEWPORT_MARGIN}
+          className={POPUP_LAYER}
+        >
+          <BaseMenu.Popup
+            render={presentation === "panel" ? <MenuPanel /> : undefined}
+            aria-label={ariaLabel}
+            data-preview-state={previewState}
+            className={cn(presentation === "panel" ? cn("motion-positioned-menu", floatingMotion("duration-open")) : menuPopup, className)}
+          >
+            {children}
+          </BaseMenu.Popup>
+        </BaseMenu.Positioner>
+      </BaseMenu.Portal>
+    </>
+  );
+}
+
 /** One row. `data-highlighted` is set by keyboard and pointer alike, so the seen row is the Enter row. */
 const itemBase = cn(
   "flex cursor-default select-none items-center justify-between gap-6 rounded-sm px-2 py-1.5",
@@ -103,33 +148,88 @@ export function Menu({
   "data-preview-state": previewState,
   ...root
 }: MenuProps) {
-  const inline = useInlinePortal(container);
   return (
     <BaseMenu.Root {...root}>
       {tooltip === undefined ? <BaseMenu.Trigger render={trigger} /> : (
         <Tooltip label={tooltip} wrap><BaseMenu.Trigger render={trigger} /></Tooltip>
       )}
-      {inline.host}
-      <BaseMenu.Portal {...inline.portal}>
-        <BaseMenu.Positioner
+      <MenuPopupSurface
+        side={side}
+        align={align}
+        sideOffset={sideOffset}
+        container={container}
+        className={className}
+        aria-label={ariaLabel}
+        data-preview-state={previewState}
+        presentation={presentation}
+      >
+        {children}
+      </MenuPopupSurface>
+    </BaseMenu.Root>
+  );
+}
+
+export const createMenuHandle = BaseMenu.createHandle;
+
+interface SharedMenuRootProps<Payload>
+  extends PositionedProps, Omit<ComponentPropsWithoutRef<typeof BaseMenu.Root>, "children" | "handle"> {
+  handle: BaseMenu.Handle<Payload>;
+  presentation?: "standard" | "panel";
+  children: (payload: Payload | undefined) => ReactNode;
+}
+
+/**
+ * A single shared menu root for list/grid cards. Triggers attach via
+ * `SharedMenuTrigger` with the same handle and pass their row payload so
+ * closed cards avoid mounting per-item menu roots and portals.
+ */
+export function SharedMenuRoot<Payload>({
+  handle,
+  presentation = "standard",
+  children,
+  side = "bottom",
+  align = "start",
+  sideOffset = SIDE_OFFSET,
+  container,
+  className,
+  "aria-label": ariaLabel,
+  "data-preview-state": previewState,
+  ...root
+}: SharedMenuRootProps<Payload>) {
+  return (
+    <BaseMenu.Root {...root} handle={handle}>
+      {({ payload }) => (
+        <MenuPopupSurface
           side={side}
           align={align}
           sideOffset={sideOffset}
-          collisionPadding={VIEWPORT_MARGIN}
-          className={POPUP_LAYER}
+          container={container}
+          className={className}
+          aria-label={ariaLabel}
+          data-preview-state={previewState}
+          presentation={presentation}
         >
-          <BaseMenu.Popup
-            render={presentation === "panel" ? <MenuPanel /> : undefined}
-            aria-label={ariaLabel}
-            data-preview-state={previewState}
-            className={cn(presentation === "panel" ? cn("motion-positioned-menu", floatingMotion("duration-open")) : menuPopup, className)}
-          >
-            {children}
-          </BaseMenu.Popup>
-        </BaseMenu.Positioner>
-      </BaseMenu.Portal>
+          {children(payload)}
+        </MenuPopupSurface>
+      )}
     </BaseMenu.Root>
   );
+}
+
+/** Detached trigger bound to a `SharedMenuRoot` via `createMenuHandle()`. */
+export function SharedMenuTrigger<Payload>({
+  handle,
+  payload,
+  trigger,
+  tooltip,
+}: {
+  handle: BaseMenu.Handle<Payload>;
+  payload: Payload;
+  trigger: ReactElement;
+  tooltip?: string;
+}) {
+  const node = <BaseMenu.Trigger handle={handle} payload={payload} render={trigger} />;
+  return tooltip === undefined ? node : <Tooltip label={tooltip} wrap>{node}</Tooltip>;
 }
 
 /** Nested choices share the parent menu's keyboard navigation and collision handling. */

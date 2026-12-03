@@ -1,56 +1,45 @@
-import { memo } from 'react';
+import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Button } from 'open-design-ui/button';
+import { isReadyBuiltInTemplate } from '../../../shared/game-contract';
+import type { ScenarioId } from '../../../shared/scenarios';
+import { scenarioCover } from '../scenario/scenarioCovers';
+import { ExploreGridPreview } from './ExploreGridPreview';
 import { HorizontalRail } from './HorizontalRail';
-import { findTechniqueStudio, type CreativeStudio } from '../../../shared/studio-catalog';
 import { useI18n } from '../i18n/I18n';
 import { RemixIcon } from '../icons/RemixIcons';
+import { CoverPlaceholder } from '../components/ui/CoverPlaceholder';
 import { Skeleton } from '../components/ui/Skeleton';
+import { Tab, TabPanel, Tabs, TabsList } from '../components/ui/Tabs';
 import { ModelStoryGallery, StoryCard } from './ModelStoryGallery';
-import { ProviderAvatar } from './settingsPrimitives';
 import { useWorkspaceChrome } from './WorkspaceChromeContext';
 import type { useMediaCatalog } from './useMediaCatalog';
-import { floatingCity, seedanceStory, gptImageStory, storyModels, type ModelStory } from './exploreModelStories';
-import { animeOpeningScenario, mcpCapabilities } from './mcpCapabilities';
-import { supportsScene, type StudioDestination } from './creativeStudios';
+import { storyModels, type ModelStory } from './exploreModelStories';
+import { sceneExamples } from './sceneShowcase';
+import { mediaEditorDestination, supportsScene, type StudioDestination } from './creativeStudios';
 import { archivedSkillPoster } from './skillCatalog';
-import { communityGames, genreLabels, styleLabels } from './game/gameCatalog';
-import { localizedGameDescription, localizedGameTitle } from './game/gameSuperAgent';
-import castleValleyPoster from './game/community/omw-castle-valley.jpg';
-
-const sale = archivedSkillPoster('sale-countdown');
-const shorts = archivedSkillPoster('multi-clips-to-reels');
-const paintedFilm = archivedSkillPoster('footage-to-handpainted');
-const printCover = archivedSkillPoster('color-pop-poster');
-const blueprint = archivedSkillPoster('chalk-blueprint');
-const launch = archivedSkillPoster('premium-halo');
+import { bundledGames, communityGames, coverUrl, gameApi, genreLabels, isMarketGame } from './game/gameCatalog';
+import { buildGameLeaderboards, LEADERBOARD_IP_EXCLUDED } from './game/gameLeaderboardData';
+import { localizedGameTitle } from './game/gameSuperAgent';
 
 type StoryActions = {
   onNavigate: (target: StudioDestination, prompt: string) => void;
   onModel: (id: string) => void;
-  onClaude: (example?: string) => void;
-  onChooseStudio: (studio: CreativeStudio) => void;
-  onOpenBlackFriday: (button: HTMLButtonElement) => void;
 };
 
-export const ExploreHighlights = memo(function ExploreHighlights({ onChooseStudio, onOpenBlackFriday }: Pick<StoryActions, 'onChooseStudio' | 'onOpenBlackFriday'>) {
-  const { t } = useI18n();
-  const jump = (id: string) => {
-    const heading = document.getElementById('explore-' + id);
-    heading?.focus({ preventScroll: true });
-    heading?.scrollIntoView({ block: 'start' });
-  };
-  return <section aria-labelledby="explore-highlights">
-    <header className="om-discovery-heading"><h2 id="explore-highlights">{t('Explore highlights')}</h2></header>
-    <HorizontalRail label="Explore highlights" className="om-highlights" viewportClassName="om-stories-rail">
-      <StoryCard title={seedanceStory.title} poster={paintedFilm} label={t('Cinema Studio') + ' · ' + t('Video')} description={seedanceStory.description} onClick={() => jump('seedance')} />
-      <StoryCard title="Game Studio" poster={castleValleyPoster} label={t('Super Agent') + ' · ' + t('Game Studio')} description={t('Build, play, and share web games with your Agent')} onClick={() => jump('games')} />
-      <StoryCard title="Black Friday collection" poster={sale} label={t('Template library')} description="Browse Black Friday video references and Skills for your sale." onClick={event => onOpenBlackFriday(event.currentTarget)} />
-      <StoryCard title="Claude Fable 5.2" poster={blueprint} label="Claude Code · OpenMotion MCP" description="From a keyframe to an anime opening" onClick={() => jump('claude')} />
-      <StoryCard title={gptImageStory.title} poster={printCover} label={t('Design Studio') + ' · ' + t('Image')} description={gptImageStory.description} onClick={() => jump('gpt-image')} />
-      <StoryCard title="Shorts Studio" poster={shorts} label={t('Short-form video')} description="Cut a recording into vertical shorts or assemble several clips into one reel." onClick={() => onChooseStudio(findTechniqueStudio('shorts')!)} />
-    </HorizontalRail>
+function ModelFeature({ heading, title, tone, description, action, children }: {
+  heading: string; title: string; tone: string; description?: string;
+  action: ReactNode; children: ReactNode;
+}) {
+  return <section className="om-model-feature" aria-labelledby={heading} data-tone={tone}>
+    <header className="om-model-feature-copy">
+      <h2 id={heading} tabIndex={-1}>{title}</h2>
+      {tone === 'agent' && action}
+      {description && <p>{description}</p>}
+      {tone !== 'agent' && action}
+    </header>
+    <div className="om-model-feature-examples">{children}</div>
   </section>;
-});
+}
 
 export const ModelCollection = memo(function ModelCollection({ story, gateway, onNavigate, onModel }: {
   story: ModelStory; gateway: ReturnType<typeof useMediaCatalog>;
@@ -58,78 +47,127 @@ export const ModelCollection = memo(function ModelCollection({ story, gateway, o
   const { t } = useI18n(), { openModelSettings } = useWorkspaceChrome();
   const models = storyModels(story, gateway.catalog);
   const loading = !gateway.catalog && !gateway.failed;
+  const previewStory = story.wideCase ? { ...story, cases: [...story.cases, story.wideCase] } : story;
   const featured = models.find(model => supportsScene(model, story.cases[0].destination.scene))
     ?? models.find(model => story.cases.some(c => supportsScene(model, c.destination.scene)));
-  const heading = 'explore-' + story.id;
-  return <section aria-labelledby={heading}>
-    <header className="om-discovery-heading"><div>
-      <h2 id={heading} tabIndex={-1}>{story.title}</h2>
-      <p className="om-muted">{t(story.description)}</p>
-    </div>
-      {loading ? <Skeleton className="om-story-action-skeleton" /> : gateway.failed ? <Button type="button" variant="secondary" className="om-button" onClick={gateway.retry}>{t('Retry loading models')}</Button> :
-        <Button type="button" variant="secondary" className="om-button" onClick={featured ? () => onModel(featured.id) : openModelSettings}>{t(featured ? 'Model details' : 'Manage providers')}<RemixIcon name="arrow-right-line" size={16} /></Button>}
-    </header>
-    <ModelStoryGallery story={story} models={models} loading={loading} onNavigate={onNavigate} brandedFallback showLabels={false} />
-  </section>;
+  const action = loading ? <Skeleton className="om-story-action-skeleton" />
+    : gateway.failed ? <Button type="button" variant="secondary" className="om-button" onClick={gateway.retry}>{t('Retry loading models')}</Button>
+      : featured
+        ? <Button type="button" variant="ghost" size="lg" className="text-step-14" onClick={() => onModel(featured.id)}>{t('View examples')}<RemixIcon name="arrow-right-line" size={18} /></Button>
+        : <Button type="button" variant="secondary" className="om-button" onClick={openModelSettings}>{t('Manage providers')}<RemixIcon name="arrow-right-line" size={16} /></Button>;
+  return <ModelFeature heading={'explore-' + story.id} title={story.title} tone={story.modality} description={t(story.description)} action={action}>
+    <ModelStoryGallery story={previewStory} models={models} loading={loading} onNavigate={onNavigate} brandedFallback showLabels={false} preview />
+  </ModelFeature>;
 });
 
-const FEATURED_GAME_IDS = ['community-little-prince', 'community-tennis-go-wild'] as const;
+const fallbackGameCatalog = [...communityGames, ...bundledGames.map(game => ({ ...game, cover: null }))];
+const exploreGameTabs = [
+  { id: 'money', label: 'Money-making games' },
+  { id: 'play', label: 'For players' },
+  { id: 'make', label: 'For creators' },
+] as const;
+const exploreGameLimit = 8;
+const loadingGameCards = Array.from({ length: exploreGameLimit }, (_, index) => <CoverPlaceholder key={index} />);
 
-export const GameStories = memo(function GameStories({ onOpenGameStudio, onBuildGameInSuperAgent }: {
-  onOpenGameStudio: (gameId?: string) => void;
-  onBuildGameInSuperAgent?: () => void;
-}) {
+export const ExploreGameTemplates = memo(function ExploreGameTemplates({ onOpenGame }: { onOpenGame: (id?: string, view?: 'templates') => void }) {
   const { t, locale } = useI18n();
-  const preferred = FEATURED_GAME_IDS.map(id => communityGames.find(game => game.id === id)).filter((game): game is NonNullable<typeof game> => Boolean(game));
-  const featured = preferred.length === 2 ? preferred : communityGames.slice(0, 2);
-  return <section className="om-card om-claude-stories" aria-labelledby="explore-games">
-    <div className="om-claude-intro">
-      <span className="om-feed-card-label"><RemixIcon name="gamepad-line" size={16} />{t('Super Agent')} · {t('Playable web games')}</span>
-      <div className="om-discovery-heading"><h2 id="explore-games" tabIndex={-1}>{t('Game Studio')}</h2></div>
-      <p className="om-muted">{t('Describe a single-player game in one line, refine it with Super Agent, and publish a shareable link.')}</p>
-      <div className="om-story-intro-actions">
-        {onBuildGameInSuperAgent && (
-          <Button type="button" variant="primary" className="om-button" data-primary onClick={onBuildGameInSuperAgent}>
-            {t('Build a game')}<RemixIcon name="arrow-right-line" size={16} />
-          </Button>
-        )}
-        <Button
-          type="button"
-          variant={onBuildGameInSuperAgent ? 'secondary' : 'primary'}
-          className="om-button"
-          data-primary={onBuildGameInSuperAgent ? undefined : true}
-          onClick={() => onOpenGameStudio()}
-        >
-          {t('Explore games')}<RemixIcon name="arrow-right-line" size={16} />
-        </Button>
-      </div>
-    </div>
-    {featured.map(game => (
-      <StoryCard
-        key={game.id}
-        title={localizedGameTitle(game, locale)}
-        label={[t(genreLabels[game.genre]), game.style ? t(styleLabels[game.style]) : ''].filter(Boolean).join(' · ')}
-        poster={game.cover ?? ''}
-        credit={game.external ? `${game.external.author} · ${game.external.model}` : undefined}
-        creditUrl={game.external?.postUrl}
-        description={localizedGameDescription(game, locale)}
-        onClick={() => onOpenGameStudio(game.id)}
-      />
-    ))}
+  const [catalog, setCatalog] = useState<typeof fallbackGameCatalog | null>(null);
+  const loadedRef = useRef(false);
+
+  useEffect(() => {
+    if (loadedRef.current) return;
+    let active = true;
+    void gameApi.catalog().then(({ games, templateSource }) => {
+      if (active) {
+        loadedRef.current = true;
+        setCatalog(games.length || templateSource === 'prism' ? [...communityGames, ...games] : fallbackGameCatalog);
+      }
+    }).catch(() => {
+      if (active) setCatalog(fallbackGameCatalog);
+    });
+    return () => { active = false; };
+  }, []);
+
+  const gamesByTab = useMemo(() => {
+    if (!catalog) return null;
+    const boards = buildGameLeaderboards(catalog);
+    const gamesOn = (id: 'monetize' | 'social') =>
+      (boards.find(board => board.id === id)?.entries ?? []).slice(0, exploreGameLimit).map(entry => entry.game);
+    const templates = catalog.filter(game => game.source === 'template' && isMarketGame(game) && !LEADERBOARD_IP_EXCLUDED.has(game.id))
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    return { money: gamesOn('monetize'), play: gamesOn('social'), make: templates.slice(0, exploreGameLimit) };
+  }, [catalog]);
+
+  return <section aria-labelledby="explore-game-templates">
+    <Tabs defaultValue="money" className="om-explore-shelf">
+      <header className="om-discovery-heading">
+        <h2 id="explore-game-templates">{t('Game leaderboards')}</h2>
+      </header>
+      <HorizontalRail label="Game leaderboards" className="om-category-strip" viewportClassName="om-category-strip-viewport" plainArrows>
+        <TabsList className="om-category-strip-track bg-transparent" aria-labelledby="explore-game-templates">
+          {exploreGameTabs.map(tab => <Tab key={tab.id} value={tab.id} className="om-button om-filter-pill h-ctl font-medium">{t(tab.label)}</Tab>)}
+        </TabsList>
+      </HorizontalRail>
+      {exploreGameTabs.map(tab => {
+        const games = gamesByTab?.[tab.id];
+        return <TabPanel key={tab.id} value={tab.id} className="om-route-surface" aria-busy={!games}>
+          {games?.length === 0 && <p className="om-muted">{t('No games yet')}</p>}
+          <ExploreGridPreview sectionLabel="Game templates" className="om-explore-cover-preview" onViewAll={() => onOpenGame(undefined, 'templates')}
+            cards={games?.map((game, index) => (
+              <StoryCard key={game.id} title={localizedGameTitle(game, locale)} labels={[t(genreLabels[game.genre])]}
+                featureLabel={!game.multiplayer && isReadyBuiltInTemplate(game) ? '1-Click Remix' : undefined}
+                poster={coverUrl(game) ?? ''} rank={index < 3 ? index + 1 : undefined} coverCaption tryGame
+                onClick={() => onOpenGame(game.id)} />
+            )) ?? loadingGameCards} />
+        </TabPanel>;
+      })}
+    </Tabs>
   </section>;
 });
 
-export const ClaudeStories = memo(function ClaudeStories({ onClaude }: Pick<StoryActions, 'onClaude'>) {
+export const ClaudeStories = memo(function ClaudeStories({ onConnect, onSkill, onNavigate, onStartScenario }: {
+  onConnect: () => void;
+  onSkill: (id: string) => void;
+  onNavigate: StoryActions['onNavigate'];
+  onStartScenario: (id: ScenarioId) => void;
+}) {
   const { t } = useI18n();
-  const film = mcpCapabilities.find(capability => capability.id === 'create')!;
-  return <section className="om-card om-claude-stories" aria-labelledby="explore-claude">
-    <div className="om-claude-intro">
-      <span className="om-feed-card-label"><ProviderAvatar name="Claude" provider={{ id: 'claude-code', custom: false }} />OpenMotion MCP</span>
-      <div className="om-discovery-heading"><h2 id="explore-claude" tabIndex={-1}>Claude Fable 5.2</h2></div>
-      <p className="om-muted">{t('Choose Fable in Claude Code to plan shots, work with your media models and build an editable film through MCP.')}</p>
-      <Button type="button" variant="primary" className="om-button" data-primary onClick={() => onClaude()}>{t('Connect Claude Code')}<RemixIcon name="plug-line" size={16} /></Button>
-    </div>
-    <StoryCard title={animeOpeningScenario.title} label="GPT Image 2.6 → Seedance 2.5" poster={floatingCity.poster} credit={floatingCity.credit} creditUrl={floatingCity.creditUrl} description={animeOpeningScenario.description} onClick={() => onClaude(animeOpeningScenario.id)} />
-    <StoryCard title={film.title} label={'Claude Code · ' + t('Motion Studio')} poster={launch} description={film.description} onClick={() => onClaude(film.id)} />
-  </section>;
+  const cameraExample = sceneExamples['video-camera-control'][0];
+  const examples = [
+    {
+      title: 'From an idea to an editable film',
+      studio: 'Motion Studio',
+      poster: archivedSkillPoster('premium-halo'),
+      action: 'Use Skill',
+      open: () => onSkill('openmotion-premium-halo'),
+    },
+    {
+      title: 'Direct camera movement in video',
+      studio: 'Cinema Studio',
+      poster: cameraExample.poster,
+      action: 'Use prompt',
+      open: () => onNavigate(mediaEditorDestination('video-camera-control'), t(cameraExample.prompt)),
+    },
+    {
+      title: 'Run the Black Friday campaign workflow',
+      studio: 'Workflows',
+      poster: scenarioCover('black-friday'),
+      action: 'Start workflow',
+      open: () => onStartScenario('black-friday'),
+    },
+    {
+      title: 'Growth reverse-engineering',
+      studio: 'Marketing Studio',
+      poster: archivedSkillPoster('growth-teardown'),
+      action: 'Use Skill',
+      open: () => onSkill('openmotion-growth-teardown'),
+    },
+  ];
+  return <ModelFeature heading="explore-claude" title="Claude Fable 5.2" tone="agent"
+    action={<Button type="button" variant="primary" size="lg" data-tone="brand" className="max-w-full rounded-xl" onClick={onConnect}><RemixIcon name="plug-line" size={16} />{t('Connect OpenDesign MCP')}</Button>}>
+    {examples.map(({ title, studio, poster, action, open }) => (
+      <StoryCard key={title} title={title} labels={[t('Claude Code'), t(studio)]}
+        poster={poster} coverCaption coverAction={t(action)} onClick={open} />
+    ))}
+  </ModelFeature>;
 });

@@ -1,3 +1,5 @@
+import '../../../packages/design-system/studio/mcp.css';
+import '../../../packages/design-system/studio/discovery.css';
 import { Button } from 'open-design-ui/button';
 import * as tracking from './pageTracking';
 import type { McpEntry } from './pageTracking';

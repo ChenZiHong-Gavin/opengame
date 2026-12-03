@@ -1,6 +1,7 @@
 import type { WebPublishStats } from '../../../shared/web-publish';
 import { useI18n } from '../i18n/I18n';
 import { RemixIcon } from '../icons/RemixIcons';
+import { normalizeWebPublishStats } from './webPublishStats';
 import './webPublishPopover.css';
 
 export function formatPlayDuration(seconds: number): string {
@@ -15,7 +16,7 @@ export function formatPlayDuration(seconds: number): string {
 }
 
 export function WebPublishStatsStrip({
-  stats,
+  stats: rawStats,
   isLive = false,
   compact = false,
 }: {
@@ -24,6 +25,8 @@ export function WebPublishStatsStrip({
   compact?: boolean;
 }) {
   const { t, locale } = useI18n();
+  // Cached records from older builds can miss counters; never format them unchecked.
+  const stats = normalizeWebPublishStats(rawStats);
 
   if (!stats || stats.plays === 0) {
     if (!isLive) return null;

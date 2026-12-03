@@ -10,6 +10,7 @@ import { WorkspaceStore, Conflict } from './workspace.ts';
 import { isMain } from './shared/entry.ts';
 import { templateConfig } from './shared/template-config.ts';
 import { phase1McpCapabilities, supportsPhase1Tool } from './shared/phase1-tools.ts';
+import { isProcessLockHeld, waitForProcessLockRelease } from './shared/process-lock.ts';
 
 export const sharedEditorEnabled =
   process.platform === 'darwin'
@@ -69,7 +70,7 @@ export async function editorRequest(registry: EditorRegistry, route: string, bod
 export async function ensureEditor(
   directory: string,
   mcpTool?: string,
-  options: { retirementTimeoutMs?: number; startDaemon?: (data: string, runtime: string) => Promise<void> } = {},
+  options: { retirementTimeoutMs?: number; updateLockWaitMs?: number; startDaemon?: (data: string, runtime: string) => Promise<void> } = {},
 ): Promise<EditorRegistry> {
   const { data, runtime } = await editorDirectory(directory);
   const broker = process.env.CODEBUDDY_SANDBOX_BROKER_IPC_ADDRESS;
@@ -86,10 +87,12 @@ export async function ensureEditor(
         if (health.service !== service || health.dataDirectory !== data || health.instanceId !== registry.instanceId) throw Object.assign(new Error('编辑器实例身份不匹配'), { terminal: true });
         const compatible = mcpTool ? supportsPhase1Tool(health, mcpTool) : health.version === version && health.build === editorBuild;
         if (health.protocol !== protocol || !compatible) {
-          // When upgrading from legacy MCP to OpenDesign Kernel v2, safely retire an idle older daemon
-          // so the user does not hit an upgrade cliff. The daemon itself rejects shutdown with HTTP 409
-          // whenever any export, generation job, or tool call is active, so active work is never interrupted.
-          if (health.protocol === protocol && mcpTool?.startsWith('opendesign_')) {
+          // Safely retire an idle same-protocol daemon when upgrading Kernel v2 tools or when
+          // launching/reopening Studio (mcpTool === undefined) after a source update changed the
+          // local build hash or version. The daemon itself rejects /editor-api/shutdown with HTTP 409
+          // whenever any export, generation job, Super Agent turn, or tool call is active, so active
+          // work is never interrupted.
+          if (health.protocol === protocol && (!mcpTool || mcpTool.startsWith('opendesign_'))) {
             if (retiring === registry.instanceId) {
               if (Date.now() < retiringDeadline) {
                 await pause(100);
@@ -141,6 +144,19 @@ export async function ensureEditor(
         await options.startDaemon(data, runtime);
       }
     } else if (!launcher || launcher.exitCode !== null || launcher.signalCode !== null) {
+      const updateLockPath = path.join(data, '.source-update.lock');
+      if (await isProcessLockHeld(updateLockPath).catch(() => false)) {
+        const released = await waitForProcessLockRelease(updateLockPath, {
+          maxWaitMs: options.updateLockWaitMs ?? 240_000,
+        }).catch(() => false);
+        if (!released) {
+          throw Object.assign(
+            new Error('A local source update is currently updating dependencies or rebuilding Studio; wait for it to finish and retry.'),
+            { terminal: true, code: 'SOURCE_UPDATE_IN_PROGRESS', retrySafe: true },
+          );
+        }
+        continue;
+      }
       // Refuse a pre-runtime server for this workspace instead of starting a second editor.
       try {
         const old = JSON.parse(await readFile(path.join(data, 'preview.json'), 'utf8'));
@@ -190,7 +206,7 @@ export async function serveEditor(directory: string) {
   const broker = process.env.CODEBUDDY_SANDBOX_BROKER_IPC_ADDRESS;
   const brokerId = brokerIdentity(broker);
   const identity = () => ({ brokerId, service, protocol, version, build: editorBuild, instanceId, pid: process.pid, dataDirectory: data, mcp: phase1McpCapabilities });
-  let active = 0, stopping = false, queue = Promise.resolve();
+  let active = 0, stopping = false, queue = Promise.resolve(), lastEditorActivityAt = 0;
   const portFile = path.join(runtime, 'editor-port');
   let preferredPort = 0;
   try {
@@ -199,6 +215,13 @@ export async function serveEditor(directory: string) {
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
   }
+  const hasActiveEditorWork = async () => {
+    if (active || running.activeToolCalls) return true;
+    const job = await store.job();
+    if (job && ['pending', 'running', 'cancelling'].includes(job.state)) return true;
+    const { gatewayFor } = await import('./gateway/service.ts');
+    return (await gatewayFor(store).listJobs()).some(item => ['queued', 'running'].includes(item.state));
+  };
   const running = await startServer(store, preferredPort, { fallbackIfPortBusy: true, editor: false, editorToken: token, privateHandler: async (req, res) => {
     if (!req.url?.startsWith('/editor-api/')) return false;
     const json = (status: number, value: unknown) => { res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' }); res.end(JSON.stringify(value)); };
@@ -206,14 +229,15 @@ export async function serveEditor(directory: string) {
       const host = new URL(`http://${req.headers.host || ''}`);
       if (!['localhost', '127.0.0.1'].includes(host.hostname) || host.port !== String(running.server.address() && (running.server.address() as any).port) || req.headers.origin) { json(403, { error: '仅允许本机私有调用' }); return true; }
       if (req.headers.authorization !== `Bearer ${token}`) { json(401, { error: '需要编辑器凭据' }); return true; }
-      if (req.method === 'GET' && req.url === '/editor-api/health') { json(200, identity()); return true; }
+      if (req.method === 'GET' && req.url === '/editor-api/health') {
+        const lastActivityAt = Math.max(lastEditorActivityAt, running.lastActivityAt ?? 0) || undefined;
+        json(200, { ...identity(), activeWork: await hasActiveEditorWork(), ...(lastActivityAt ? { lastActivityAt } : {}) });
+        return true;
+      }
       if (req.method === 'POST' && (req.url === '/editor-api/shutdown' || req.url === '/editor-api/retire-broker')) {
         if (stopping) { json(200, { stopping: true }); return true; }
         if (req.url === '/editor-api/retire-broker' && (!broker || await brokerReachable(broker))) { json(409, { error: 'Editor belongs to another active WorkBuddy session' }); return true; }
-        const job = await store.job();
-        const { gatewayFor } = await import('./gateway/service.ts');
-        const busy = (await gatewayFor(store).listJobs()).some(item => ['queued', 'running'].includes(item.state));
-        if (active || running.activeToolCalls || busy || job && ['pending', 'running', 'cancelling'].includes(job.state)) { json(409, { error: 'Editor has active work' }); return true; }
+        if (await hasActiveEditorWork()) { json(409, { error: 'Editor has active work' }); return true; }
         json(200, { stopping: true }); setImmediate(() => { void stop(); }); return true;
       }
       if (stopping) { json(503, { error: 'Editor is stopping' }); return true; }
@@ -225,11 +249,15 @@ export async function serveEditor(directory: string) {
       if (req.url === '/editor-api/preview') {
         if (body.projectId !== undefined && typeof body.projectId !== 'string') throw new Error('工程编号无效');
         if (body.editor !== undefined && typeof body.editor !== 'boolean') throw new Error('编辑器开关无效');
-        if (body.editor !== false) await running.ensureStudio(body.projectId);
+        if (body.editor !== false) {
+          lastEditorActivityAt = Date.now();
+          await running.ensureStudio(body.projectId);
+        }
         if (body.editor !== false && body.projectId !== undefined && body.projectId !== store.projectId) await running.openProject(body.projectId);
         json(200, await running.info()); return true;
       }
       active++;
+      lastEditorActivityAt = Date.now();
       const work = queue.catch(() => {}).then(async () => {
         body.name = legacyToolName(body.name);
         const tool = tools.find(item => item.name === publicToolName(body.name));
@@ -256,7 +284,7 @@ export async function serveEditor(directory: string) {
         return { result, selection };
       });
       queue = work.then(() => {}, () => {});
-      try { json(200, await work); } finally { active--; }
+      try { json(200, await work); } finally { active--; lastEditorActivityAt = Date.now(); }
     } catch (error) { json(error instanceof Conflict ? 409 : 400, { error: (error as Error).message, code: error instanceof Conflict ? 'REVISION_CONFLICT' : 'EDITOR_ERROR' }); }
     return true;
   } });

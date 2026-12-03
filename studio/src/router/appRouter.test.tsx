@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { StrictMode, act, useRef, useState } from 'react';
+import { StrictMode, act, useEffect, useRef, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { RouterProvider, useLocation, useMatches, useNavigate } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -10,6 +10,8 @@ import {
 } from './createAppRouter';
 import { resolveLegacyQueryRedirect } from './LegacyQueryRedirect';
 import { KeepAliveSlot, useKeepAliveVisited } from './KeepAliveOutlet';
+import { ScaledPreviewThumb } from '../design/ScaledPreviewThumb';
+import { NearScreenIntersectionObserver } from '../hooks/intersectionObserverTestUtils';
 import { useWorkspaceBlocker } from './useWorkspaceBlocker';
 import type { WorkspaceRouteId } from './routeRegistry';
 import {
@@ -171,6 +173,119 @@ describe('KeepAliveSlot and useKeepAliveVisited', () => {
     await act(async () => setActive('settings'));
     expect(assetsSlot.hidden).toBe(true);
     expect(container.querySelector<HTMLInputElement>('[aria-label="Settings input"]')?.value).toBe('initial');
+  });
+
+  it('suspends effects via React Activity on explore while keeping agent and assets effects alive when hidden', async () => {
+    const events: string[] = [];
+    let setActive!: (id: WorkspaceRouteId) => void;
+    let bumpExploreCounter!: () => void;
+
+    function TrackedChild({ id, onExpose }: { id: string; onExpose?: (inc: () => void) => void }) {
+      const [count, setCount] = useState(0);
+      if (onExpose) onExpose(() => setCount(v => v + 1));
+      useEffect(() => {
+        events.push(`mount:${id}`);
+        return () => {
+          events.push(`cleanup:${id}`);
+        };
+      }, [id]);
+      return <span data-tracked={id}>{count}</span>;
+    }
+
+    function Harness() {
+      const [activeId, setActiveId] = useState<WorkspaceRouteId>('explore');
+      setActive = setActiveId;
+      const visited = useKeepAliveVisited(activeId);
+      return (
+        <>
+          <KeepAliveSlot routeId="explore" active={activeId === 'explore'} visited={visited} className="slot-explore">
+            <TrackedChild id="explore" onExpose={fn => { bumpExploreCounter = fn; }} />
+          </KeepAliveSlot>
+          <KeepAliveSlot routeId="agent" active={activeId === 'agent'} visited={visited} className="slot-agent">
+            <TrackedChild id="agent" />
+          </KeepAliveSlot>
+          <KeepAliveSlot routeId="assets" active={activeId === 'assets'} visited={visited} className="slot-assets">
+            <TrackedChild id="assets" />
+          </KeepAliveSlot>
+        </>
+      );
+    }
+
+    await act(async () =>
+      root.render(
+        <StudioRouterProvider memory initialEntries={['/explore']}>
+          <Harness />
+        </StudioRouterProvider>,
+      ),
+    );
+
+    expect(events).toEqual(['mount:explore']);
+    await act(async () => bumpExploreCounter());
+    expect(container.querySelector('[data-tracked="explore"]')?.textContent).toBe('1');
+
+    // Hiding explore cleans up its effects via <Activity mode="hidden">, while preserving its state.
+    await act(async () => setActive('agent'));
+    expect(events).toEqual(['mount:explore', 'cleanup:explore', 'mount:agent']);
+
+    // Hiding agent (and visiting assets) must NOT tear down agent's live effects.
+    await act(async () => setActive('assets'));
+    expect(events).toEqual(['mount:explore', 'cleanup:explore', 'mount:agent', 'mount:assets']);
+
+    // Returning to explore re-attaches explore's effects, keeps preserved state, and leaves assets effects intact.
+    await act(async () => setActive('explore'));
+    expect(events).toEqual(['mount:explore', 'cleanup:explore', 'mount:agent', 'mount:assets', 'mount:explore']);
+    expect(container.querySelector('[data-tracked="explore"]')?.textContent).toBe('1');
+  });
+
+  it('remounts a disposed ScaledPreviewThumb iframe when Activity re-attaches explore effects', async () => {
+    let setActive!: (id: WorkspaceRouteId) => void;
+
+    function Harness() {
+      const [activeId, setActiveId] = useState<WorkspaceRouteId>('explore');
+      setActive = setActiveId;
+      const visited = useKeepAliveVisited(activeId);
+      return (
+        <KeepAliveSlot routeId="explore" active={activeId === 'explore'} visited={visited} className="slot-explore">
+          <ScaledPreviewThumb src="/design/raw/demo" title="Demo preview" />
+        </KeepAliveSlot>
+      );
+    }
+
+    vi.stubGlobal('IntersectionObserver', NearScreenIntersectionObserver);
+    try {
+      await act(async () =>
+        root.render(
+          <StudioRouterProvider memory initialEntries={['/explore']}>
+            <Harness />
+          </StudioRouterProvider>,
+        ),
+      );
+
+      const host = container.querySelector<HTMLElement>('.om-design-card-thumb');
+      const initialIframe = container.querySelector<HTMLIFrameElement>('iframe');
+      expect(initialIframe?.getAttribute('src')).toBe('/design/raw/demo');
+      const postMessage = vi.spyOn(initialIframe!.contentWindow!, 'postMessage');
+
+      // Hiding explore suspends its effects: the preserved frame stops its rAF/WebGL work.
+      await act(async () => setActive('assets'));
+      expect(postMessage).toHaveBeenCalledWith({ type: 'om:thumb-dispose' }, '*');
+
+      // Re-attaching effects must mount a live frame instead of reusing the disposed one.
+      await act(async () => setActive('explore'));
+      const restoredIframe = container.querySelector<HTMLIFrameElement>('iframe');
+      expect(restoredIframe).toBeTruthy();
+      expect(restoredIframe).not.toBe(initialIframe);
+      expect(restoredIframe?.getAttribute('src')).toBe('/design/raw/demo');
+      expect(host?.getAttribute('data-loaded')).toBe('false');
+
+      // The fresh frame owns the load wiring again, so the preview resumes revealing content.
+      await act(async () => {
+        restoredIframe!.dispatchEvent(new Event('load'));
+      });
+      expect(host?.getAttribute('data-loaded')).toBe('true');
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
 

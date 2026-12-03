@@ -3,6 +3,7 @@ import type { ReactNode } from 'react';
 import { useI18n } from '../i18n/I18n';
 import { RemixIcon } from '../icons/RemixIcons';
 import { MotionIcon } from './icons';
+import '../../../packages/design-system/studio/discovery.css';
 
 /** The introductory tile participates in the same masonry flow as media cards. */
 export function GalleryIntro({ eyebrow, title, description, count, disabled, onSurprise, submitLabel, submitUrl, onSubmit, createAction, afterActions }: {

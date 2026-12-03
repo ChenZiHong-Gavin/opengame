@@ -258,3 +258,21 @@ it("does not open an empty conditional hint", async () => {
   await settle();
   expect(bubble()).toBeNull();
 });
+
+it("defers portal mount until first open and still reopens cleanly", async () => {
+  const trigger = mount();
+  expect(bubble()).toBeNull();
+  expect(document.querySelector(".studio-tooltip")).toBeNull();
+
+  act(() => trigger.focus());
+  await settle();
+  expect(bubble()?.textContent).toBe("Selection tool (V)");
+
+  act(() => trigger.blur());
+  await settle();
+  expect(bubble()).toBeNull();
+
+  act(() => trigger.focus());
+  await settle();
+  expect(bubble()?.textContent).toBe("Selection tool (V)");
+});

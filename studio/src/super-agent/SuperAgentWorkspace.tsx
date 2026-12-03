@@ -9,6 +9,7 @@ import { defaultEngineForRuntime, effectiveEngineForRuntime } from './runtimeDef
 import type { AgentChoice, LocalAgent } from '../../../shared/local-agents';
 import { assetMediaUrl, parseLibraryAssetRef, type LibraryAsset } from '../../../shared/asset-library';
 import { assetRequest } from '../motion/assetClient';
+import { ensureActiveLocaleNamespaces } from '../i18n/messages';
 import { motionApi } from '../motion/useWorkspace';
 import { detectGameAssetPreview } from '../../../shared/game-asset-preview';
 import { assetKindForModality, isMediaArtifact, mediaArtifactAttachment, presentedAssetIds } from './assetPresentation';
@@ -66,14 +67,24 @@ import {
   useOptionalAgentTasks,
 } from './AgentTasksContext';
 import { ConversationSidebar } from './ConversationSidebar';
-import { gamePublishActions, gamePublishSessionFor } from './gamePublish/gamePublishStore';
+import {
+  bindGamePublishChatIfUnbound,
+  closeGamePublishIfActive,
+  unbindGamePublishChatIfActive,
+} from './gamePublish/gamePublishLifecycle';
 import { useReadTaskResults } from './useReadTaskResults';
 import { useLaunchHostAgent } from './launchHost';
 import type { ComposerCommandId } from './ComposerMentionMenu';
 import { ConversationStream, type AgentSelection } from './ConversationStream';
-import { SupportingAssetLightbox } from './SupportingAssetsSection';
 import type { SuperAgentCreationModeId } from './ModeResourceShowcase';
 import { resourceKey } from './ResourcePickerDialog';
+
+const LazySupportingAssetLightbox = preloadableLazyWithChunkReload(() =>
+  Promise.all([
+    import('./SupportingAssetsSection'),
+    ensureActiveLocaleNamespaces(['assets']).catch(() => {}),
+  ]).then(([module]) => ({ default: module.SupportingAssetLightbox })),
+);
 import {
   approveSuperAgentAction,
   closeSuperAgentBrowserTab,
@@ -320,7 +331,10 @@ function presentChatArtifacts(artifacts: SuperAgentArtifact[]) {
 }
 
 const ArtifactBrowserPane = preloadableLazyWithChunkReload(() =>
-  import('./ArtifactBrowserPane').then(m => ({ default: m.ArtifactBrowserPane })),
+  Promise.all([
+    import('./ArtifactBrowserPane'),
+    ensureActiveLocaleNamespaces(['design', 'editor']).catch(() => {}),
+  ]).then(([m]) => ({ default: m.ArtifactBrowserPane })),
 );
 
 export const preloadArtifactBrowserPane = ArtifactBrowserPane.preload;
@@ -502,6 +516,7 @@ export function SuperAgentWorkspace({
   requestedMode = null,
   requestedDesignModule = null,
   requestedGameId = null,
+  browseGameTemplates = false,
   onBack,
   onChangeRequestedMode,
   onChatIdChange,
@@ -526,6 +541,7 @@ export function SuperAgentWorkspace({
   requestedMode?: SuperAgentCreationModeId | null;
   requestedDesignModule?: SuperAgentDesignModuleId | null;
   requestedGameId?: string | null;
+  browseGameTemplates?: boolean;
   onBack?: () => void;
   onChangeRequestedMode?: (mode: SuperAgentCreationModeId | null) => void;
   onChatIdChange: (id: string | null, replace?: boolean, mode?: SuperAgentCreationModeId | null) => void;
@@ -721,7 +737,7 @@ export function SuperAgentWorkspace({
         void closeSuperAgentBrowserTab(null, safeBrowserTabId(item.id), previewBrowserSessionIdRef.current);
       }
       if (item.kind === 'game-project') {
-        gamePublishActions.close(item.id);
+        closeGamePublishIfActive(item.id);
       }
     }
   }, []);
@@ -731,7 +747,7 @@ export function SuperAgentWorkspace({
   /** Clears the viewer when no chat is on screen any more: releases preview tabs, closes publish sessions, resets tabs. */
   const resetViewerState = useCallback((publishArtifactIds: readonly string[]) => {
     releasePreviewWebTabs(previewArtifactsRef.current);
-    for (const id of publishArtifactIds) gamePublishActions.close(id);
+    for (const id of publishArtifactIds) closeGamePublishIfActive(id);
     previewArtifactIdsRef.current.clear();
     setPreviewArtifacts([]);
     setOpenTabIds([]);
@@ -759,8 +775,7 @@ export function SuperAgentWorkspace({
     if (!id) return;
     for (const artifact of chatArtifacts.artifacts) {
       if (artifact.kind !== 'game-project') continue;
-      const publish = gamePublishSessionFor(artifact.id);
-      if (publish && !publish.chatId) gamePublishActions.bindChat(artifact.id, id);
+      bindGamePublishChatIfUnbound(artifact.id, id);
     }
   }, [activeChat?.id, chatArtifacts.artifacts]);
   const viewerArtifacts = useMemo(() => {
@@ -1083,7 +1098,7 @@ export function SuperAgentWorkspace({
     if (switchedBetweenChats) {
       releasePreviewWebTabs(previewArtifactsRef.current);
       for (const prevId of prev.artifactIds) {
-        gamePublishActions.close(prevId);
+        closeGamePublishIfActive(prevId);
       }
       previewArtifactIdsRef.current.clear();
       setPreviewArtifacts([]);
@@ -1414,12 +1429,12 @@ export function SuperAgentWorkspace({
             void closeSuperAgentBrowserTab(id, safeBrowserTabId(item.id));
           }
           if (item.kind === 'game-project') {
-            gamePublishActions.close(item.id);
+            closeGamePublishIfActive(item.id);
           }
         }
       }
       await deleteSuperAgentChat(id);
-      gamePublishActions.unbindChat(id);
+      unbindGamePublishChatIfActive(id);
       setConversations(prev => prev.filter(item => item.id !== id));
       if (chatId === id) {
         setDraftSeed({ id: ++handoffSeqRef.current, text: '', mode: 'game' });
@@ -2335,11 +2350,22 @@ export function SuperAgentWorkspace({
     }
     const publish = card.kind === 'web_publish_sign_in';
     const topUp = card.kind === 'top_up';
+    const concurrency = card.kind === 'concurrency_limit';
+    const tierUpgrade = card.kind === 'upgrade_tier';
+    const billing = card.kind === 'billing_attention';
     const target = publish
       ? [card.targetKind, card.targetId].filter(Boolean).join(' ')
       : '';
     const continued = await handleSend(
-      t(publish ? 'Signed in — please publish again.' : topUp ? 'Balance topped up — please continue.' : 'Signed in — please continue.'),
+      t(publish
+        ? 'Signed in — please publish again.'
+        : topUp
+          ? 'Balance topped up — please continue.'
+          : concurrency || tierUpgrade
+            ? 'Plan upgraded — please continue.'
+            : billing
+              ? 'Billing updated — please continue.'
+              : 'Signed in — please continue.'),
       {
         requestId,
         hiddenInstructions: publish
@@ -2348,8 +2374,14 @@ export function SuperAgentWorkspace({
             + ', calling the same publish tool with the same target and arguments. Do not regenerate, rebuild or edit the content first; publish it as it is now and share the resulting link. Do not ask the user to reply again.'
           : topUp
             ? 'The user just topped up their OpenDesign balance or upgraded their plan. Re-check account status if needed and retry the media generation that was blocked by low balance in the previous turn, with the same brief and settings. Do not ask the user to reply again.'
-            : 'The user just signed in to OpenDesign' + (plan ? ` (plan: ${plan})` : '')
-              + '. Retry the media generation that was blocked by sign-in or plan in the previous turn, with the same brief and settings. Do not ask the user to reply again.',
+            : concurrency
+              ? 'The user just upgraded their OpenDesign plan for higher concurrency. Re-check account status if needed and retry the media generation or build task that was blocked by concurrency limit in the previous turn, with the same brief and settings. Do not ask the user to reply again.'
+              : tierUpgrade
+                ? 'The user just upgraded their OpenDesign plan to unlock the requested model or capability. Re-check account status if needed and retry the generation that was blocked by plan tier limits in the previous turn, with the same brief and settings. Do not ask the user to reply again.'
+                : billing
+                  ? 'The user just resolved their OpenDesign billing issue. Re-check account status if needed and retry the task that was paused by billing attention in the previous turn, with the same brief and settings. Do not ask the user to reply again.'
+                  : 'The user just signed in to OpenDesign' + (plan ? ` (plan: ${plan})` : '')
+                    + '. Retry the media generation that was blocked by sign-in or plan in the previous turn, with the same brief and settings. Do not ask the user to reply again.',
         followUpBehavior: 'queue',
         overrideAttachments: [],
         keepDraftAttachments: true,
@@ -2478,6 +2510,16 @@ export function SuperAgentWorkspace({
     };
   }, [active, requestedGameId, handlePlayGame]);
 
+  const closeViewer = useCallback(() => {
+    setPendingDeployArtifactId(null);
+    setViewerExpanded(false);
+    setViewerOpen(false);
+  }, []);
+
+  useEffect(() => {
+    if (active && browseGameTemplates) closeViewer();
+  }, [active, browseGameTemplates, closeViewer]);
+
   const handleCloseTab = (tabId: string) => {
     const target = viewerArtifacts.find(item => item.id === tabId);
     const isLocalPreview = previewArtifactIdsRef.current.has(tabId);
@@ -2488,7 +2530,7 @@ export function SuperAgentWorkspace({
         previewBrowserSessionIdRef.current,
       );
     }
-    gamePublishActions.close(tabId);
+    closeGamePublishIfActive(tabId);
     previewArtifactIdsRef.current.delete(tabId);
     setPreviewArtifacts(prev => prev.filter(item => item.id !== tabId));
     setOpenTabIds(prev => {
@@ -3025,6 +3067,7 @@ export function SuperAgentWorkspace({
             activeArtifacts={viewerArtifacts}
             requestedMode={requestedMode}
             requestedDesignModule={requestedDesignModule}
+            browseGameTemplates={browseGameTemplates}
             playingGameId={playingGameId}
             loading={loadingChat}
             loadFailed={loadFailed}
@@ -3219,11 +3262,7 @@ export function SuperAgentWorkspace({
               }}
               onOpenResource={item => void handleOpenResource(item)}
               onToggleExpand={() => setViewerExpanded(v => !v)}
-              onClosePane={() => {
-                setPendingDeployArtifactId(null);
-                setViewerExpanded(false);
-                setViewerOpen(false);
-              }}
+              onClosePane={closeViewer}
               onAttachArtifact={handleAttachArtifact}
               onUseGameInAgent={artifact => void handleUseGameInAgent(artifact)}
               pendingDeployArtifactId={pendingDeployArtifactId}
@@ -3278,21 +3317,23 @@ export function SuperAgentWorkspace({
         />
       )}
 
-      <SupportingAssetLightbox
-        artifact={
-          inlineLightbox
-            ? (inlineLightbox.siblings.find(item => item.id === inlineLightbox.artifactId)
+      {inlineLightbox && (
+        <Suspense fallback={null}>
+          <LazySupportingAssetLightbox
+            artifact={
+              inlineLightbox.siblings.find(item => item.id === inlineLightbox.artifactId)
               ?? viewerArtifacts.find(item => item.id === inlineLightbox.artifactId)
-              ?? null)
-            : null
-        }
-        siblings={inlineLightbox?.siblings ?? []}
-        onSelectSibling={id => setInlineLightbox(prev => (prev ? { ...prev, artifactId: id } : null))}
-        onClose={() => setInlineLightbox(null)}
-        onOpenArtifactId={id => void handleOpenArtifactId(id)}
-        onNotify={(msg, tone) => showToast(msg, tone === 'error' ? 'error' : 'info', 'feedback')}
-        onOpenInAssets={onOpenAsset}
-      />
+              ?? null
+            }
+            siblings={inlineLightbox.siblings}
+            onSelectSibling={id => setInlineLightbox(prev => (prev ? { ...prev, artifactId: id } : null))}
+            onClose={() => setInlineLightbox(null)}
+            onOpenArtifactId={id => void handleOpenArtifactId(id)}
+            onNotify={(msg, tone) => showToast(msg, tone === 'error' ? 'error' : 'info', 'feedback')}
+            onOpenInAssets={onOpenAsset}
+          />
+        </Suspense>
+      )}
 
       <Dialog.Root open={feedbackOpen} onOpenChange={setFeedbackOpen}>
         <Dialog.Portal>

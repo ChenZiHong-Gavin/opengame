@@ -87,9 +87,11 @@ export const EXTERNAL_PLAYABLE_PROVIDER_HOSTS: Record<
   },
 };
 
-const ALL_EXTERNAL_COVER_HOSTS = new Set<string>(
-  Object.values(EXTERNAL_PLAYABLE_PROVIDER_HOSTS).flatMap(hosts => [...hosts.cover]),
-);
+const SHARED_EXTERNAL_COVER_HOSTS = new Set<string>(['releases.open-design.ai']);
+const SHARED_EXTERNAL_COVER_PATH_PREFIX = '/open-game/feeds/covers/';
+const ALL_EXTERNAL_COVER_HOSTS = new Set<string>([
+  ...Object.values(EXTERNAL_PLAYABLE_PROVIDER_HOSTS).flatMap(hosts => [...hosts.cover]),
+]);
 const ALLOWED_PROVIDERS = new Set<string>(Object.keys(EXTERNAL_PLAYABLE_PROVIDER_HOSTS));
 const EXTERNAL_ID_PATTERN = /^ext-[a-z0-9][a-z0-9-]{1,120}$/;
 // Derived from the shared genre contract so a new genre never silently falls back to `casual`.
@@ -108,11 +110,24 @@ export function isSafeExternalUrl(value: unknown, allowedHosts?: ReadonlySet<str
   }
 }
 
+function isAllowedSharedExternalCoverUrl(value: unknown): value is string {
+  if (!isSafeExternalUrl(value, SHARED_EXTERNAL_COVER_HOSTS)) return false;
+  try {
+    const parsed = new URL(value);
+    return parsed.pathname.startsWith(SHARED_EXTERNAL_COVER_PATH_PREFIX)
+      && parsed.pathname.length > SHARED_EXTERNAL_COVER_PATH_PREFIX.length;
+  } catch {
+    return false;
+  }
+}
+
 export function isAllowedExternalCoverUrl(
   value: unknown,
   provider?: ExternalPlayableProvider,
 ): value is string {
-  const hosts = provider ? EXTERNAL_PLAYABLE_PROVIDER_HOSTS[provider]?.cover : ALL_EXTERNAL_COVER_HOSTS;
+  if (provider !== undefined && !EXTERNAL_PLAYABLE_PROVIDER_HOSTS[provider]) return false;
+  if (isAllowedSharedExternalCoverUrl(value)) return true;
+  const hosts = provider ? EXTERNAL_PLAYABLE_PROVIDER_HOSTS[provider].cover : ALL_EXTERNAL_COVER_HOSTS;
   return Boolean(hosts) && isSafeExternalUrl(value, hosts);
 }
 
@@ -157,7 +172,7 @@ export function parseExternalPlayableCatalog(payload: unknown): ExternalPlayable
       providerLabel: typeof item.providerLabel === 'string' ? item.providerLabel : provider,
       embedUrl: item.embedUrl,
       sourceUrl: item.sourceUrl,
-      coverUrl: isSafeExternalUrl(item.coverUrl, hosts.cover) ? item.coverUrl : null,
+      coverUrl: isAllowedExternalCoverUrl(item.coverUrl, provider) ? item.coverUrl : null,
       license: typeof item.license === 'string' ? item.license : 'External Embed',
       // Play-only policy for external H5 feeds: never imply copying third-party art/code.
       allowRemix: false,

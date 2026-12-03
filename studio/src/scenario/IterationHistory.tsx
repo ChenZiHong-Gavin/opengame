@@ -266,7 +266,9 @@ export function IterationHistory({
                       <span className="om-scenario-iter-job-status">
                         <RemixIcon name="loader-4-line" size={14} className="om-scenario-spin" />
                         <span>
-                          {job.state === 'queued' ? t('Queued…') : t('Generating…')}
+                          {job.state === 'queued'
+                            ? (job.phase === 'queued_busy' ? t('Service busy · retrying automatically…') : t('Queued…'))
+                            : t('Generating…')}
                         </span>
                       </span>
                       <Button

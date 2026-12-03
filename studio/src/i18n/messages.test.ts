@@ -26,6 +26,11 @@ describe('editor language resources', () => {
     expect(translate('zh-CN', 'Upgrade to Plus', undefined, 'subscription offer')).toBe('立即升级');
   });
 
+  it('keeps the Explore play cue separate from the leaderboard label', () => {
+    expect(translate('zh-CN', 'Play now', undefined, 'Explore game')).toBe('立刻试玩');
+    expect(translate('zh-CN', 'Play now')).toBe('试玩');
+  });
+
   it('keeps Studio navigation and handbook messages complete in each supported locale', () => {
     const keys = Object.keys(studioNavigationUi['zh-CN']).sort();
     for (const { locale } of languages) {
@@ -41,7 +46,10 @@ describe('editor language resources', () => {
       for (const label of [...creativeStudios.map(studio => studio.title), 'More Studio']) {
         const translated = translate(locale, label);
         expect(translated.trim(), `${locale}: ${label}`).not.toBe('');
-        expect(translated, `${locale}: ${label}`).not.toBe(label);
+        // Brand proper noun OpenAds stays "OpenAds" in non-Chinese locales and localizes to "宣发工作室" in zh-CN.
+        if (label !== 'OpenAds' || locale === 'zh-CN') {
+          expect(translated, `${locale}: ${label}`).not.toBe(label);
+        }
       }
     }
   });
@@ -49,7 +57,7 @@ describe('editor language resources', () => {
   it('keeps studio-navigation-ui free of untranslated English placeholders, clobbered base keys, and superseded playstyle keys', () => {
     // Only true brand terms and verified target-language cognates may match the English source key.
     const allowedIdentical: Record<string, Set<string>> = {
-      '*': new Set(['OpenDesign API Key']),
+      '*': new Set(['OpenDesign API Key', 'OpenAds']),
       de: new Set(['Studios', 'Transparent', 'Details', 'Workflows', 'Inpaint']),
       fr: new Set(['Studios', 'Transparent']),
       es: new Set(['Popular', 'Roles']),

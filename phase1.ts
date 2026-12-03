@@ -5,6 +5,7 @@ import { projectArchive } from './project-archive.ts';
 import { isFontFilePath } from './shared/import-font.ts';
 import { publicToolName, legacyToolName, publicToolResult } from './shared/public-names.mjs';
 import { requireNativeRuntime } from './scripts/npm-runtime.mjs';
+import { isStaticImageOrGlbFilename } from './gateway/asset-probe.ts';
 import { recordDiagnostic } from './scripts/diagnostics.mjs';
 import { mediaUse, type McpChannel } from './gateway/media-use.ts';
 import { assetOperation } from './gateway/asset-operations.ts';
@@ -274,7 +275,10 @@ export class Phase1Service {
       }
       throw new Error('REQUEST_STATE_UNKNOWN: 原请求未确认终态，未重复执行；请查询项目或任务状态');
     }
-    if (operationKey === 'motion.file.import_asset' && !args.items.every((item: any) => isFontFilePath(item.sourcePath))) await requireNativeRuntime(pluginRoot, 'media');
+    if (
+      operationKey === 'motion.file.import_asset'
+      && !args.items.every((item: any) => isFontFilePath(item.sourcePath) || isStaticImageOrGlbFilename(item.sourcePath))
+    ) await requireNativeRuntime(pluginRoot, 'media');
     if (operationKey === 'motion.export.request') await requireNativeRuntime(pluginRoot, 'export');
     const record = {
       hashVersion: 2,

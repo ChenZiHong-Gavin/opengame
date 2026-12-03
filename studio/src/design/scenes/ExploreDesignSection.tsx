@@ -32,11 +32,16 @@ export const ExploreDesignSection = memo(function ExploreDesignSection({
   const [previewIdx, setPreviewIdx] = useState<number | null>(null);
   const [remixing, setRemixing] = useState(false);
   const previewTrigger = useRef<HTMLButtonElement>(null);
+  const loadedRef = useRef(false);
 
   useEffect(() => {
+    if (loadedRef.current) return;
     let active = true;
     designClient.listTemplates({ limit: 8 }).then(res => {
-      if (active && Array.isArray(res?.items)) setTemplates(res.items);
+      if (active && Array.isArray(res?.items)) {
+        loadedRef.current = true;
+        setTemplates(res.items);
+      }
     }).catch(() => { /* optional in offline/mocked tests */ });
     return () => { active = false; };
   }, []);
@@ -133,6 +138,7 @@ export const ExploreDesignSection = memo(function ExploreDesignSection({
                       key={tpl.previewUrl}
                       active={active && previewIdx === null}
                       brandedFallback
+                      playOnHover={false}
                       src={tpl.previewUrl}
                       title={tpl.title}
                       badge={scen ? t(scen.label) : tpl.scenario}

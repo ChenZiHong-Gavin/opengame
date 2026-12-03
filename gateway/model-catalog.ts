@@ -499,7 +499,7 @@ async function downloadModel(store: WorkspaceStore, chat: SuperAgentChat, id: st
       for (const [name, body] of contents) {
         const target = join(cwd, folder, name);
         if (await realpath(target) !== target) throw new Error('Invalid model destination');
-        const existing = await openTaskWorkspaceFile([root], root.key, `${folder}/${name}`);
+        const existing = await openTaskWorkspaceFile([root], root.key, `${folder}/${name}`, { storeDir: store.directory });
         try {
           if (existing.sizeBytes !== body.length || !(await existing.handle.readFile()).equals(body)) throw new Error('Existing model files have changed');
         } finally { await existing.handle.close(); }

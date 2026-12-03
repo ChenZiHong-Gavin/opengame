@@ -2,8 +2,7 @@
 // One implementation of the closed-field rules, so every page sends values the server admits.
 import { modelId, slug } from '../../../tracking/core.ts';
 import type { EventFields } from '../../../tracking/core.ts';
-import { studioEvents } from '../../../tracking/events.ts';
-import type { StudioEvent } from '../../../tracking/events.ts';
+import type { StudioEvent, studioEvents } from '../../../tracking/events.ts';
 
 export type Fields<E extends StudioEvent> = EventFields<typeof studioEvents[E]>;
 

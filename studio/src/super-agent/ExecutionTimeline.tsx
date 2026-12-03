@@ -4,6 +4,7 @@ import { IconButton } from 'open-design-ui/icon-button';
 import {
   describeSuperAgentApproval,
   gameValidationPassed,
+  matchesSuperAgentMonetizationError,
   normalizeOpenMotionToolName,
   type SuperAgentActionCard,
   type SuperAgentApproval,
@@ -31,7 +32,9 @@ import { BLACK_FRIDAY_CAMPAIGN, newCampaignEntryId, useBlackFridayActive } from 
 import { readDirectGameBrief } from '../motion/game/gameSuperAgent';
 import { AccountHandoffCard } from './AccountHandoffCard';
 import type { AccountHandoffResume } from './useAccountHandoff';
-import { openBalanceGate } from '../motion/monetization/monetizationGateBus';
+import { openBalanceGate, openConcurrencyGate } from '../motion/monetization/monetizationGateBus';
+import { useAccountSummary } from '../motion/AccountSettings';
+import { formatBalance, quotaShare } from '../motion/BalanceEntry';
 import { reportEntitlementGateClick, reportEntitlementGateView } from '../motion/pageTracking';
 import { ArtifactDeliverableCard } from './ArtifactDeliverableCard';
 import { isLightboxMediaArtifact } from './MediaPreviewLightbox';
@@ -43,6 +46,8 @@ import { ResourceThumbImage, resourceIcon, resourceImagePreviewUrl, resourceKey 
 import { SimpleMarkdown } from './SimpleMarkdown';
 import { PreviewLink, PreviewLinkContext } from './PreviewLink';
 import { taptapStoreImages } from './gamePublish/taptapStoreImages';
+import { InlineTuningCard } from './InlineTuningCard';
+import type { SuperAgentTuningCard } from '../../../shared/game-tuning';
 
 type TurnGroup = {
   id: string;
@@ -54,6 +59,7 @@ type TurnGroup = {
   changedFiles: SuperAgentFileOperation[];
   artifacts: SuperAgentArtifact[];
   actionCards: SuperAgentActionCard[];
+  tuningCards: SuperAgentTuningCard[];
   hasRunning: boolean;
   hasFailure: boolean;
   durationMs?: number;
@@ -293,11 +299,18 @@ function groupMessagesIntoTurns(chat: SuperAgentChat, isChatActive: boolean): Tu
       .map(id => artifactsById.get(id))
       .filter((a): a is SuperAgentArtifact => Boolean(a));
     const actionCardsByKey = new Map<string, SuperAgentActionCard>();
+    const tuningCardsByGame = new Map<string, SuperAgentTuningCard>();
     for (const item of workItems) {
       const card = item.toolEvent?.actionCard;
-      if (!card) continue;
-      actionCardsByKey.set(`${card.kind}:${card.targetId ?? ''}`, card);
+      if (card) {
+        actionCardsByKey.set(`${card.kind}:${card.targetId ?? ''}`, card);
+      }
+      const tuning = item.toolEvent?.tuningCard;
+      if (tuning) {
+        tuningCardsByGame.set(tuning.gameId, tuning);
+      }
     }
+    const tuningCards = [...tuningCardsByGame.values()];
     const rawActionCards = [...actionCardsByKey.values()];
     // When a turn already surfaces an in-place publish sign-in card, suppress redundant generic sign_in cards from the same turn.
     const hasWebPublishSignIn = rawActionCards.some(card => card.kind === 'web_publish_sign_in');
@@ -360,6 +373,7 @@ function groupMessagesIntoTurns(chat: SuperAgentChat, isChatActive: boolean): Tu
       changedFiles,
       artifacts,
       actionCards,
+      tuningCards,
       hasRunning,
       hasFailure: hasUnrecoveredFailure,
       durationMs,
@@ -2235,8 +2249,17 @@ export function ExecutionTimeline({
   };
   const isChatActive = busy || sending;
   const turns = useMemo(() => groupMessagesIntoTurns(chat, isChatActive), [chat, isChatActive]);
+  const latestTuningCardId = useMemo(() => {
+    for (let i = turns.length - 1; i >= 0; i--) {
+      const cards = turns[i]!.tuningCards;
+      if (cards.length > 0) return cards[cards.length - 1]!.id;
+    }
+    return null;
+  }, [turns]);
   const explicitIds = useMemo(() => presentedAssetIds(chat), [chat]);
   const lastTurn = turns[turns.length - 1];
+  const lastTurnActionCards = lastTurn?.actionCards ?? [];
+  const suppressMonetizationErrorCard = shouldSuppressPausedCardForMonetization(chat, lastTurnActionCards);
   const showInterruptedCard = !busy && !sending && !chat.error && (
     chat.state === 'cancelled'
     || (chat.state === 'idle' && Boolean(lastTurn) && lastTurn.workItems.length > 0 && lastTurn.assistantItems.length === 0 && lastTurn.artifacts.length === 0)
@@ -2251,7 +2274,7 @@ export function ExecutionTimeline({
   ].filter(Boolean).join(' · ');
 
   return (
-    <PreviewLinkContext.Provider value={{ chatId: chat.id, workingDir: chat.workingDir, onNotify }}>
+    <PreviewLinkContext.Provider value={{ chatId: chat.id, onNotify }}>
     <div className="om-sa-message-list">
       {turns.map((turn, idx) => {
         const isLastTurn = idx === turns.length - 1;
@@ -2461,9 +2484,9 @@ export function ExecutionTimeline({
                     );
                   })}
 
-                  {isLastTurn && turn.actionCards.length > 0 && (!isActiveTurn || turn.assistantItems.length > 0) && (
+                  {isLastTurn && lastTurnActionCards.length > 0 && (!isActiveTurn || turn.assistantItems.length > 0) && (
                     <div className="om-sa-action-cards">
-                      {turn.actionCards.map(card => (
+                      {lastTurnActionCards.map(card => (
                         <TurnActionCard
                           key={card.id}
                           card={card}
@@ -2471,6 +2494,20 @@ export function ExecutionTimeline({
                           onTrigger={onTriggerActionCard}
                           onResume={onResumeAfterAccount}
                           onOpenSettings={onOpenActionCardSettings}
+                        />
+                      ))}
+                    </div>
+                  )}
+
+                  {turn.tuningCards.length > 0 && (
+                    <div className="om-sa-tuning-cards">
+                      {turn.tuningCards.map(card => (
+                        <InlineTuningCard
+                          key={card.id}
+                          card={card}
+                          isLatest={card.id === latestTuningCardId}
+                          onOpenArtifactId={onOpenArtifactId}
+                          onNotify={onNotify}
                         />
                       ))}
                     </div>
@@ -2700,7 +2737,7 @@ export function ExecutionTimeline({
         />
       )}
 
-      {chat.error && chat.errorCode !== 'AUTH_ERROR' && !(chat.errorCode === 'TIMEOUT' && chat.turnLimitReached) && (() => {
+      {chat.error && chat.errorCode !== 'AUTH_ERROR' && !(chat.errorCode === 'TIMEOUT' && chat.turnLimitReached) && !suppressMonetizationErrorCard && (() => {
         const formattedErr = formatConsumerChatError(chat.error, t);
         return (
           <div className="om-sa-error-card" role="alert">
@@ -2766,19 +2803,85 @@ export function ExecutionTimeline({
   );
 }
 
-function actionCardMeta(kind: SuperAgentActionCard['kind']): {
+function isMonetizationActionCard(card: SuperAgentActionCard): boolean {
+  return card.kind === 'sign_in'
+    || card.kind === 'upgrade_free'
+    || card.kind === 'upgrade_go'
+    || card.kind === 'upgrade_tier'
+    || card.kind === 'top_up'
+    || card.kind === 'concurrency_limit'
+    || card.kind === 'billing_attention'
+    || card.kind === 'web_publish_sign_in';
+}
+
+function formatPlanDisplayName(plan?: string): string {
+  const clean = plan?.trim();
+  if (!clean) return 'Plus';
+  const lower = clean.toLowerCase();
+  if (lower === 'plus') return 'Plus';
+  if (lower === 'pro') return 'Pro';
+  if (lower === 'max') return 'Max';
+  if (lower === 'go') return 'Go';
+  if (lower === 'free') return 'Free';
+  return clean.charAt(0).toUpperCase() + clean.slice(1);
+}
+
+function shouldSuppressPausedCardForMonetization(chat: SuperAgentChat, cards: SuperAgentActionCard[]): boolean {
+  if (!chat.error || !cards.some(isMonetizationActionCard)) return false;
+  if (chat.errorCode === 'TIMEOUT' || chat.errorCode === 'SPAWN_FAILED' || chat.errorCode === 'PROCESS_EXITED') {
+    return false;
+  }
+  if (chat.errorCode === 'RATE_LIMITED' && cards.some(c => c.kind === 'concurrency_limit')) {
+    return true;
+  }
+  return matchesSuperAgentMonetizationError(chat.error, cards);
+}
+
+function actionCardMeta(card: SuperAgentActionCard): {
   icon: string;
   title: string;
   description: string;
+  descriptionParams?: Record<string, string | number>;
   cta: string;
+  tag?: string;
 } {
-  switch (kind) {
+  switch (card.kind) {
+    case 'concurrency_limit':
+      return {
+        icon: 'stack-line',
+        title: 'Concurrency limit reached',
+        description: card.activeCount != null && card.limitCount != null
+          ? 'You have {active} of {limit} concurrent tasks running. Wait for a task to finish or upgrade for higher concurrency.'
+          : 'Your current plan reached its concurrent task limit. Wait a moment or upgrade for more parallel builds.',
+        ...(card.activeCount != null && card.limitCount != null
+          ? { descriptionParams: { active: card.activeCount, limit: card.limitCount } }
+          : {}),
+        cta: 'Upgrade plan',
+        tag: 'Parallel Builds',
+      };
+    case 'upgrade_tier':
+      return {
+        icon: 'flashlight-line',
+        title: 'Upgrade plan for this model',
+        description: "Your current plan does not include this model or capability. Upgrade to a higher tier and I'll continue automatically.",
+        cta: 'Upgrade plan',
+        tag: card.currentPlan?.toLowerCase() === 'pro' ? 'Pro → Max' : 'Plus → Pro',
+      };
+    case 'billing_attention':
+      return {
+        icon: 'error-warning-line',
+        title: 'Billing needs attention',
+        description: "Your OpenDesign subscription payment couldn't be processed. Update your payment method and I'll continue automatically.",
+        cta: 'Update payment',
+        tag: 'Payment due',
+      };
     case 'top_up':
       return {
         icon: 'error-warning-line',
         title: 'Top up OpenDesign balance',
         description: "Your OpenDesign balance is too low to generate media. Top up your credits and I'll continue automatically.",
         cta: 'Top up credits',
+        tag: 'Credits required',
       };
     case 'configure_key':
     default:
@@ -2796,7 +2899,10 @@ function actionCardHookId(kind: SuperAgentActionCard['kind']) {
     case 'sign_in': return 'studio_generate' as const;
     case 'upgrade_free':
     case 'upgrade_go': return 'studio_free_gate' as const;
+    case 'upgrade_tier': return 'failure_card_tier_upgrade' as const;
     case 'top_up': return 'failure_card_topup' as const;
+    case 'concurrency_limit': return 'failure_card_concurrency' as const;
+    case 'billing_attention': return 'failure_card_billing_attention' as const;
     case 'web_publish_sign_in': return 'game_publish_signin' as const;
     default: return null;
   }
@@ -2818,7 +2924,7 @@ function TurnActionCard({
   if (card.kind === 'sign_in' || card.kind === 'upgrade_free' || card.kind === 'upgrade_go' || card.kind === 'web_publish_sign_in') {
     return <AccountHandoffCard card={card} handoffKey={handoffKey} onResume={onResume} onOpenSettings={onOpenSettings} />;
   }
-  return <GateActionCard card={card} handoffKey={handoffKey} onTrigger={onTrigger} onResume={onResume} />;
+  return <GateActionCard card={card} handoffKey={handoffKey} onTrigger={onTrigger} onResume={onResume} onOpenSettings={onOpenSettings} />;
 }
 
 export type SuperAgentAuthRecovery = {
@@ -2960,15 +3066,17 @@ function GateActionCard({
   handoffKey,
   onTrigger,
   onResume,
+  onOpenSettings,
 }: {
   card: SuperAgentActionCard;
   handoffKey?: string;
   onTrigger?: (card: SuperAgentActionCard) => void;
   onResume?: AccountHandoffResume;
+  onOpenSettings?: (card: SuperAgentActionCard, target: 'account' | 'api_key') => void;
 }) {
   const { t } = useI18n();
   const descriptionId = useId();
-  const meta = actionCardMeta(card.kind);
+  const meta = actionCardMeta(card);
   const hookId = actionCardHookId(card.kind);
   const campaign = useBlackFridayActive();
   const [entryId, setEntryId] = useState(newCampaignEntryId);
@@ -2985,6 +3093,16 @@ function GateActionCard({
   }, [hookId, entryId, campaign]);
 
   const isTopUp = card.kind === 'top_up';
+  const isConcurrency = card.kind === 'concurrency_limit';
+  const isTierUpgrade = card.kind === 'upgrade_tier';
+  const isBillingAttention = card.kind === 'billing_attention';
+  const { account } = useAccountSummary({ eager: isTopUp });
+  const balanceText = isTopUp && account?.state === 'signed-in' && account.balance != null
+    ? formatBalance(account.balance)
+    : null;
+  const quotaPercent = isTopUp && account?.state === 'signed-in'
+    ? quotaShare(account.quota)
+    : null;
 
   function handleTrigger() {
     if (hookId) {
@@ -3008,30 +3126,348 @@ function GateActionCard({
       setEntryId(newCampaignEntryId());
       return;
     }
+    if (isConcurrency) {
+      const clickedId = entryId;
+      openConcurrencyGate({
+        reason: 'concurrency_limit',
+        pageName: 'creative_studio',
+        studioId: 'game',
+        entryId: clickedId,
+        hookId: hookId ?? 'failure_card_concurrency',
+        ...(card.activeCount != null ? { activeCount: card.activeCount } : {}),
+        ...(card.limitCount != null ? { limitCount: card.limitCount } : {}),
+        ...(onResume ? { onRecovered: () => onResume(card, { key: handoffKey ?? card.id }) } : {}),
+      });
+      setEntryId(newCampaignEntryId());
+      return;
+    }
+    if (isTierUpgrade) {
+      const clickedId = entryId;
+      openBalanceGate({
+        reason: 'plan_not_included',
+        pageName: 'creative_studio',
+        studioId: 'game',
+        entryId: clickedId,
+        hookId: hookId ?? 'failure_card_tier_upgrade',
+        ...(onResume ? { onRecovered: () => onResume(card, { key: handoffKey ?? card.id }) } : {}),
+      });
+      setEntryId(newCampaignEntryId());
+      return;
+    }
+    if (isBillingAttention) {
+      const clickedId = entryId;
+      openBalanceGate({
+        reason: 'billing_past_due',
+        pageName: 'creative_studio',
+        studioId: 'game',
+        entryId: clickedId,
+        hookId: hookId ?? 'failure_card_billing_attention',
+        ...(onResume ? { onRecovered: () => onResume(card, { key: handoffKey ?? card.id }) } : {}),
+      });
+      setEntryId(newCampaignEntryId());
+      return;
+    }
     onTrigger?.(card);
+  }
+
+  function handleFocusRunningTasks() {
+    if (hookId) {
+      reportEntitlementGateClick(
+        'creative_studio',
+        'view_running_tasks',
+        hookId,
+        { studio_id: 'game', entry_id: entryId, ...(campaign ? { campaign_id: BLACK_FRIDAY_CAMPAIGN } : {}) },
+      );
+    }
+    const runningItem = document.querySelector<HTMLElement>('.om-app-sidebar .om-sa-chat-item, .om-app-sidebar [data-state="running"]');
+    if (runningItem) {
+      runningItem.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      runningItem.focus?.();
+    }
+  }
+
+  function handleViewBilling() {
+    if (hookId) {
+      reportEntitlementGateClick(
+        'creative_studio',
+        'view_billing',
+        hookId,
+        { studio_id: 'game', entry_id: entryId, ...(campaign ? { campaign_id: BLACK_FRIDAY_CAMPAIGN } : {}) },
+      );
+    }
+    if (onOpenSettings) {
+      onOpenSettings(card, 'account');
+      return;
+    }
+    openBalanceGate({
+      reason: 'billing_past_due',
+      pageName: 'creative_studio',
+      studioId: 'game',
+      entryId,
+      hookId: hookId ?? 'failure_card_billing_attention',
+      ...(onResume ? { onRecovered: () => onResume(card, { key: handoffKey ?? card.id }) } : {}),
+    });
+  }
+
+  const ctaLabel = (isConcurrency || isTierUpgrade) && campaign ? t('Upgrade · 50% OFF') : t(meta.cta);
+
+  if (isTopUp) {
+    return (
+      <div className="om-sa-action-card om-sa-action-card-structured" data-kind={card.kind} data-paid="true" role="group" aria-label={t(meta.title)}>
+        <div className="om-sa-action-card-head">
+          <div className="om-sa-action-card-title">
+            <span className="om-sa-action-card-icon" aria-hidden="true">
+              <RemixIcon name={meta.icon} size={15} />
+            </span>
+            <strong>{t(meta.title)}</strong>
+          </div>
+          {meta.tag && <span className="om-sa-action-card-tag" data-tone="warn">{t(meta.tag)}</span>}
+        </div>
+
+        <div className="om-sa-action-card-body om-sa-action-card-copy">
+          <p id={descriptionId}>{t(meta.description)}</p>
+          <div className="om-sa-action-card-kv-list">
+            {balanceText && (
+              <div className="om-sa-action-card-kv">
+                <span>{t('Current balance')}</span>
+                <strong data-tone="warn">{balanceText}</strong>
+              </div>
+            )}
+            {quotaPercent !== null && (
+              <div className="om-sa-action-card-kv">
+                <span>{t('Weekly quota')}</span>
+                <strong>{`${Math.round(quotaPercent * 100)}%`}</strong>
+              </div>
+            )}
+            <div className="om-sa-action-card-kv">
+              <span>{t('Current progress')}</span>
+              <strong>{t('Saved — continues automatically after top-up')}</strong>
+            </div>
+          </div>
+        </div>
+
+        <div className="om-sa-action-card-foot">
+          <div className="om-sa-action-card-actions">
+            <Button
+              variant="plain"
+              type="button"
+              className="om-sa-action-card-ghost om-sa-action-card-btn"
+              onClick={handleTrigger}
+            >
+              {campaign ? t('Upgrade · 50% OFF') : t('More plans')}
+            </Button>
+            <Button
+              variant="plain"
+              type="button"
+              className="om-sa-deliverable-btn om-sa-action-card-btn"
+              data-primary
+              aria-describedby={descriptionId}
+              onClick={handleTrigger}
+            >
+              <span>{t(meta.cta)}</span>
+            </Button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (isConcurrency) {
+    return (
+      <div className="om-sa-action-card om-sa-action-card-structured" data-kind={card.kind} data-paid="true" role="group" aria-label={t(meta.title)}>
+        <div className="om-sa-action-card-head">
+          <div className="om-sa-action-card-title">
+            <span className="om-sa-action-card-icon" aria-hidden="true">
+              <RemixIcon name={meta.icon} size={15} />
+            </span>
+            <strong>{t(meta.title)}</strong>
+          </div>
+          {meta.tag && <span className="om-sa-action-card-tag">{t(meta.tag)}</span>}
+        </div>
+
+        <div className="om-sa-action-card-body om-sa-action-card-copy">
+          <p id={descriptionId}>{t(meta.description, meta.descriptionParams)}</p>
+          <div className="om-sa-action-card-kv-list">
+            {card.activeCount != null && card.limitCount != null && (
+              <div className="om-sa-action-card-kv">
+                <span>{t('Active tasks')}</span>
+                <strong data-tone="warn">{`${card.activeCount} / ${card.limitCount}`}</strong>
+              </div>
+            )}
+            <div className="om-sa-action-card-kv">
+              <span>{t('Current progress')}</span>
+              <strong>{t('Saved — continues automatically after upgrade')}</strong>
+            </div>
+          </div>
+        </div>
+
+        <div className="om-sa-action-card-foot">
+          <div className="om-sa-action-card-actions">
+            <Button
+              variant="plain"
+              type="button"
+              className="om-sa-action-card-ghost om-sa-action-card-btn"
+              onClick={handleFocusRunningTasks}
+            >
+              {t('View running tasks')}
+            </Button>
+            <Button
+              variant="plain"
+              type="button"
+              className="om-sa-deliverable-btn om-sa-action-card-btn"
+              data-primary
+              aria-describedby={descriptionId}
+              onClick={handleTrigger}
+            >
+              <span>{ctaLabel}</span>
+            </Button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (isTierUpgrade) {
+    const planDisplay = formatPlanDisplayName(card.currentPlan);
+    const requiredTier = card.currentPlan?.toLowerCase() === 'pro' ? 'Max' : t('Pro or above');
+    return (
+      <div className="om-sa-action-card om-sa-action-card-structured" data-kind={card.kind} data-paid="true" role="group" aria-label={t(meta.title)}>
+        <div className="om-sa-action-card-head">
+          <div className="om-sa-action-card-title">
+            <span className="om-sa-action-card-icon" aria-hidden="true">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.85" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M13.2 2.8 5.6 12.2a.9.9 0 0 0 .7 1.45H11v7.55l7.4-9.4a.9.9 0 0 0-.7-1.45H13.2V2.8Z" />
+              </svg>
+            </span>
+            <strong>{t(meta.title)}</strong>
+          </div>
+          <span className="om-sa-action-card-tag">{campaign ? t('50% OFF') : meta.tag}</span>
+        </div>
+
+        <div className="om-sa-action-card-body om-sa-action-card-copy">
+          <p id={descriptionId}>{t(meta.description)}</p>
+          <div className="om-sa-action-card-kv-list">
+            <div className="om-sa-action-card-kv">
+              <span>{t('Current plan')}</span>
+              <strong>{planDisplay}</strong>
+            </div>
+            <div className="om-sa-action-card-kv">
+              <span>{t('Required plan')}</span>
+              <strong>{requiredTier}</strong>
+            </div>
+            <div className="om-sa-action-card-kv">
+              <span>{t('Current progress')}</span>
+              <strong>{t('Saved — continues automatically after upgrade')}</strong>
+            </div>
+          </div>
+        </div>
+
+        <div className="om-sa-action-card-foot">
+          <div className="om-sa-action-card-actions">
+            {onOpenSettings && (
+              <Button
+                variant="plain"
+                type="button"
+                className="om-sa-action-card-ghost om-sa-action-card-btn"
+                onClick={() => onOpenSettings(card, 'api_key')}
+              >
+                {t('Use my own API key')}
+              </Button>
+            )}
+            <Button
+              variant="plain"
+              type="button"
+              className="om-sa-deliverable-btn om-sa-action-card-btn"
+              data-primary
+              aria-describedby={descriptionId}
+              onClick={handleTrigger}
+            >
+              <span>{ctaLabel}</span>
+            </Button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (isBillingAttention) {
+    return (
+      <div className="om-sa-action-card om-sa-action-card-structured" data-kind={card.kind} data-paid="true" role="group" aria-label={t(meta.title)}>
+        <div className="om-sa-action-card-head">
+          <div className="om-sa-action-card-title">
+            <span className="om-sa-action-card-icon" aria-hidden="true">
+              <RemixIcon name={meta.icon} size={15} />
+            </span>
+            <strong>{t(meta.title)}</strong>
+          </div>
+          {meta.tag && <span className="om-sa-action-card-tag" data-tone="warn">{t(meta.tag)}</span>}
+        </div>
+
+        <div className="om-sa-action-card-body om-sa-action-card-copy">
+          <p id={descriptionId}>{t(meta.description)}</p>
+          <div className="om-sa-action-card-kv-list">
+            <div className="om-sa-action-card-kv">
+              <span>{t('Billing status')}</span>
+              <strong data-tone="warn">{t('Payment method required')}</strong>
+            </div>
+            <div className="om-sa-action-card-kv">
+              <span>{t('Current progress')}</span>
+              <strong>{t('Saved — continues automatically once resolved')}</strong>
+            </div>
+          </div>
+        </div>
+
+        <div className="om-sa-action-card-foot">
+          <div className="om-sa-action-card-actions">
+            <Button
+              variant="plain"
+              type="button"
+              className="om-sa-action-card-ghost om-sa-action-card-btn"
+              onClick={handleViewBilling}
+            >
+              {t('View billing')}
+            </Button>
+            <Button
+              variant="plain"
+              type="button"
+              className="om-sa-deliverable-btn om-sa-action-card-btn"
+              data-primary
+              aria-describedby={descriptionId}
+              onClick={handleTrigger}
+            >
+              <span>{t(meta.cta)}</span>
+            </Button>
+          </div>
+        </div>
+      </div>
+    );
   }
 
   return (
     <div className="om-sa-action-card" data-kind={card.kind} role="group" aria-label={t(meta.title)}>
-      <span className="om-sa-action-card-icon" aria-hidden="true">
-        <RemixIcon name={meta.icon} size={18} />
-      </span>
-      <div className="om-sa-action-card-copy">
-        <strong>{t(meta.title)}</strong>
-        <p id={descriptionId}>{t(meta.description)}</p>
+      <div className="om-sa-action-card-main om-sa-action-card-copy">
+        <div className="om-sa-action-card-title">
+          <span className="om-sa-action-card-icon" aria-hidden="true">
+            <RemixIcon name={meta.icon} size={15} />
+          </span>
+          <strong>{t(meta.title)}</strong>
+        </div>
+        <p id={descriptionId}>{t(meta.description, meta.descriptionParams)}</p>
       </div>
-      {(isTopUp || onTrigger) && (
-        <Button
-          variant="plain"
-          type="button"
-          className="om-sa-deliverable-btn om-sa-action-card-btn"
-          data-primary
-          aria-describedby={descriptionId}
-          onClick={handleTrigger}
-        >
-          <span>{t(meta.cta)}</span>
-          <RemixIcon name="arrow-right-line" size={14} />
-        </Button>
+
+      {onTrigger && (
+        <div className="om-sa-action-card-actions">
+          <Button
+            variant="plain"
+            type="button"
+            className="om-sa-deliverable-btn om-sa-action-card-btn"
+            data-primary
+            aria-describedby={descriptionId}
+            onClick={handleTrigger}
+          >
+            <span>{t(meta.cta)}</span>
+          </Button>
+        </div>
       )}
     </div>
   );

@@ -106,6 +106,9 @@ export function useFfmpegStatus(): {
         if (mounted.current && request === latestProbe.current) { setStatus({ ...cached, ok: false, runtimeUnavailable: true }); setChecking(false); }
         return;
       }
+    } else if (retry && !cached?.runtime) {
+      // Hot-clear server-side FFmpeg probe caches so newly installed local FFmpeg takes effect without restart.
+      await fetch('/motion-api/runtime', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ recheck: true }), signal: AbortSignal.timeout(15_000) }).catch(() => {});
     }
     const next = await probe();
     if (request !== latestProbe.current) return;

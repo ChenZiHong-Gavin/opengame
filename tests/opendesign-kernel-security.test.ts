@@ -195,13 +195,18 @@ test('Billing redline: dryRun=true and invalid inputs assert 0 underlying paid s
   assert.equal(paidExecutionCount, 0);
   assert.equal(dryRunReceivedCount, 6);
 
-  // 4. Invalid argument types (missing requestId on paid run, non-boolean dryRun, invalid capabilityId) -> 0 executions
+  // 4. Invalid argument types (missing requestId on paid run, non-boolean dryRun including null, invalid capabilityId) -> 0 executions
   for (const badArgs of [
     { capabilityId: 'text-to-image', prompt: 'no requestId' },
     { capabilityId: 'text-to-image', prompt: 'no requestId explicit false', dryRun: false },
     { capabilityId: 'text-to-image', prompt: 'string dryRun without requestId', dryRun: 'true' },
     { requestId: 12345, capabilityId: 'text-to-image', prompt: 'bad requestId type' },
-    { requestId: 'bad-dry', capabilityId: 'text-to-image', dryRun: 'true' },
+    { requestId: 'bad-dry-str', capabilityId: 'text-to-image', prompt: 'hero', dryRun: 'true' },
+    { requestId: 'bad-dry-false-str', capabilityId: 'text-to-image', prompt: 'hero', dryRun: 'false' },
+    { requestId: 'bad-dry-num', capabilityId: 'text-to-image', prompt: 'hero', dryRun: 1 },
+    { requestId: 'bad-dry-zero', capabilityId: 'text-to-image', prompt: 'hero', dryRun: 0 },
+    { requestId: 'bad-dry-null', capabilityId: 'text-to-image', prompt: 'hero', dryRun: null },
+    { requestId: 'bad-dry-obj', capabilityId: 'text-to-image', prompt: 'hero', dryRun: {} },
     { requestId: 'bad-cap', capabilityId: 'INVALID CAP ID!' },
   ]) {
     const res = await postMcp({
@@ -210,7 +215,60 @@ test('Billing redline: dryRun=true and invalid inputs assert 0 underlying paid s
       method: 'tools/call',
       params: { name: 'opendesign_capability_run', arguments: badArgs },
     });
-    assert.equal(res.json.result.isError, true);
+    assert.equal(res.json.result.isError, true, `Expected HTTP MCP error for ${JSON.stringify(badArgs)}`);
+    assert.equal(res.json.result.structuredContent.error.code, 'INVALID_ARGUMENT');
+  }
+
+  // 4b. Non-boolean dryRun values (including explicit null) with valid requestId are rejected across direct, v2 RPC, and v1 RPC paths
+  for (const [index, invalidDryRun] of (['true', 'false', 1, 0, null, {}] as unknown[]).entries()) {
+    const badArgs = { requestId: `bad-dry-direct-${index}`, capabilityId: 'text-to-image', prompt: 'hero', dryRun: invalidDryRun };
+    await assert.rejects(
+      dispatchKernelTool(phase1, 'opendesign_capability_run', badArgs, { capabilityRunExecutor: mockCapabilityExecutor }),
+      (err: any) => err?.code === 'INVALID_ARGUMENT' && err?.invalid_field === 'dryRun' && err?.validation_rule === 'invalid_type',
+    );
+    const v2RpcErr: any = await rpc(
+      {
+        jsonrpc: '2.0',
+        id: 301,
+        method: 'tools/call',
+        params: { name: 'opendesign_capability_run', arguments: badArgs },
+      },
+      store,
+      releaseRegistry,
+      undefined,
+      undefined,
+      {
+        kernelMode: 'v2',
+        callPhase1: async payload =>
+          dispatchKernelTool(phase1, payload.name, payload.arguments, { capabilityRunExecutor: mockCapabilityExecutor }),
+      },
+    );
+    assert.equal(v2RpcErr.result.isError, true);
+    assert.equal(v2RpcErr.result.structuredContent.error.code, 'INVALID_ARGUMENT');
+    assert.equal(v2RpcErr.result.structuredContent.error.invalid_field, 'dryRun');
+
+    const v1RpcErr: any = await rpc(
+      {
+        jsonrpc: '2.0',
+        id: 302,
+        method: 'tools/call',
+        params: { name: 'openmotion_capability_run', arguments: badArgs },
+      },
+      store,
+      releaseRegistry,
+      undefined,
+      undefined,
+      {
+        kernelMode: 'legacy',
+        callPhase1: async () => {
+          paidExecutionCount += 1;
+          return { job: { id: 'should-not-run' } };
+        },
+      },
+    );
+    assert.equal(v1RpcErr.result.isError, true);
+    assert.equal(v1RpcErr.result.structuredContent.error.code, 'INVALID_ARGUMENT');
+    assert.equal(v1RpcErr.result.structuredContent.error.invalid_field, 'dryRun');
   }
   assert.equal(paidExecutionCount, 0, 'Invalid inputs must never trigger paid execution');
   assert.equal(dryRunReceivedCount, 6, 'Invalid inputs must fail before reaching executor');

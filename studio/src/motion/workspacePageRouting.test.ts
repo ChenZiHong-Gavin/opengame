@@ -242,8 +242,9 @@ it('restores each specialty brief, model overview and nested creator preview fro
   expect(hub.pathname).toBe('/model-hub/gemini-4');
   expect(isStandaloneSpaPath(hub.pathname, hub.search, hub.hash)).toBe(true);
   expect(readWorkspacePage(hub.search, hub.hash, hub.pathname).modelHub).toBe('gemini-4');
-  expect(isWorkspaceSettingsPage('?page=model-hub')).toBe(false);
-  expect(isStandaloneSpaPath('/model-hub')).toBe(false);
+  // A bare hub URL resolves to Explore, so it never boots a project either.
+  expect(isWorkspaceSettingsPage('?page=model-hub')).toBe(true);
+  expect(isStandaloneSpaPath('/model-hub')).toBe(true);
   expect(open(hub.href, { explore: true }).href).toBe(origin);
   const directory = open(origin, { templates: true, creators: true });
   const profile = open(directory.href, { creator: 'credit/Jane & Co' });
@@ -448,6 +449,22 @@ it('round-trips ?game=<id> on /studios/game and clears it when navigating away',
 
   const leftGame = workspacePageHref('http://localhost/studios/game?game=game-123', { superAgent: true, superAgentChat: null });
   expect(leftGame).toBe('/agent');
+});
+
+it('round-trips the Game Studio template browse destination separately from game details', () => {
+  const browseUrl = 'http://localhost/studios/game?view=templates';
+  const parsed = readWorkspacePage('?view=templates', '', '/studios/game');
+  expect(parsed.gameTemplates).toBe(true);
+  expect(parsed.gameId).toBeUndefined();
+  expect(workspacePageHref('http://localhost/explore', {
+    specialty: parsed.specialty,
+    gameTemplates: true,
+  })).toBe('/studios/game?view=templates');
+  expect(workspacePageHref(browseUrl, { templates: true })).toBe('/studios/game?view=templates&templates=1');
+  expect(workspacePageHref(browseUrl, { gameId: 'game-123' })).toBe('/studios/game?game=game-123');
+  expect(workspacePageHref(browseUrl, { specialty: parsed.specialty })).toBe('/studios/game');
+  expect(workspacePageHref(browseUrl, { explore: true })).toBe('/explore');
+  expect(readWorkspacePage('?game=game-123&view=templates', '', '/studios/game').gameTemplates).toBeUndefined();
 });
 
 it('round-trips ?mode=game on /agent and clears it when opening a chat or leaving Super Agent', () => {

@@ -184,7 +184,8 @@ test('multiplayer validation, determinism, contract errors, CDN rules and public
 }));
 
 test('MCP game tools author single-player games and preserve access to existing multiplayer games',()=>fixture(async(service,workspace)=>{
-  assert.equal(gameTools.length,13);
+  assert.equal(gameTools.length,14);
+  assert.ok(gameTools.some(tool=>tool.name==='openmotion_game_tune'));
   for(const tool of gameTools) assert.match(tool.title,/^OpenMotion · /);
   validateInput(gameTools[0].inputSchema,brief);
   validateInput(gameTools[0].inputSchema,{prompt:brief.prompt});
@@ -2564,3 +2565,86 @@ test('validate surfaces cloud-publish portability hazards as warnings without bl
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test('writing non-playable auxiliary files preserves ready/published status and pristine template copy flag', () => fixture(async service => {
+  const { game } = await service.create({
+    prompt: 'Arcade rhythm tapper',
+    genre: 'casual',
+    style: 'pixel',
+    setting: 'retro',
+    multiplayer: false,
+  });
+  await service.status(game.id, 'ready');
+
+  // Writing WeChat port and design/playtest auxiliary files on a ready game must not downgrade it to building.
+  await service.write(game.id, [
+    { path: 'wechat-minigame/game.js', content: 'console.log("wx");' },
+    { path: 'wechat-minigame/port-report.json', content: '{"smokeTest":"passed"}' },
+    { path: 'design/notes.md', content: '# Notes' },
+    { path: 'assets/playtests/summary.json', content: '{"ok":true}' },
+    { path: 'assets-raw/brief.txt', content: 'brief' },
+  ]);
+  assert.equal((await service.get(game.id)).status, 'ready');
+
+  // Same for a published game: canonical lowercase auxiliary writes preserve published status.
+  await service.publish(game.id);
+  assert.equal((await service.get(game.id)).status, 'published');
+  await service.write(game.id, [
+    { path: 'wechat-minigame/game.json', content: '{"deviceOrientation":"portrait"}' },
+  ]);
+  assert.equal((await service.get(game.id)).status, 'published');
+
+  // Private local publish records under publish/ cannot be written via writeSourceFiles.
+  await assert.rejects(
+    service.write(game.id, [{ path: 'publish/wechat.json', content: '{"appid":"wx1234567890abcdef"}' }]),
+    /Only game text source may be written/,
+  );
+  assert.equal((await service.get(game.id)).status, 'published');
+
+  // Non-canonical case variants (which create distinct directories on case-sensitive Linux filesystems) still downgrade status.
+  await service.write(game.id, [
+    { path: 'WECHAT-MINIGAME/Helper.js', content: 'export const ok = true;' },
+  ]);
+  assert.equal((await service.get(game.id)).status, 'building');
+  await service.status(game.id, 'ready');
+  await service.publish(game.id);
+
+  // A prefix-lookalike directory outside the auxiliary allowlist still downgrades status to building.
+  await service.write(game.id, [
+    { path: 'wechat-minigame-extra/helper.js', content: 'export const x = 1;' },
+  ]);
+  assert.equal((await service.get(game.id)).status, 'building');
+
+  // A mixed batch containing both auxiliary and playable files still downgrades status to building.
+  await service.status(game.id, 'ready');
+  await service.write(game.id, [
+    { path: 'wechat-minigame/game.js', content: 'console.log("wx2");' },
+    { path: 'index.html', content: '<!doctype html><title>Updated</title>' },
+  ]);
+  assert.equal((await service.get(game.id)).status, 'building');
+
+  // Auxiliary writes on a pristine built-in template copy keep pristineTemplateCopy intact, while playable edits clear it.
+  const templateDir = path.join(service.templates, 'aux-pristine-tpl');
+  await mkdir(templateDir, { recursive: true });
+  await writeFile(path.join(templateDir, 'game.json'), JSON.stringify({
+    ...game,
+    id: 'aux-pristine-tpl',
+    title: 'Pristine Template',
+    status: 'ready',
+    source: 'template',
+    cover: null,
+  }));
+  await writeFile(path.join(templateDir, 'index.html'), '<!doctype html><title>Pristine</title>');
+  const remixed = await service.remix('aux-pristine-tpl');
+  assert.match((await service.handoff(remixed.game.id)).agentInstruction, /deliver immediately with zero rebuild/);
+
+  await service.write(remixed.game.id, [
+    { path: 'wechat-minigame/game.js', content: 'console.log("wx");' },
+  ]);
+  assert.match((await service.handoff(remixed.game.id)).agentInstruction, /deliver immediately with zero rebuild/);
+
+  await service.write(remixed.game.id, [
+    { path: 'index.html', content: '<!doctype html><title>Edited</title>' },
+  ]);
+  assert.doesNotMatch((await service.handoff(remixed.game.id)).agentInstruction, /deliver immediately with zero rebuild/);
+}));

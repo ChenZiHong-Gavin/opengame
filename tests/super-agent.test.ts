@@ -43,7 +43,7 @@ import {
 import { designScenarios } from '../shared/design-project.ts';
 import { execute } from '../hyperframes.ts';
 import { verificationBinaries } from '../scripts/verify-export.ts';
-import { AssetAgentRpc } from '../gateway/asset-chat.ts';
+import { AgentConnectionClosedError, AssetAgentRpc } from '../gateway/asset-chat.ts';
 import { buildSuperAgentHandoff } from '../shared/capability-hub.ts';
 import { createTracker, type PendingEvent } from '../tracking/core.ts';
 import { omEvents } from '../tracking/events.ts';
@@ -435,6 +435,7 @@ test('SuperAgentConversations resolves local Codex Default and compatibility fro
     expectedThreadModel?: string;
     expectedTurnModel?: string;
     expectedEffort?: string | null;
+    rejectSelectedModel?: boolean;
   }> = [
     {
       name: 'old CLI Default prefers a visible catalog default on a later page',
@@ -480,6 +481,12 @@ test('SuperAgentConversations resolves local Codex Default and compatibility fro
       version: '0.163.0', provider: 'custom', userModel: requestedModel, userEffort: 'high',
       expectedThreadModel: requestedModel, expectedTurnModel: requestedModel, expectedEffort: 'high',
     },
+    {
+      name: 'an account that rejects the chosen model sees a model error without another request',
+      version: '0.169.1', userModel: 'deepseek/deepseek-flash',
+      expectedThreadModel: 'deepseek/deepseek-flash', expectedTurnModel: 'deepseek/deepseek-flash',
+      rejectSelectedModel: true,
+    },
   ];
 
   for (const scenario of cases) {
@@ -515,7 +522,11 @@ test('SuperAgentConversations resolves local Codex Default and compatibility fro
             return { data: catalog[page], nextCursor: page + 1 < catalog.length ? String(page + 1) : null };
           }
           if (method === 'turn/start') {
-            const turn = { id: 'codex-game-turn', status: 'completed' };
+            const turn = scenario.rejectSelectedModel
+              ? { id: 'codex-game-turn', status: 'failed', error: {
+                  message: 'unexpected status 404 Not Found: Model "deepseek/deepseek-flash" is not supported by the selected account, request_id: private-fixture',
+                } }
+              : { id: 'codex-game-turn', status: 'completed' };
             queueMicrotask(() => this.notify({ method: 'turn/completed', params: { turn } }));
             return { turn };
           }
@@ -552,7 +563,12 @@ test('SuperAgentConversations resolves local Codex Default and compatibility fro
           ...(scenario.userEffort ? { reasoning: scenario.userEffort } : {}),
         }, runtime);
         const done = await service.waitForChat(chat.id);
-        assert.equal(done.state, 'idle', done.error);
+        assert.equal(done.state, scenario.rejectSelectedModel ? 'failed' : 'idle', done.error);
+        if (scenario.rejectSelectedModel) {
+          assert.equal(done.errorCode, 'MODEL_ERROR');
+          assert.match(done.error ?? '', /choose a supported model/i);
+          assert.doesNotMatch(done.error ?? '', /private-fixture/);
+        }
         assert.equal(done.model, scenario.userModel);
         assert.equal(done.reasoning, scenario.userEffort);
         assert.equal(done.messages.filter(message => message.role === 'user').length, scenario.resume ? 2 : 1);
@@ -2602,6 +2618,103 @@ test('per-task projectDir, checkpoint diffing, and legacy hydration track all de
   await service.close();
 }));
 
+test('cloud mode never turns a persisted host workingDir into a turn-snapshot root', () => fixture(async store => {
+  const { mkdtemp, rm } = await import('node:fs/promises');
+  const os = await import('node:os');
+  const { createServer } = await import('node:http');
+  const { agentRuntimesFor } = await import('../gateway/agent-runtimes.ts');
+  const { AGENT_SERVICE_PROTOCOL } = await import('../shared/agent-runtimes.ts');
+
+  const hostDir = await mkdtemp(path.join(os.tmpdir(), 'om-cloud-hostdir-'));
+  const service = new SuperAgentConversations(store);
+  const registry = agentRuntimesFor(store.directory);
+  const prevMode = process.env.MOTION_DEPLOYMENT_MODE;
+  const mockAgent = createServer((req, res) => {
+    const url = req.url || '';
+    if (req.method === 'GET' && url === '/health') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ service: 'motion-agent', protocol: AGENT_SERVICE_PROTOCOL, version: '1.0.0' }));
+      return;
+    }
+    if (req.method === 'GET' && url === '/v1/agents') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ agents: [{ id: 'cloud-agent', label: 'Cloud Agent', installed: true }] }));
+      return;
+    }
+    if (req.method === 'POST' && url === '/v1/runs') {
+      req.resume();
+      req.on('end', () => {
+        // Simulate work that churns the server-side workingDir while the turn is running.
+        void (async () => {
+          await writeFile(path.join(hostDir, 'turn-created.txt'), 'created during turn\n');
+          await writeFile(path.join(hostDir, 'host-only.txt'), 'host secret\nedited during turn\n');
+          res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
+          res.write(`event: message.delta\ndata: ${JSON.stringify({ type: 'message.delta', messageId: 'cloud-msg-1', delta: 'Cloud turn finished.' })}\n\n`);
+          res.write(`event: turn.completed\ndata: ${JSON.stringify({ type: 'turn.completed' })}\n\n`);
+          res.end();
+        })();
+      });
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  await new Promise<void>(resolve => mockAgent.listen(0, '127.0.0.1', resolve));
+  const mockPort = (mockAgent.address() as { port: number }).port;
+
+  try {
+    await writeFile(path.join(hostDir, 'host-only.txt'), 'host secret\n');
+    const hostChat = await service.create({ workingDir: hostDir });
+
+    process.env.MOTION_DEPLOYMENT_MODE = 'cloud';
+
+    // Root collection and snapshot capture must both drop the persisted host path without touching it.
+    const gatedRoots = collectTaskProjectRoots(store.directory, hostChat, { allowCustomRoots: false });
+    assert.deepEqual(gatedRoots, [], 'cloud mode must not collect a custom workingDir root');
+    assert.equal((await captureWorkspaceSnapshot(gatedRoots, { allowCustomRoots: false })).size, 0);
+    const defaultSnapshot = await captureWorkspaceSnapshot(collectTaskProjectRoots(store.directory, hostChat));
+    assert.equal(defaultSnapshot.size, 0, 'captureWorkspaceSnapshot must gate custom roots by deployment mode');
+
+    // Control: with local direct access the same chat does surface the host file.
+    process.env.MOTION_DEPLOYMENT_MODE = 'local';
+    const localSnapshot = await captureWorkspaceSnapshot(collectTaskProjectRoots(store.directory, hostChat));
+    assert.deepEqual([...localSnapshot.keys()], [`custom:${hostDir}`]);
+    assert.ok(localSnapshot.get(`custom:${hostDir}`)?.files.has('host-only.txt'));
+
+    // A full cloud turn on a chat with an existing server-side workingDir reports no host files.
+    process.env.MOTION_DEPLOYMENT_MODE = 'cloud';
+    const runtime = await registry.createService({
+      name: 'Cloud Agent',
+      endpoint: `http://127.0.0.1:${mockPort}`,
+    });
+    assert.equal(runtime.kind, 'remote-service');
+    const cloudChat = await service.create({ runtimeId: runtime.id, engine: 'cloud-agent', workingDir: hostDir });
+    await service.start(cloudChat.id, {
+      requestId: 'req-cloud-snapshot-1',
+      runtimeId: runtime.id,
+      text: 'Summarize the task',
+    }, {
+      origin: 'http://127.0.0.1:4120',
+      phase1: () => ({} as Phase1Service),
+    });
+    const finished = await service.waitForChat(cloudChat.id);
+    assert.equal(finished.state, 'idle', finished.error);
+    const turnUser = finished.messages.find(message => message.role === 'user');
+    assert.ok(turnUser);
+    assert.deepEqual(finished.turnChangedFiles?.[turnUser.id] ?? [], [], 'cloud turns must not report host workingDir files');
+    const serializedChanges = JSON.stringify(finished.turnChangedFiles ?? {});
+    assert.equal(serializedChanges.includes('host-only.txt'), false);
+    assert.equal(serializedChanges.includes('turn-created.txt'), false);
+  } finally {
+    if (prevMode === undefined) delete process.env.MOTION_DEPLOYMENT_MODE;
+    else process.env.MOTION_DEPLOYMENT_MODE = prevMode;
+    await registry.close();
+    await service.close();
+    await new Promise<void>(resolve => mockAgent.close(() => resolve()));
+    await rm(hostDir, { recursive: true, force: true });
+  }
+}));
+
 test('Codex and Claude Super Agent prompts share unified gameAssetInstructions without stale optional-generate guidance', () => {
   for (const prompt of [SUPER_AGENT_INSTRUCTIONS, CLAUDE_SUPER_AGENT_INSTRUCTIONS]) {
     assert.ok(prompt.includes(gameAssetInstructions), 'Super Agent prompt must embed gameAssetInstructions');
@@ -2967,26 +3080,34 @@ test('HTTP /motion-api/super-agent uploads, workspace files, file-content, and s
   const missingUploadRes = await req('/motion-api/super-agent/uploads/nonexistent-id');
   assert.equal(missingUploadRes.status, 404);
 
-  // 3. Index and read files/folders under a custom workingDir
+  // 3. Index and read files/folders under a registered pre-chat workingDir
   const workDir = path.join(store.directory, 'custom-repo');
   await mkdir(path.join(workDir, 'docs'), { recursive: true });
   await mkdir(path.join(workDir, 'src'), { recursive: true });
   await writeFile(path.join(workDir, 'docs', 'guide.md'), '# Guide\nHello workspace\n');
   await writeFile(path.join(workDir, 'src', 'index.ts'), 'export const version = 1;\n');
 
-  const filesRes = await req(`/motion-api/super-agent/files?workingDir=${encodeURIComponent(workDir)}&query=guide`);
+  const regRes = await req('/motion-api/super-agent/file-roots', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ workingDir: workDir }),
+  });
+  assert.equal(regRes.status, 200);
+  const { rootId } = await regRes.json() as { rootId: string; rootKey: string };
+
+  const filesRes = await req(`/motion-api/super-agent/files?rootId=${encodeURIComponent(rootId)}&query=guide`);
   assert.equal(filesRes.status, 200);
   const filesJson = await filesRes.json() as { items: any[] };
   const guideItem = filesJson.items.find(item => item.kind === 'file' && item.filePath === 'docs/guide.md');
   assert.ok(guideItem, 'expected docs/guide.md in listed workspace entries');
 
-  const folderRes = await req(`/motion-api/super-agent/files?workingDir=${encodeURIComponent(workDir)}&query=docs`);
+  const folderRes = await req(`/motion-api/super-agent/files?rootId=${encodeURIComponent(rootId)}&query=docs`);
   assert.equal(folderRes.status, 200);
   const folderJson = await folderRes.json() as { items: any[] };
   assert.ok(folderJson.items.some(item => item.kind === 'folder' && item.filePath === 'docs'));
 
   const contentRes = await req(
-    `/motion-api/super-agent/file-content?workingDir=${encodeURIComponent(workDir)}&rootKey=${encodeURIComponent(guideItem.rootKey)}&path=${encodeURIComponent(guideItem.filePath)}`,
+    `/motion-api/super-agent/file-content?rootId=${encodeURIComponent(rootId)}&rootKey=${encodeURIComponent(guideItem.rootKey)}&path=${encodeURIComponent(guideItem.filePath)}`,
   );
   assert.equal(contentRes.status, 200);
   const contentJson = await contentRes.json() as any;
@@ -2998,13 +3119,13 @@ test('HTTP /motion-api/super-agent uploads, workspace files, file-content, and s
   assert.equal(await rawContentRes.text(), '# Guide\nHello workspace\n');
 
   const traversalRes = await req(
-    `/motion-api/super-agent/file-content?workingDir=${encodeURIComponent(workDir)}&rootKey=${encodeURIComponent(guideItem.rootKey)}&path=${encodeURIComponent('../../etc/passwd')}`,
+    `/motion-api/super-agent/file-content?rootId=${encodeURIComponent(rootId)}&rootKey=${encodeURIComponent(guideItem.rootKey)}&path=${encodeURIComponent('../../etc/passwd')}`,
   );
   assert.equal(traversalRes.status, 400);
 
   // Omitted rootKey resolves both relative and in-root absolute paths safely, while blocking external paths
   const noRootRelRes = await req(
-    `/motion-api/super-agent/file-content?workingDir=${encodeURIComponent(workDir)}&path=${encodeURIComponent('docs/guide.md')}`,
+    `/motion-api/super-agent/file-content?rootId=${encodeURIComponent(rootId)}&path=${encodeURIComponent('docs/guide.md')}`,
   );
   assert.equal(noRootRelRes.status, 200);
   const noRootRelJson = await noRootRelRes.json() as any;
@@ -3014,18 +3135,18 @@ test('HTTP /motion-api/super-agent uploads, workspace files, file-content, and s
   assert.equal(await noRootRawRes.text(), '# Guide\nHello workspace\n');
 
   const noRootAbsRes = await req(
-    `/motion-api/super-agent/file-content?workingDir=${encodeURIComponent(workDir)}&path=${encodeURIComponent(path.join(workDir, 'docs', 'guide.md'))}`,
+    `/motion-api/super-agent/file-content?rootId=${encodeURIComponent(rootId)}&path=${encodeURIComponent(path.join(workDir, 'docs', 'guide.md'))}`,
   );
   assert.equal(noRootAbsRes.status, 200);
   const noRootAbsJson = await noRootAbsRes.json() as any;
   assert.equal(noRootAbsJson.content, '# Guide\nHello workspace\n');
 
   const outsideAbsRes = await req(
-    `/motion-api/super-agent/file-content?workingDir=${encodeURIComponent(workDir)}&path=${encodeURIComponent('/etc/passwd')}`,
+    `/motion-api/super-agent/file-content?rootId=${encodeURIComponent(rootId)}&path=${encodeURIComponent('/etc/passwd')}`,
   );
   assert.equal(outsideAbsRes.status, 400);
   const noRootTraversalRes = await req(
-    `/motion-api/super-agent/file-content?workingDir=${encodeURIComponent(workDir)}&path=${encodeURIComponent('../../etc/passwd')}`,
+    `/motion-api/super-agent/file-content?rootId=${encodeURIComponent(rootId)}&path=${encodeURIComponent('../../etc/passwd')}`,
   );
   assert.equal(noRootTraversalRes.status, 400);
 }));
@@ -3034,8 +3155,15 @@ test('workspace previews stream large models and resolve companions within the s
   const req = transport(store);
   const root = path.join(store.directory, 'asset-preview');
   await mkdir(path.join(root, 'model'), { recursive: true });
+  const regRes = await req('/motion-api/super-agent/file-roots', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ workingDir: root }),
+  });
+  assert.equal(regRes.status, 200);
+  const { rootId, rootKey } = await regRes.json() as { rootId: string; rootKey: string };
   const query = (file: string, raw = false) => '/motion-api/super-agent/file-content?' + new URLSearchParams({
-    workingDir: root, rootKey: `custom:${root}`, path: file, ...(raw ? { raw: '1' } : {}),
+    rootId, rootKey, path: file, ...(raw ? { raw: '1' } : {}),
   });
   const bytes = Buffer.alloc(16 * 1024 * 1024, 0x2a);
   await writeFile(path.join(root, 'model/scene.glb'), bytes);
@@ -3077,6 +3205,386 @@ test('workspace previews stream large models and resolve companions within the s
   assert.equal((await req(query('model/external/private.bin', true))).status, 400);
   assert.equal((await req(query('../outside/private.bin', true))).status, 400);
   assert.equal((await req(query('model/scene.glb', true) + '&chatId=missing')).status, 404);
+}));
+
+test('Super Agent file endpoints enforce same-origin checks, reject raw workingDir, isolate store secrets, and authorize via chatId or registered rootId', () => fixture(async store => {
+  const { handler } = await import('../server.ts');
+  const { Readable, Writable } = await import('node:stream');
+  const { finished } = await import('node:stream/promises');
+  const { mkdtemp, rm } = await import('node:fs/promises');
+  const os = await import('node:os');
+
+  const rawReq = async (
+    targetStore: typeof store,
+    url: string,
+    options: { method?: string; headers?: Record<string, string>; body?: string } = {},
+  ) => {
+    const headers: Record<string, string> = {
+      host: 'localhost:4173',
+      ...options.headers,
+    };
+    const input = options.body ? Buffer.from(options.body) : Buffer.alloc(0);
+    const req = Object.assign(Readable.from([input]), { url, method: options.method || 'GET', headers });
+    const chunks: Buffer[] = [];
+    const resHeaders: Record<string, string> = {};
+    let statusCode = 200;
+    const res = new Writable({
+      write(chunk, _enc, cb) { chunks.push(Buffer.from(chunk)); cb(); },
+    }) as any;
+    res.setHeader = (k: string, v: unknown) => { resHeaders[k.toLowerCase()] = String(v); };
+    res.writeHead = (code: number, hdrs: Record<string, unknown> = {}) => {
+      statusCode = code;
+      for (const [k, v] of Object.entries(hdrs)) resHeaders[k.toLowerCase()] = String(v);
+      return res;
+    };
+    const done = finished(res);
+    await handler(req as any, res, targetStore);
+    await done;
+    return new Response(Buffer.concat(chunks), { status: statusCode, headers: resHeaders });
+  };
+
+  const outsideDir = await mkdtemp(path.join(os.tmpdir(), 'om-p07-outside-'));
+  try {
+    await writeFile(path.join(outsideDir, 'secret.txt'), 'TOP_SECRET_LOCAL_TOKEN');
+    await mkdir(path.join(store.directory, 'model-gateway'), { recursive: true });
+    await writeFile(path.join(store.directory, 'model-gateway', 'secrets.json'), JSON.stringify({ opendesign: 'sk-secret' }));
+
+    // 1. Raw workingDir query is rejected on both /motion-api and /design-api prefixes, GET and HEAD.
+    for (const prefix of ['/motion-api', '/design-api']) {
+      const listRaw = await rawReq(store, `${prefix}/super-agent/files?workingDir=${encodeURIComponent(outsideDir)}`);
+      assert.equal(listRaw.status, 403, `${prefix}/files must reject raw workingDir`);
+
+      const readRaw = await rawReq(store, `${prefix}/super-agent/file-content?workingDir=${encodeURIComponent(outsideDir)}&path=secret.txt&raw=1`);
+      assert.equal(readRaw.status, 403, `${prefix}/file-content GET must reject raw workingDir`);
+
+      const headRaw = await rawReq(store, `${prefix}/super-agent/file-content?workingDir=${encodeURIComponent(outsideDir)}&path=secret.txt&raw=1`, { method: 'HEAD' });
+      assert.equal(headRaw.status, 403, `${prefix}/file-content HEAD must reject raw workingDir`);
+    }
+
+    // 2. Unknown chatId returns 404 on /files (must NOT leak process.cwd()) and /file-content.
+    const unknownChatFiles = await rawReq(store, '/motion-api/super-agent/files?chatId=nonexistent-chat');
+    assert.equal(unknownChatFiles.status, 404, 'unknown chatId on /files must return 404');
+    const unknownChatContent = await rawReq(store, '/motion-api/super-agent/file-content?chatId=nonexistent-chat&path=package.json');
+    assert.equal(unknownChatContent.status, 404);
+
+    // 3. Unscoped /files returns empty items (no process.cwd() leak); unscoped /file-content returns 404.
+    const unscopedFiles = await rawReq(store, '/motion-api/super-agent/files');
+    assert.equal(unscopedFiles.status, 200);
+    assert.deepEqual(await unscopedFiles.json(), { items: [] });
+    const unscopedContent = await rawReq(store, '/motion-api/super-agent/file-content?path=package.json');
+    assert.equal(unscopedContent.status, 404);
+
+    // 4. POST /file-roots rejects missing/cross-origin and protected store secret directories.
+    const noOriginReg = await rawReq(store, '/motion-api/super-agent/file-roots', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ workingDir: outsideDir }),
+    });
+    assert.equal(noOriginReg.status, 403);
+
+    const wrongSchemeReg = await rawReq(store, '/motion-api/super-agent/file-roots', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', origin: 'https://localhost:4173' },
+      body: JSON.stringify({ workingDir: outsideDir }),
+    });
+    assert.equal(wrongSchemeReg.status, 403);
+
+    const storeRootReg = await rawReq(store, '/motion-api/super-agent/file-roots', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', origin: 'http://localhost:4173' },
+      body: JSON.stringify({ workingDir: store.directory }),
+    });
+    assert.equal(storeRootReg.status, 400, 'must reject registering store.directory root');
+
+    const secretsDirReg = await rawReq(store, '/motion-api/super-agent/file-roots', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', origin: 'http://localhost:4173' },
+      body: JSON.stringify({ workingDir: path.join(store.directory, 'model-gateway') }),
+    });
+    assert.equal(secretsDirReg.status, 400, 'must reject registering store model-gateway secrets dir');
+
+    // 5. Same-origin POST /file-roots registers an allowed directory and returns a short-lived rootId.
+    const okReg = await rawReq(store, '/motion-api/super-agent/file-roots', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', origin: 'http://localhost:4173', 'sec-fetch-site': 'same-origin' },
+      body: JSON.stringify({ workingDir: outsideDir }),
+    });
+    assert.equal(okReg.status, 200);
+    const { rootId, rootKey } = await okReg.json() as { rootId: string; rootKey: string };
+    assert.match(rootId, /^[a-f0-9]{32}$/);
+    assert.ok(!rootKey.includes(outsideDir), 'rootKey should not expose raw host filesystem path');
+
+    // 6. Cross-site Sec-Fetch-Site and mismatched Origin headers are rejected on BOTH prefixes and GET/HEAD even with valid rootId.
+    for (const prefix of ['/motion-api', '/design-api']) {
+      assert.equal(
+        (await rawReq(store, `${prefix}/super-agent/files?rootId=${rootId}`, {
+          headers: { 'sec-fetch-site': 'cross-site' },
+        })).status,
+        403,
+      );
+      assert.equal(
+        (await rawReq(store, `${prefix}/super-agent/file-content?rootId=${rootId}&path=secret.txt&raw=1`, {
+          headers: { 'sec-fetch-site': 'cross-site' },
+        })).status,
+        403,
+      );
+      assert.equal(
+        (await rawReq(store, `${prefix}/super-agent/file-content?rootId=${rootId}&path=secret.txt&raw=1`, {
+          method: 'HEAD',
+          headers: { 'sec-fetch-site': 'cross-site' },
+        })).status,
+        403,
+      );
+      assert.equal(
+        (await rawReq(store, `${prefix}/super-agent/file-content?rootId=${rootId}&path=secret.txt&raw=1`, {
+          headers: { origin: 'https://evil.example' },
+        })).status,
+        403,
+      );
+      assert.equal(
+        (await rawReq(store, `${prefix}/super-agent/file-content?rootId=${rootId}&path=secret.txt&raw=1`, {
+          headers: { origin: 'https://localhost:4173' },
+        })).status,
+        403,
+        'scheme mismatch in Origin must be rejected',
+      );
+      assert.equal(
+        (await rawReq(store, `${prefix}/super-agent/file-content?rootId=${rootId}&path=secret.txt&raw=1`, {
+          headers: { origin: 'null' },
+        })).status,
+        403,
+        'sandboxed Origin: null must be rejected',
+      );
+    }
+
+    // 7. Legitimate window.open(..., '_blank', 'noopener,noreferrer') (Sec-Fetch-Site: none, no Origin) succeeds with valid rootId, and previewUrl uses rootId (never workingDir).
+    const metaRes = await rawReq(store, `/motion-api/super-agent/file-content?rootId=${rootId}&path=secret.txt`, {
+      headers: { 'sec-fetch-site': 'same-origin' },
+    });
+    assert.equal(metaRes.status, 200);
+    const metaJson = await metaRes.json() as { content: string; previewUrl: string };
+    assert.equal(metaJson.content, 'TOP_SECRET_LOCAL_TOKEN');
+    assert.ok(metaJson.previewUrl.includes(`rootId=${rootId}`));
+    assert.ok(!metaJson.previewUrl.includes('workingDir='));
+
+    const newTabRes = await rawReq(store, metaJson.previewUrl, {
+      headers: { 'sec-fetch-site': 'none' },
+    });
+    assert.equal(newTabRes.status, 200);
+    assert.equal(await newTabRes.text(), 'TOP_SECRET_LOCAL_TOKEN');
+
+    const headOk = await rawReq(store, metaJson.previewUrl, {
+      method: 'HEAD',
+      headers: { 'sec-fetch-site': 'same-origin' },
+    });
+    assert.equal(headOk.status, 200);
+
+    // 8. Even a persisted chat whose workingDir points to store.directory cannot read store secrets,
+    // triggers, jobs, super-agent state, external account dir, or workspace mcp-*.json files.
+    await mkdir(path.join(store.directory, 'triggers'), { recursive: true });
+    await writeFile(path.join(store.directory, 'triggers', 'registry.json'), JSON.stringify({ secretHash: 'hmac-secret' }));
+    await mkdir(path.join(store.directory, 'jobs', 'j1'), { recursive: true });
+    await writeFile(path.join(store.directory, 'jobs', 'j1', 'job.json'), JSON.stringify({ token: 'job-secret' }));
+    await writeFile(path.join(store.directory, 'export.json'), JSON.stringify({ token: 'export-secret' }));
+
+    const service = superAgentConversations(store);
+    const chat = await service.create({ workingDir: store.directory });
+    for (const secretRel of [
+      'model-gateway/secrets.json',
+      'triggers/registry.json',
+      'jobs/j1/job.json',
+      'export.json',
+      `super-agent/chats/${chat.id}.json`,
+    ]) {
+      const secretViaChat = await rawReq(store, `/motion-api/super-agent/file-content?chatId=${chat.id}&path=${encodeURIComponent(secretRel)}&raw=1`, {
+        headers: { 'sec-fetch-site': 'same-origin' },
+      });
+      assert.equal(secretViaChat.status, 400, `protected store file ${secretRel} must never be served through file-content`);
+    }
+    const listedViaStoreChat = await rawReq(store, `/motion-api/super-agent/files?chatId=${chat.id}`, {
+      headers: { 'sec-fetch-site': 'same-origin' },
+    });
+    assert.equal(listedViaStoreChat.status, 200);
+    const listedItems = (await listedViaStoreChat.json() as { items: Array<{ filePath?: string }> }).items;
+    assert.ok(
+      !listedItems.some(item => /^(?:model-gateway|triggers|jobs|super-agent|export\.json)/i.test(item.filePath ?? '')),
+      'protected store entries must not appear in /files listing',
+    );
+
+    // Workspace chat cannot read its own top-level mcp-*.json Bearer token config, while normal files still work.
+    const workspaceChat = await service.create({});
+    const workspaceWorkDir = path.join(store.directory, 'super-agent', 'work', workspaceChat.id);
+    await writeFile(path.join(workspaceWorkDir, 'mcp-claude.json'), JSON.stringify({ token: 'bearer-secret' }));
+    await writeFile(path.join(workspaceWorkDir, 'notes.md'), 'workspace note');
+    const mcpSecretRes = await rawReq(store, `/motion-api/super-agent/file-content?chatId=${workspaceChat.id}&path=mcp-claude.json&raw=1`, {
+      headers: { 'sec-fetch-site': 'same-origin' },
+    });
+    assert.equal(mcpSecretRes.status, 400, 'workspace mcp-*.json must not be readable through file-content');
+    const workspaceNoteRes = await rawReq(store, `/motion-api/super-agent/file-content?chatId=${workspaceChat.id}&path=notes.md&raw=1`, {
+      headers: { 'sec-fetch-site': 'same-origin' },
+    });
+    assert.equal(workspaceNoteRes.status, 200);
+    assert.equal(await workspaceNoteRes.text(), 'workspace note');
+
+    // External MOTION_ACCOUNT_DIR is blocked from registration and reads even through a parent registered root.
+    const externalParent = await mkdtemp(path.join(os.tmpdir(), 'om-p07-ext-parent-'));
+    const externalAccountDir = path.join(externalParent, 'account-vault');
+    const prevAccountDir = process.env.MOTION_ACCOUNT_DIR;
+    try {
+      await mkdir(externalAccountDir, { recursive: true });
+      await writeFile(path.join(externalAccountDir, 'session.json'), JSON.stringify({ accessToken: 'acct-secret' }));
+      process.env.MOTION_ACCOUNT_DIR = externalAccountDir;
+
+      const regAccountDir = await rawReq(store, '/motion-api/super-agent/file-roots', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', origin: 'http://localhost:4173' },
+        body: JSON.stringify({ workingDir: externalAccountDir }),
+      });
+      assert.equal(regAccountDir.status, 400, 'external account directory must not be registered');
+
+      const regParent = await rawReq(store, '/motion-api/super-agent/file-roots', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', origin: 'http://localhost:4173' },
+        body: JSON.stringify({ workingDir: externalParent }),
+      });
+      assert.equal(regParent.status, 200);
+      const { rootId: parentRootId } = await regParent.json() as { rootId: string };
+      const readExternalAccount = await rawReq(store, `/motion-api/super-agent/file-content?rootId=${parentRootId}&path=${encodeURIComponent('account-vault/session.json')}&raw=1`, {
+        headers: { 'sec-fetch-site': 'same-origin' },
+      });
+      assert.equal(readExternalAccount.status, 400, 'external account secrets must not be readable through an ancestor root');
+    } finally {
+      if (prevAccountDir === undefined) delete process.env.MOTION_ACCOUNT_DIR;
+      else process.env.MOTION_ACCOUNT_DIR = prevAccountDir;
+      await rm(externalParent, { recursive: true, force: true });
+    }
+
+    // Raw workingDir is unconditionally rejected even when combined with a valid chatId or rootId.
+    const rawWithChat = await rawReq(store, `/motion-api/super-agent/files?chatId=${workspaceChat.id}&workingDir=${encodeURIComponent(outsideDir)}`, {
+      headers: { 'sec-fetch-site': 'same-origin' },
+    });
+    assert.equal(rawWithChat.status, 403, 'raw workingDir must be rejected even alongside chatId');
+    const rawWithRoot = await rawReq(store, `/motion-api/super-agent/file-content?rootId=${rootId}&workingDir=${encodeURIComponent(outsideDir)}&path=secret.txt`, {
+      headers: { 'sec-fetch-site': 'same-origin' },
+    });
+    assert.equal(rawWithRoot.status, 403, 'raw workingDir must be rejected even alongside rootId');
+
+    // Files whose names begin with '..' inside the root remain readable while traversal is still blocked.
+    await writeFile(path.join(outsideDir, '..notes.txt'), 'dotdot-file');
+    const dotdotFile = await rawReq(store, `/motion-api/super-agent/file-content?rootId=${rootId}&path=${encodeURIComponent('..notes.txt')}&raw=1`, {
+      headers: { 'sec-fetch-site': 'same-origin' },
+    });
+    assert.equal(dotdotFile.status, 200);
+    assert.equal(await dotdotFile.text(), 'dotdot-file');
+
+    // Local mode does not trust X-Forwarded-Proto: https, global Origin: null returns 403,
+    // and MOTION_PUBLIC_ORIGIN allows legitimate TLS reverse-proxy requests without X-Forwarded-Proto.
+    const prevMode = process.env.MOTION_DEPLOYMENT_MODE;
+    const prevPublicOrigin = process.env.MOTION_PUBLIC_ORIGIN;
+    const prevAllowedHosts = process.env.MOTION_ALLOWED_HOSTS;
+    try {
+      process.env.MOTION_DEPLOYMENT_MODE = 'local';
+      delete process.env.MOTION_PUBLIC_ORIGIN;
+      const spoofedLocal = await rawReq(store, `/motion-api/super-agent/file-content?rootId=${rootId}&path=secret.txt&raw=1`, {
+        headers: { origin: 'https://localhost:4173', 'x-forwarded-proto': 'https' },
+      });
+      assert.equal(spoofedLocal.status, 403, 'local mode must not allow X-Forwarded-Proto https spoofing');
+
+      const nullOriginMutating = await rawReq(store, '/motion-api/super-agent/chats', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', origin: 'null' },
+        body: JSON.stringify({}),
+      });
+      assert.equal(nullOriginMutating.status, 403, 'mutating request with Origin: null must return 403');
+
+      process.env.MOTION_DEPLOYMENT_MODE = 'hybrid';
+      process.env.MOTION_PUBLIC_ORIGIN = 'https://studio.example.com';
+      process.env.MOTION_ALLOWED_HOSTS = 'studio.example.com';
+      const proxyRes = await rawReq(store, `/motion-api/super-agent/file-content?rootId=${rootId}&path=secret.txt&raw=1`, {
+        headers: { host: 'studio.example.com', origin: 'https://studio.example.com', 'sec-fetch-site': 'same-origin' },
+      });
+      assert.equal(proxyRes.status, 200, 'MOTION_PUBLIC_ORIGIN must allow legitimate TLS reverse-proxy origin');
+
+      // Cloud deployment disables local file-root registration and custom host workingDir browsing.
+      process.env.MOTION_DEPLOYMENT_MODE = 'cloud';
+      delete process.env.MOTION_PUBLIC_ORIGIN;
+      delete process.env.MOTION_ALLOWED_HOSTS;
+      const cloudReg = await rawReq(store, '/motion-api/super-agent/file-roots', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', origin: 'http://localhost:4173', 'sec-fetch-site': 'same-origin' },
+        body: JSON.stringify({ workingDir: outsideDir }),
+      });
+      assert.equal(cloudReg.status, 403, 'cloud deployment must reject POST /file-roots');
+
+      const cloudReadExistingRoot = await rawReq(store, `/motion-api/super-agent/file-content?rootId=${rootId}&path=secret.txt&raw=1`, {
+        headers: { 'sec-fetch-site': 'same-origin' },
+      });
+      assert.equal(cloudReadExistingRoot.status, 403, 'cloud deployment must reject registered rootId reads');
+
+      const cloudCustomChat = await service.create({ workingDir: outsideDir });
+      const cloudCustomFiles = await rawReq(store, `/motion-api/super-agent/files?chatId=${cloudCustomChat.id}`, {
+        headers: { 'sec-fetch-site': 'same-origin' },
+      });
+      assert.equal(cloudCustomFiles.status, 200);
+      assert.deepEqual(await cloudCustomFiles.json(), { items: [] });
+
+      const cloudCustomRead = await rawReq(store, `/motion-api/super-agent/file-content?chatId=${cloudCustomChat.id}&path=secret.txt&raw=1`, {
+        headers: { 'sec-fetch-site': 'same-origin' },
+      });
+      assert.equal(cloudCustomRead.status, 404, 'cloud deployment must not read host custom workingDir files');
+
+      const cloudWorkspaceRead = await rawReq(store, `/motion-api/super-agent/file-content?chatId=${workspaceChat.id}&path=notes.md&raw=1`, {
+        headers: { 'sec-fetch-site': 'same-origin' },
+      });
+      assert.equal(cloudWorkspaceRead.status, 200, 'cloud deployment must still read store-owned workspace files');
+    } finally {
+      if (prevMode === undefined) delete process.env.MOTION_DEPLOYMENT_MODE;
+      else process.env.MOTION_DEPLOYMENT_MODE = prevMode;
+      if (prevPublicOrigin === undefined) delete process.env.MOTION_PUBLIC_ORIGIN;
+      else process.env.MOTION_PUBLIC_ORIGIN = prevPublicOrigin;
+      if (prevAllowedHosts === undefined) delete process.env.MOTION_ALLOWED_HOSTS;
+      else process.env.MOTION_ALLOWED_HOSTS = prevAllowedHosts;
+    }
+
+    // Registered attachment rootKeys normalize to custom:<workingDir> when matching the chat workingDir.
+    const { normalizeRegisteredAttachmentRootKeys } = await import('../gateway/super-agent-workspace.ts');
+    const normalizedAtts = await normalizeRegisteredAttachmentRootKeys(
+      store.directory,
+      [{ id: 'a1', kind: 'file', title: 'secret.txt', filePath: 'secret.txt', rootKey }],
+      outsideDir,
+    );
+    assert.equal(normalizedAtts?.[0]?.rootKey, `custom:${outsideDir}`);
+
+    // 9. Symlink directories cannot be registered, rootId is workspace-scoped, and TTL expiration revokes access.
+    const symlinkDir = path.join(store.directory, 'link-to-outside');
+    await symlink(outsideDir, symlinkDir, 'junction');
+    const symlinkReg = await rawReq(store, '/motion-api/super-agent/file-roots', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', origin: 'http://localhost:4173' },
+      body: JSON.stringify({ workingDir: symlinkDir }),
+    });
+    assert.equal(symlinkReg.status, 400, 'symlink directory must not be registered');
+
+    const { WorkspaceStore } = await import('../workspace.ts');
+    const otherStoreDir = await mkdtemp(path.join(os.tmpdir(), 'om-p07-other-store-'));
+    try {
+      const otherStore = new WorkspaceStore(otherStoreDir);
+      const crossWorkspaceRes = await rawReq(otherStore, `/motion-api/super-agent/file-content?rootId=${rootId}&path=secret.txt&raw=1`, {
+        headers: { 'sec-fetch-site': 'same-origin' },
+      });
+      assert.equal(crossWorkspaceRes.status, 404, 'rootId must be scoped to the registering workspace');
+    } finally {
+      await rm(otherStoreDir, { recursive: true, force: true });
+    }
+
+    const { SuperAgentFileRootRegistry } = await import('../gateway/super-agent-workspace.ts');
+    const shortRegistry = new SuperAgentFileRootRegistry(store.directory, 50);
+    const shortEntry = await shortRegistry.register(outsideDir, 1_000);
+    assert.ok(shortRegistry.resolve(shortEntry.rootId, 1_049));
+    assert.equal(shortRegistry.resolve(shortEntry.rootId, 1_050), null, 'expired rootId must no longer resolve');
+  } finally {
+    await rm(outsideDir, { recursive: true, force: true });
+  }
 }));
 
 test('Referenced chats (<openmotion-referenced-conversations>), uploaded textExcerpt, and inline segments persistence', () => fixture(async store => {
@@ -3565,15 +4073,28 @@ test('extractArtifactFromTool auto-presents created design and motion projects s
   await service.close();
 }));
 
-test('SuperAgentConversations starts a new Codex thread with the conversation when its tools changed since the thread began', () => fixture(async store => {
+test('Super Agent carries Codex history when reconnecting after a replacement thread starts', () => fixture(async store => {
   const requests: Array<{ method: string; params: any }> = [];
+  let startedThreads = 0;
+  let closeNextReplacement = false;
   class ToolsCodexRpc {
     private readonly onNotification: (msg: any) => void;
-    constructor(_bin: string, _cwd: string, onNotification: (msg: any) => void) { this.onNotification = onNotification; }
+    private readonly onClose: (error: Error) => void;
+    constructor(_bin: string, _cwd: string, onNotification: (msg: any) => void, onClose: (error: Error) => void) {
+      this.onNotification = onNotification;
+      this.onClose = onClose;
+    }
     async request(method: string, params?: any) {
       requests.push({ method, params });
       if (method === 'initialize') return { capabilities: {} };
-      if (method === 'thread/start') return { thread: { id: `thr-${requests.filter(r => r.method === 'thread/start').length}` } };
+      if (method === 'thread/start') {
+        const thread = { id: `thr-${++startedThreads}` };
+        if (closeNextReplacement) {
+          closeNextReplacement = false;
+          queueMicrotask(() => this.onClose(new AgentConnectionClosedError()));
+        }
+        return { thread };
+      }
       if (method === 'thread/resume') return { thread: { id: params.threadId } };
       if (method === 'turn/start') {
         queueMicrotask(() => {
@@ -3603,17 +4124,22 @@ test('SuperAgentConversations starts a new Codex thread with the conversation wh
   const saved = await service.get(chat.id);
   assert.equal(saved.threadId, 'thr-1');
   await (service as any).persistChatState({ ...saved, threadTools: 'openmotion_game_get' });
+  closeNextReplacement = true;
   requests.length = 0;
   await turn('req-2', 'Publish it to WeChat');
-  assert.equal(requests.some(r => r.method === 'thread/resume'), false);
-  assert.ok(requests.some(r => r.method === 'thread/start'));
-  const carried = requests.find(r => r.method === 'turn/start')!.params.input[0].text;
+  const submissions = requests.filter(r => r.method === 'turn/start');
+  assert.equal(submissions.length, 1);
+  const carried = submissions[0].params.input[0].text;
   assert.match(carried, /<openmotion-compacted-history>/);
   assert.match(carried, /Make a stacking game/);
+  assert.equal(requests.some(r => r.method === 'thread/resume'), false);
+  assert.equal(requests.filter(r => r.method === 'thread/start').length, 2);
+  assert.equal(submissions[0].params.threadId, 'thr-3');
+  assert.equal((await service.get(chat.id)).threadId, 'thr-3');
   // Same tools afterwards: the new thread is resumed as usual.
   requests.length = 0;
   await turn('req-3', 'Next step');
-  assert.ok(requests.some(r => r.method === 'thread/resume'));
+  assert.equal(requests.find(r => r.method === 'thread/resume')?.params.threadId, 'thr-3');
   assert.equal(requests.some(r => r.method === 'thread/start'), false);
   assert.doesNotMatch(requests.find(r => r.method === 'turn/start')!.params.input[0].text, /<openmotion-compacted-history>/);
   await service.close();
@@ -3716,11 +4242,10 @@ test('extractActionCardFromTool maps provider handoffs, low-balance failures, an
     extractActionCardFromTool('openmotion_assets_use', { action: 'generate', model: 'fal:flux-pro' }, { error: 'HTTP 402 payment required' }, false),
     undefined,
   );
-  // Expanded OpenDesign account quota / past-due / 402 failures all produce top_up cards
+  // Expanded OpenDesign account quota / 402 failures produce top_up cards, while billing_past_due produces billing_attention
   for (const error of [
     'OpenDesign quota_exceeded for this week',
     'Weekly quota depleted on your OpenDesign account',
-    'billing_past_due',
     'HTTP 402 from OpenDesign',
   ]) {
     assert.equal(
@@ -3729,8 +4254,53 @@ test('extractActionCardFromTool maps provider handoffs, low-balance failures, an
       `expected top_up card for: ${error}`,
     );
   }
+  assert.equal(
+    extractActionCardFromTool('openmotion_assets_use', { action: 'generate', model: 'account:gpt-image-2' }, { error: 'billing_past_due' }, false)?.kind,
+    'billing_attention',
+  );
+  assert.deepEqual(
+    extractActionCardFromTool(
+      'openmotion_assets_use',
+      { action: 'generate', model: 'account:seedance' },
+      { error: 'concurrency_limit_exceeded: 2 of 2 concurrent tasks running' },
+      false,
+    ),
+    {
+      id: 'action:concurrency_limit:agent_media_balance_low',
+      kind: 'concurrency_limit',
+      entry: 'agent_media_balance_low',
+      provider: 'account',
+      activeCount: 2,
+      limitCount: 2,
+    },
+  );
+  assert.deepEqual(
+    extractActionCardFromTool(
+      'openmotion_assets_use',
+      { action: 'generate', model: 'account:seedance' },
+      { isError: true, structuredContent: { error: 'concurrency_limit_exceeded', activeCount: 3, limitCount: 5 } },
+      false,
+    ),
+    {
+      id: 'action:concurrency_limit:agent_media_balance_low',
+      kind: 'concurrency_limit',
+      entry: 'agent_media_balance_low',
+      provider: 'account',
+      activeCount: 3,
+      limitCount: 5,
+    },
+  );
+  // Negative cases: non-account providers must NOT trigger OpenDesign concurrency/billing/tier cards
+  assert.equal(
+    extractActionCardFromTool('openmotion_assets_use', { action: 'generate', model: 'fal:flux-pro' }, { error: 'concurrency_limit_exceeded: 2 of 2 concurrent tasks' }, false),
+    undefined,
+  );
+  assert.equal(
+    extractActionCardFromTool('openmotion_assets_use', { action: 'generate', model: 'fal:flux-pro' }, { error: 'billing_past_due' }, false),
+    undefined,
+  );
 
-  // Plan restriction uses actual account context (Go -> upgrade_go, Free -> upgrade_free, Plus -> undefined)
+  // Plan restriction uses actual account context (Go -> upgrade_go, Free -> upgrade_free, Plus -> upgrade_tier)
   const planErr = { isError: true, structuredContent: { error: { code: 'tier_model_not_entitled', message: 'Your OpenDesign plan does not include this model. Choose another model or upgrade your plan.' } } };
   assert.equal(
     extractActionCardFromTool('openmotion_assets_use', { action: 'generate', model: 'account:seedance' }, planErr, false, { accountPlan: 'go', accountMediaEntitlement: 'not-included' })?.kind,
@@ -3740,9 +4310,15 @@ test('extractActionCardFromTool maps provider handoffs, low-balance failures, an
     extractActionCardFromTool('openmotion_assets_use', { action: 'generate', model: 'account:seedance' }, planErr, false, { accountPlan: 'free', accountMediaEntitlement: 'not-included' })?.kind,
     'upgrade_free',
   );
-  assert.equal(
+  assert.deepEqual(
     extractActionCardFromTool('openmotion_assets_use', { action: 'generate', model: 'account:pro-only' }, planErr, false, { accountPlan: 'plus', accountMediaEntitlement: 'included' }),
-    undefined,
+    {
+      id: 'action:upgrade_tier:agent_media_upgrade_tier',
+      kind: 'upgrade_tier',
+      entry: 'agent_media_balance_low',
+      provider: 'account',
+      currentPlan: 'plus',
+    },
   );
 
   // Structured MCP content[] envelope for web_publish auth failure (publish only, not status)
@@ -5564,6 +6140,64 @@ test('inferLiveMediaModality resolves modality from the capability registry with
   assert.equal(inferLiveMediaModality({ capabilityId: 'unknown-custom-cap' }), null);
 });
 
+test('Local Codex reconnects once before submitting a prompt after an unexplained app-server close', () => fixture(async store => {
+  const runtime = { origin: 'http://127.0.0.1:4173', phase1: () => { throw new Error('Unexpected tool call'); } };
+  for (const scenario of [
+    { method: 'initialize', failure: 'close', connections: 2, turns: 1, state: 'idle' },
+    { method: 'thread/start', failure: 'close', connections: 2, turns: 1, state: 'idle' },
+    { method: 'thread/start', failure: 'repeat', connections: 2, turns: 0, state: 'failed' },
+    { method: 'initialize', failure: 'auth', connections: 1, turns: 0, state: 'failed' },
+    { method: 'turn/start', failure: 'close', connections: 1, turns: 1, state: 'failed' },
+  ]) {
+    let connections = 0;
+    let turns = 0;
+    class StartupRpc {
+      private readonly connection = ++connections;
+      private readonly onMessage: (message: unknown) => void;
+      private readonly onClose: (error: Error) => void;
+      constructor(_bin: string, _cwd: string, onMessage: (message: unknown) => void, onClose: (error: Error) => void) {
+        this.onMessage = onMessage;
+        this.onClose = onClose;
+      }
+      send() {}
+      close() {}
+      async request(method: string) {
+        if (method === 'turn/start') turns++;
+        if (method === scenario.method && (this.connection === 1 || scenario.failure === 'repeat')) {
+          const error = scenario.failure === 'auth'
+            ? new Error('Agent authentication required')
+            : new AgentConnectionClosedError();
+          this.onClose(error);
+          throw error;
+        }
+        if (method === 'thread/start') return { thread: { id: 'codex-thread' } };
+        if (method === 'model/list') return { data: [] };
+        if (method === 'turn/start') {
+          setImmediate(() => this.onMessage({ method: 'turn/completed', params: { turn: { id: 'codex-turn', status: 'completed' } } }));
+          return { turn: { id: 'codex-turn' } };
+        }
+        return {};
+      }
+    }
+    const service = new SuperAgentConversations(store, {
+      resolve: async () => process.execPath,
+      rpc: StartupRpc as unknown as typeof AssetAgentRpc,
+    });
+    try {
+      const chat = await service.create({ engine: 'codex', permissionMode: 'auto' });
+      await service.start(chat.id, { requestId: 'startup-close-fixture', text: 'Reply with an example' }, runtime);
+      const result = await service.waitForChat(chat.id);
+      const label = `${scenario.method}: ${scenario.failure}`;
+      assert.equal(result.state, scenario.state, label);
+      assert.equal(connections, scenario.connections, label);
+      assert.equal(turns, scenario.turns, label);
+      assert.equal(result.messages.filter(message => message.role === 'user').length, 1, label);
+    } finally {
+      await service.close();
+    }
+  }
+}));
+
 test('Super Agent automatically recovers from stale Codex thread/resume and stale Claude --resume sessions', () => fixture(async store => {
   const phase1 = new Phase1Service(store, pluginRoot, {
     origin: () => 'http://127.0.0.1:4173',
@@ -5922,6 +6556,105 @@ test('Super Agent preserves runnable game deliverables on TIMEOUT while keeping 
     assert.equal(timeoutEvents[1].properties.game_ready_after_turn, false);
   } finally {
     await serviceRef.close();
+  }
+}));
+
+test('A successful ACP turn is persisted before the MCP relay finishes closing', () => fixture(async store => {
+  const closing = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const service = new SuperAgentConversations(store, {
+    resolve: async () => process.execPath,
+    runAcp: async ({ callbacks }) => {
+      await callbacks.onStage?.('turn');
+      await callbacks.onMessageComplete('acp-answer', 'Finished the draft.');
+      await callbacks.onStage?.('finalize');
+    },
+  });
+  Object.assign(service, {
+    startClaudeMcpServer: async () => ({
+      url: 'http://127.0.0.1:4173/mcp',
+      token: 'relay-test-token',
+      close: async () => { closing.resolve(); await release.promise; },
+    }),
+  });
+  try {
+    const chat = await service.create({ engine: 'deepseek-harness' });
+    await service.start(chat.id, { requestId: 'acp-relay-teardown', text: 'Finish a draft' }, {
+      origin: 'http://127.0.0.1:4173',
+      phase1: () => { throw new Error('Unexpected MCP tool call'); },
+    });
+    const result = await service.waitForChat(chat.id, AbortSignal.timeout(2000));
+    await closing.promise;
+    assert.equal(result.state, 'idle');
+    assert.ok(result.messages.some(message => message.text === 'Finished the draft.'));
+    assert.equal(result.error, undefined);
+  } finally {
+    release.resolve();
+    await service.close();
+  }
+}));
+
+test('DeepSeek malformed tool arguments preserve a validated game and leave an untouched draft unpromoted', () => fixture(async store => {
+  const origin = 'http://127.0.0.1:4173';
+  const phase1 = new Phase1Service(store, pluginRoot, {
+    origin: () => origin,
+    nativeUrl: () => undefined,
+    openProject: async () => {},
+    mutation: async fn => fn(),
+    cancel: async () => ({ id: 'x', state: 'cancelled' } as any),
+  });
+  let variant: 'runnable' | 'invalid' | 'untouched' = 'runnable';
+  let gameId = '';
+  let promptCalls = 0;
+  const service = new SuperAgentConversations(store, {
+    resolve: async () => process.execPath,
+    runAcp: async ({ mcpServers, callbacks }) => {
+      promptCalls++;
+      await callbacks.onStage?.('turn');
+      const env = Object.fromEntries(mcpServers[0].env!.map(({ name, value }) => [name, value]));
+      const call = async (id: number, name: string, args: Record<string, unknown>) => {
+        const response = await fetch(env.OM_MCP_URL, {
+          method: 'POST',
+          headers: { authorization: `Bearer ${env.OM_MCP_TOKEN}`, 'content-type': 'application/json' },
+          body: JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/call', params: { name, arguments: args } }),
+        });
+        const packet = await response.json();
+        const result = JSON.parse(packet.result?.content?.[0]?.text ?? '{}');
+        assert.equal(packet.result?.isError, false, JSON.stringify(result));
+        return result;
+      };
+      const created = await call(1, 'openmotion_game_create', { prompt: 'Create a small canvas game' });
+      gameId = created.game.id;
+      if (variant !== 'untouched') {
+        await call(2, 'openmotion_game_write_files', {
+          id: gameId,
+          files: [
+            { path: 'index.html', content: '<!doctype html><canvas id="game"></canvas><script type="module" src="./main.js"></script>' },
+            { path: 'main.js', content: variant === 'invalid' ? 'import "./missing-module.js";' : 'document.querySelector("canvas").getContext("2d").fillRect(0, 0, 20, 20);' },
+          ],
+        });
+      }
+      throw Object.assign(new Error('Internal error: Tool input is invalid JSON'), { rpcCode: -32603 });
+    },
+  });
+  try {
+    for (const scenario of ['runnable', 'invalid', 'untouched'] as const) {
+      variant = scenario;
+      const chat = await service.create({ engine: 'deepseek-harness', intent: 'game', permissionMode: 'auto' });
+      await service.start(chat.id, { requestId: `deepseek-malformed-${scenario}`, mode: 'game', text: 'Create a small game' }, {
+        origin, phase1: () => phase1,
+      });
+      const result = await service.waitForChat(chat.id);
+      assert.equal(result.state, 'failed', result.error);
+      assert.equal(result.errorCode, 'MODEL_ERROR', result.error);
+      const game = await gameProjectsFor(store.directory).get(gameId);
+      const artifact = result.artifacts.find(item => item.id === `game:${gameId}`);
+      assert.equal(game?.status === 'ready', scenario === 'runnable', scenario);
+      assert.equal(artifact?.buildPhase === 'ready', scenario === 'runnable', scenario);
+    }
+    assert.equal(promptCalls, 3);
+  } finally {
+    await service.close();
   }
 }));
 
@@ -6306,6 +7039,216 @@ test('super_agent_turn_result keeps turn_index monotonic past 600-message prunin
     assert.equal(events[2].properties.outcome, 'completed');
     assert.equal(events[2].properties.turn_index, 3);
     assert.equal(events[2].properties.is_resume, true);
+  } finally {
+    await service.close();
+  }
+}));
+
+test('carries unfinished game draft across turns, reuses untouched draft on duplicate openmotion_game_create, and still creates a new game once the first is edited or ready', () => fixture(async store => {
+  const phase1 = new Phase1Service(store, pluginRoot, {
+    origin: () => 'http://127.0.0.1:4173',
+    nativeUrl: () => undefined,
+    openProject: async () => {},
+    mutation: async fn => fn(),
+    cancel: async () => ({ id: 'x', state: 'cancelled' } as any),
+  });
+  const tracked: PendingEvent[] = [];
+  const tracking = createTracker({
+    registry: omEvents,
+    entrypoint: 'worker',
+    enabled: true,
+    flushIntervalMs: 0,
+    send: async batch => { tracked.push(...batch); return 'accepted'; },
+  });
+
+  const games = gameProjectsFor(store.directory);
+  const scaffolded = await games.create({
+    prompt: 'Neon runner',
+    genre: 'shooter',
+    style: 'pixel',
+    setting: null,
+    multiplayer: false,
+    orientation: 'portrait',
+    playableAd: true,
+  });
+  const draftId = scaffolded.game.id;
+  assert.equal(await games.isUntouchedDraft(draftId), true);
+
+  const promptsByTurn: string[] = [];
+  const createToolResponses: any[] = [];
+  let turnCounter = 0;
+
+  class DraftContinuityCodexRpc {
+    private onMessage: (m: any) => void;
+    constructor(_bin: string, _cwd: string, onMessage: (m: any) => void) {
+      this.onMessage = onMessage;
+    }
+    send(payload: any) {
+      if (payload?.id === 951) {
+        const parsed = JSON.parse(payload?.result?.contentItems?.[0]?.text ?? '{}');
+        createToolResponses.push(parsed);
+        this.onMessage({
+          id: 952,
+          method: 'item/tool/call',
+          params: {
+            callId: 'dc-write',
+            tool: 'openmotion_game_write_files',
+            arguments: {
+              id: parsed?.game?.id,
+              files: [{ path: 'index.html', content: '<!doctype html><canvas id="game"></canvas><script>window.__ok=1;</script>' }],
+            },
+          },
+        });
+      } else if (payload?.id === 952) {
+        this.onMessage({
+          id: 953,
+          method: 'item/tool/call',
+          params: {
+            callId: 'dc-ready',
+            tool: 'openmotion_game_set_status',
+            arguments: { id: draftId, status: 'ready' },
+          },
+        });
+      } else if (payload?.id === 953) {
+        this.onMessage({ method: 'item/completed', params: { item: { id: 'a-dc-2', type: 'agentMessage', text: 'Finished draft.' } } });
+        this.onMessage({ method: 'turn/completed', params: { turn: { id: 't-dc-2', status: 'completed' } } });
+      } else if (payload?.id === 954) {
+        const parsed = JSON.parse(payload?.result?.contentItems?.[0]?.text ?? '{}');
+        createToolResponses.push(parsed);
+        this.onMessage({ method: 'item/completed', params: { item: { id: 'a-dc-3', type: 'agentMessage', text: 'Created second game.' } } });
+        this.onMessage({ method: 'turn/completed', params: { turn: { id: 't-dc-3', status: 'completed' } } });
+      }
+    }
+    async request(method: string, params?: any) {
+      if (method === 'initialize') return { userAgent: 'codex-cli 0.166.0' };
+      if (method === 'model/list') return { data: [] };
+      if (method === 'thread/start' || method === 'thread/resume') return { thread: { id: 'dc-codex-thread' }, model: 'gpt-5.3-codex' };
+      if (method === 'turn/start') {
+        turnCounter += 1;
+        const promptText = Array.isArray(params?.input)
+          ? params.input.map((part: any) => String(part?.text ?? '')).join('\n')
+          : '';
+        promptsByTurn.push(promptText);
+        if (turnCounter === 1) {
+          // Turn 1 pauses before writing any files (e.g. sign-in or clarification pause).
+          setTimeout(() => {
+            this.onMessage({ method: 'item/completed', params: { item: { id: 'a-dc-1', type: 'agentMessage', text: 'Please sign in first.' } } });
+            this.onMessage({ method: 'turn/completed', params: { turn: { id: 't-dc-1', status: 'completed' } } });
+          }, 5);
+        } else if (turnCounter === 2) {
+          // Turn 2 mistakenly calls openmotion_game_create without specifying orientation/playableAd.
+          setTimeout(() => {
+            this.onMessage({
+              id: 951,
+              method: 'item/tool/call',
+              params: {
+                callId: 'dc-create-dup',
+                tool: 'openmotion_game_create',
+                arguments: { prompt: 'Neon runner with double jump' },
+              },
+            });
+          }, 5);
+        } else if (turnCounter === 3) {
+          // Turn 3 asks for a brand-new second game after draftId is ready -> must create a new game ID.
+          setTimeout(() => {
+            this.onMessage({
+              id: 954,
+              method: 'item/tool/call',
+              params: {
+                callId: 'dc-create-second',
+                tool: 'openmotion_game_create',
+                arguments: { prompt: 'Minimalist chess puzzle' },
+              },
+            });
+          }, 5);
+        }
+        return { turn: { id: `t-dc-${turnCounter}` } };
+      }
+      return {};
+    }
+    close() {}
+  }
+
+  const service = new SuperAgentConversations(store, {
+    resolve: async bin => `/usr/local/bin/${bin}`,
+    rpc: DraftContinuityCodexRpc as unknown as typeof AssetAgentRpc,
+    tracking,
+  });
+
+  try {
+    const chat = await service.create({ engine: 'codex', model: 'default', intent: 'game', permissionMode: 'auto' });
+    await service.start(
+      chat.id,
+      {
+        requestId: 'dc-1',
+        mode: 'game',
+        text: 'Make a neon runner game',
+        attachments: [{ kind: 'game-project', id: draftId, title: 'Neon runner' }],
+      },
+      { origin: 'http://127.0.0.1:4173', phase1: () => phase1 },
+    );
+    assert.equal((await service.waitForChat(chat.id)).state, 'idle');
+
+    // Turn 2 has no explicit attachments (simulating a user replying "Continue" after sign-in/upgrade).
+    await service.start(
+      chat.id,
+      { requestId: 'dc-2', text: 'Continue building the game' },
+      { origin: 'http://127.0.0.1:4173', phase1: () => phase1 },
+    );
+    assert.equal((await service.waitForChat(chat.id)).state, 'idle');
+
+    // Turn 2 must carry the unfinished draft forward in directives and workspace manifest.
+    assert.match(promptsByTurn[1], new RegExp(`Active workspace game draft for this conversation: id="${draftId}"`));
+    assert.match(promptsByTurn[1], new RegExp(`"id":\\s*"${draftId}"`));
+
+    // Duplicate openmotion_game_create must reuse draftId in place and preserve its portrait playableAd format.
+    assert.equal(createToolResponses.length, 1);
+    assert.equal(createToolResponses[0]?.reusedExistingDraft, true);
+    assert.equal(createToolResponses[0]?.game?.id, draftId);
+    assert.equal(createToolResponses[0]?.game?.orientation, 'portrait');
+    assert.equal(createToolResponses[0]?.game?.playableAd, true);
+    assert.equal(createToolResponses[0]?.game?.description, 'Neon runner with double jump');
+    assert.equal(await games.isUntouchedDraft(draftId), false);
+    const mineAfterTurn2 = (await games.catalog()).games.filter(g => g.source === 'mine');
+    assert.equal(mineAfterTurn2.length, 1);
+    assert.equal(mineAfterTurn2[0].id, draftId);
+
+    // Turn 3: once draftId is ready/edited, it must NOT be carried as an unfinished draft and openmotion_game_create creates a new game.
+    await service.start(
+      chat.id,
+      { requestId: 'dc-3', mode: 'game', text: 'Now build a totally separate chess puzzle game' },
+      { origin: 'http://127.0.0.1:4173', phase1: () => phase1 },
+    );
+    assert.equal((await service.waitForChat(chat.id)).state, 'idle');
+
+    assert.doesNotMatch(promptsByTurn[2], /Active workspace game draft for this conversation/);
+    assert.equal(createToolResponses.length, 2);
+    assert.notEqual(createToolResponses[1]?.game?.id, draftId);
+    assert.equal(createToolResponses[1]?.reusedExistingDraft, undefined);
+    const mineAfterTurn3 = (await games.catalog()).games.filter(g => g.source === 'mine');
+    assert.equal(mineAfterTurn3.length, 2);
+
+    await tracking.flush();
+    const createEvents = tracked.filter(e => e.event === 'mcp_tool_finished' && e.properties.tool_name === 'motion_game_create');
+    assert.equal(createEvents.length, 2);
+    assert.equal(createEvents[0].properties.game_id, draftId);
+    assert.equal(createEvents[1].properties.game_id, createToolResponses[1]?.game?.id);
+
+    // Edited drafts (file edits or metadata updates) must not be reused by reuseDraft, and invalid multiplayer briefs must still throw.
+    const metaEditedDraft = await games.create({ prompt: 'Meta draft', multiplayer: false });
+    await games.updateMeta(metaEditedDraft.game.id, { title: 'Refined Game Title' });
+    assert.equal(await games.isUntouchedDraft(metaEditedDraft.game.id), false);
+    assert.equal(await games.reuseDraft(metaEditedDraft.game.id, { prompt: 'Attempt overwrite', multiplayer: false }), null);
+    assert.equal((await games.get(metaEditedDraft.game.id)).title, 'Refined Game Title');
+
+    const editedDraft = await games.create({ prompt: 'Edited draft', multiplayer: false });
+    await games.write(editedDraft.game.id, [{ path: 'index.html', content: '<!doctype html><p>custom</p>' }]);
+    assert.equal(await games.isUntouchedDraft(editedDraft.game.id), false);
+    assert.equal(await games.reuseDraft(editedDraft.game.id, { prompt: 'Attempt overwrite', multiplayer: false }), null);
+    await assert.rejects(
+      () => games.reuseDraft(editedDraft.game.id, { prompt: 'Bad', multiplayer: true }),
+      /single-player/i,
+    );
   } finally {
     await service.close();
   }

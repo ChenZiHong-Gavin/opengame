@@ -3,8 +3,8 @@ import { ErrorNotice } from './ui/ErrorNotice';
 import { DiagnosticExport } from '../motion/DiagnosticExport';
 
 /** Shared recovery surface for failed startup and a crashed editor. */
-export function RecoveryScreen({ title, message, children, feedback, fullscreen = false }: {
-  title: string; message: string; children: ReactNode; feedback?: ReactNode; fullscreen?: boolean;
+export function RecoveryScreen({ title, message, children, feedback, diagnostics, fullscreen = false }: {
+  title: string; message: string; children: ReactNode; feedback?: ReactNode; diagnostics?: ReactNode; fullscreen?: boolean;
 }) {
   const id = useId();
   return <section className="om-recovery-screen" data-fullscreen={fullscreen} aria-labelledby={id}>
@@ -13,7 +13,7 @@ export function RecoveryScreen({ title, message, children, feedback, fullscreen 
       <h1 className="om-title" id={id}>{title}</h1>
       <ErrorNotice message={message} />
       <div className="om-recovery-actions">{children}</div>
-      <div className="om-recovery-diagnostics"><DiagnosticExport /></div>
+      <div className="om-recovery-diagnostics">{diagnostics ?? <DiagnosticExport />}</div>
       {feedback && <div className="om-recovery-feedback">{feedback}</div>}
     </div></div>
   </section>;

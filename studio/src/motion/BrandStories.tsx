@@ -5,7 +5,7 @@ import { isEditableTemplate, type GalleryTemplate } from '../../../shared/catalo
 import { useI18n } from '../i18n/I18n';
 import { Skeleton } from '../components/ui/Skeleton';
 import { Tooltip } from '../components/ui/Tooltip';
-import { GithubLogo } from '@phosphor-icons/react';
+import { GitHubMark } from '../../../packages/design-system/react/GitHubMark';
 import { templateRepositoryUrl } from './githubRepository';
 import { MotionIcon } from './icons';
 import { TemplateIdentity, TemplatePoster } from './TemplateGalleryCard';
@@ -71,7 +71,7 @@ function BrandWorkActions({ template, onCopy, onDownload, onDetails, trackingVie
         </Tooltip>
       </div>
       <div className={styles.resourceLinks}>
-        <a className="om-text-link" href={templateRepositoryUrl(template)} target="_blank" rel="noreferrer" onClick={() => reportSeriesClick(trackingView, 'view_repository', template)}><GithubLogo size={16} weight="fill" />{t('View on GitHub')}</a>
+        <a className="om-text-link" href={templateRepositoryUrl(template)} target="_blank" rel="noreferrer" onClick={() => reportSeriesClick(trackingView, 'view_repository', template)}><GitHubMark width={16} height={16} />{t('View on GitHub')}</a>
         {template.motionDocumentUrl && <Button variant="plain" className="om-text-link" disabled={downloading} onClick={async () => { setDownloading(true); try { await onDownload(template); } finally { setDownloading(false); } }}><MotionIcon name="download" size={16} />{t(downloading ? 'Downloading…' : 'Download motion.md')}</Button>}
       </div>
     </div>

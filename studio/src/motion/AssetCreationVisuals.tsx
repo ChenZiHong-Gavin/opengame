@@ -21,13 +21,14 @@ export function AssetGenerationCard({ job, onCancel, onView, onRetrySave, onResu
   const { t } = useI18n();
   const working = job.state === 'queued' || job.state === 'running', done = job.state === 'completed';
   const saving = job.phase === 'downloading' || job.phase === 'saving';
+  const queuedBusy = job.state === 'queued' && job.phase === 'queued_busy';
   const [retrying, setRetrying] = useState(false);
   const retrySave = async () => { if (!onRetrySave || retrying) return; setRetrying(true); try { await onRetrySave(job); } finally { setRetrying(false); } };
   const resumable = resumableJob(job);
   const accountImage = job.model.provider === 'account' && job.modality === 'image';
   const resuming = useRef(false);
   const resume = async () => { if (!onResume || resuming.current) return; resuming.current = true; setRetrying(true); try { await onResume(job); } finally { resuming.current = false; setRetrying(false); } };
-  const title = t(done ? 'Ready for your next creation' : job.savePending && job.state === 'failed' ? 'Saving needs attention' : job.state === 'failed' ? 'Generation needs attention' : job.state === 'cancelled' ? 'Generation stopped' : job.state === 'queued' ? 'Your idea is in the queue' : saving ? 'Bringing your asset home' : 'Your idea is taking shape');
+  const title = t(done ? 'Ready for your next creation' : job.savePending && job.state === 'failed' ? 'Saving needs attention' : job.state === 'failed' ? 'Generation needs attention' : job.state === 'cancelled' ? 'Generation stopped' : queuedBusy ? 'Service busy · retrying automatically…' : job.state === 'queued' ? 'Your idea is in the queue' : saving ? 'Bringing your asset home' : 'Your idea is taking shape');
   const result = job.libraryAssets?.[0];
   const [failedPreview, setFailedPreview] = useState<string>();
   const preview = result && assetMediaUrl(result.assetId, result.versionId);
@@ -36,12 +37,13 @@ export function AssetGenerationCard({ job, onCancel, onView, onRetrySave, onResu
   else if (error?.startsWith('CODEX_IMAGE_PROXY_AUTH_REQUIRED:')) error = t('The local Codex proxy requires its own authentication. In Codex settings, select the configured proxy provider and check its endpoint and credentials. Signing in again alone will not fix a missing proxy key. Your original asset is unchanged; no automatic retry was made.');
   else if (error?.startsWith('CODEX_IMAGE_AUTH_REQUIRED:')) error = t('The configured Codex image service rejected authorization. Check the active provider, endpoint and authentication in Codex settings; sign in again only if your account session has expired. Your original asset is unchanged; no automatic retry was made.');
   else if (error?.startsWith('ASSET_MEDIA_RUNTIME_NOT_READY:')) error = t('Local media components are unavailable. Prepare or repair this installation, then submit again. No model request was made; your original asset is unchanged.');
+  const statusText = t(saving && working ? 'Saving to assets' : working && job.phase === 'reconnecting' ? 'Reconnecting…' : queuedBusy ? 'Service busy · retrying automatically…' : job.state);
   return <section className="om-creation-job" data-tone={job.modality} data-state={job.state} aria-label={t('Generation activity')} aria-busy={working}>
     <div className="om-creation-job-row">
       <div className="om-creation-job-thumbnail" aria-hidden="true">
         {done && preview && preview !== failedPreview && job.modality === 'image' ? <img src={preview} onError={() => setFailedPreview(preview)} alt="" /> : working ? <WorkingIndicator /> : <RemixIcon name={done ? 'checkbox-circle-line' : job.state === 'failed' ? 'error-warning-line' : 'pause-line'} size={18} />}
       </div>
-      <div className="om-creation-job-copy"><div className="om-creation-job-title"><Tooltip label={title} wrap><span className="om-creation-status" role="status">{t(saving && working ? 'Saving to assets' : working && job.phase === 'reconnecting' ? 'Reconnecting…' : job.state)}</span></Tooltip><span className="om-eyebrow">{job.model.label}</span></div><Tooltip label={job.prompt} wrap><p className="om-muted om-creation-job-prompt">{job.prompt}</p></Tooltip><span className="om-sr-only">{title}</span></div>
+      <div className="om-creation-job-copy"><div className="om-creation-job-title"><Tooltip label={title} wrap><span className="om-creation-status" role="status">{statusText}</span></Tooltip><span className="om-eyebrow">{job.model.label}</span></div><Tooltip label={job.prompt} wrap><p className="om-muted om-creation-job-prompt">{job.prompt}</p></Tooltip>{title !== statusText && <span className="om-sr-only">{title}</span>}</div>
       {working ? <Button variant="plain" className="om-nav-item" onClick={() => onCancel(job)}>{t('Cancel')}</Button> : <>
         {resumable && onResume && <Button variant="plain" className="om-nav-item" disabled={retrying} onClick={() => void resume()}>{t(accountImage ? retrying ? 'Continuing download…' : 'Continue download' : retrying ? 'Checking original task…' : 'Check original task')}</Button>}
         {job.savePending && onRetrySave && <Button variant="plain" className="om-nav-item" disabled={retrying} onClick={() => void retrySave()}>{t(retrying ? 'Retrying save…' : 'Retry saving')}</Button>}

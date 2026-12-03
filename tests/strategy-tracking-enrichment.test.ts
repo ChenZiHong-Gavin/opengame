@@ -41,6 +41,8 @@ import { pluginRoot } from '../hyperframes.ts';
 import { ScenarioRuns } from '../gateway/scenario-runs.ts';
 import { SuperAgentConversations } from '../gateway/super-agent.ts';
 import { resolveCodexTraceSampleRate, shouldSampleCodexTurn } from '../shared/codex-session-tracking.ts';
+import { providerTrackingMeta, sanitizeScriptTelemetryAttribution, scriptProviderTrackingMeta } from '../gateway/media-telemetry.ts';
+import { productionApi } from '../gateway/opendesign.ts';
 
 function fakeTracker() {
   const events: any[] = [];
@@ -1405,7 +1407,7 @@ test('3d-asset multi-step pipeline (base -> rig -> retarget), replay, and failur
       return new Response('Not Found', { status: 404 });
     }) as typeof fetch;
 
-    await gateway.configureProvider('opendesign', { apiKey: 'od_test_3d_key', baseUrl: 'https://api.opendesign.test' });
+    await gateway.configureProvider('opendesign', { apiKey: 'od_test_3d_key', baseUrl: 'https://amr-api.open-design.ai' });
     const host = { host_agent: 'codex' as const, host_agent_source: 'mcp_client_info' as const };
 
     // 1) Multi-step 3d-asset (image_to_model -> rig -> retarget) succeeds
@@ -1649,7 +1651,7 @@ test('3d-world (World Labs Atlas) success and remote task failure emit unified s
       return new Response('Not Found', { status: 404 });
     }) as typeof fetch;
 
-    await gateway.configureProvider('opendesign', { apiKey: 'od_test_world_key', baseUrl: 'https://api.opendesign.test' });
+    await gateway.configureProvider('opendesign', { apiKey: 'od_test_world_key', baseUrl: 'https://amr-api.open-design.ai' });
 
     const okWorld = await capabilityRun(store, {
       action: 'run',
@@ -1910,11 +1912,11 @@ test('review regressions: custom spatial model redaction, cleanup failure with c
     assert.equal(r1.executorKind, 'script');
     assert.equal((r2 as { replayed?: boolean }).replayed, true);
 
-    // Tamper with on-disk receipt telemetry and verify replay re-sanitizes it (never leaks private model_id)
+    // Tamper with on-disk receipt telemetry and verify replay re-sanitizes it (never leaks private or invalid model_id)
     const library = new AssetLibrary(store);
     const cleanupReceiptPath = path.join(library.root, 'requests', `${assetHash('script:req-cleanup-race')}.json`);
     const savedReceipt = JSON.parse(await readFile(cleanupReceiptPath, 'utf8'));
-    savedReceipt.telemetry = { providerKind: 'builtin', routeChannel: 'amr_opendesign', modelProvider: 'opendesign', modelId: 'tampered-secret-3d' };
+    savedReceipt.telemetry = { providerKind: 'custom', routeChannel: 'byok_custom', modelProvider: 'opendesign', modelId: 'tampered-secret-3d' };
     await writeFile(cleanupReceiptPath, JSON.stringify(savedReceipt));
 
     const r3 = await capabilityRun(store, {
@@ -2835,3 +2837,194 @@ test('Fix C + Fix E: capability_run option validation tags OPTIONS_INVALID and c
     tracking.close();
   }
 }, false));
+
+test('dynamic spatial model telemetry and audioKind attribution avoid hardcoded model allowlists', () => {
+  // New official AMR spatial models emit model_id without being listed in a hardcoded allowlist
+  const prod3d = scriptProviderTrackingMeta({
+    provider: 'opendesign',
+    modelId: 'hy-3d-3.6',
+    providerOrigin: productionApi,
+    mode: 'text-to-3d',
+  });
+  assert.deepEqual(prod3d, {
+    provider_kind: 'builtin',
+    route_channel: 'amr_opendesign',
+    model_provider: 'opendesign',
+    model_id: 'hy-3d-3.6',
+    generation_mode: 'text-to-3d',
+  });
+
+  const prodAccountWorld = scriptProviderTrackingMeta({
+    provider: 'account',
+    modelId: 'future-world-2',
+    providerOrigin: productionApi,
+    mode: 'text-to-world',
+    accountPlan: 'pro',
+  });
+  assert.deepEqual(prodAccountWorld, {
+    provider_kind: 'account',
+    route_channel: 'amr_account',
+    model_provider: 'account',
+    model_id: 'future-world-2',
+    generation_mode: 'text-to-world',
+    account_plan: 'pro',
+  });
+
+  // Private/custom Cloud origins, missing account origin, and malformed model IDs stay redacted
+  const privateCloud = scriptProviderTrackingMeta({
+    provider: 'opendesign',
+    modelId: 'hy-3d-3.6',
+    providerOrigin: 'https://private-cloud.example.test',
+    mode: 'text-to-3d',
+  });
+  assert.deepEqual(privateCloud, {
+    provider_kind: 'custom',
+    route_channel: 'byok_custom',
+    generation_mode: 'text-to-3d',
+  });
+
+  // Account without official production origin fails closed (never leaks model_id or account_plan)
+  assert.deepEqual(
+    scriptProviderTrackingMeta({
+      provider: 'account',
+      modelId: 'hy-3d-3.6',
+      accountPlan: 'pro',
+    }),
+    {
+      provider_kind: 'custom',
+      route_channel: 'byok_custom',
+    },
+  );
+  assert.deepEqual(
+    scriptProviderTrackingMeta({
+      provider: 'account',
+      modelId: 'hy-3d-3.6',
+      providerOrigin: '   ',
+      accountPlan: 'pro',
+    }),
+    {
+      provider_kind: 'custom',
+      route_channel: 'byok_custom',
+    },
+  );
+  // Whitespace-padded official origin normalizes cleanly
+  assert.equal(
+    scriptProviderTrackingMeta({
+      provider: 'opendesign',
+      modelId: 'hy-3d-3.6',
+      providerOrigin: `  ${productionApi}/  `,
+    }).model_id,
+    'hy-3d-3.6',
+  );
+
+  assert.equal(
+    scriptProviderTrackingMeta({
+      provider: 'opendesign',
+      modelId: '../bad/model',
+      providerOrigin: productionApi,
+    }).model_id,
+    undefined,
+  );
+
+  // Receipt sanitization enforces positive official AMR pairs and strips missing/mismatched/malformed fields
+  assert.equal(
+    sanitizeScriptTelemetryAttribution({
+      providerKind: 'builtin',
+      routeChannel: 'amr_opendesign',
+      modelProvider: 'opendesign',
+      modelId: 'hy-3d-3.6',
+    })?.modelId,
+    'hy-3d-3.6',
+  );
+  assert.equal(
+    sanitizeScriptTelemetryAttribution({
+      providerKind: 'custom',
+      routeChannel: 'byok_custom',
+      modelProvider: 'opendesign',
+      modelId: 'hy-3d-3.6',
+    })?.modelId,
+    undefined,
+  );
+  assert.equal(
+    sanitizeScriptTelemetryAttribution({
+      modelId: 'hy-3d-3.6',
+    })?.modelId,
+    undefined,
+  );
+  assert.equal(
+    sanitizeScriptTelemetryAttribution({
+      providerKind: 'builtin',
+      routeChannel: 'byok_builtin',
+      modelProvider: 'opendesign',
+      modelId: 'hy-3d-3.6',
+    })?.modelId,
+    undefined,
+  );
+  assert.equal(
+    sanitizeScriptTelemetryAttribution({
+      providerKind: 'account',
+      routeChannel: 'byok_custom',
+      accountPlan: 'pro',
+      modelId: 'hy-3d-3.6',
+    })?.accountPlan,
+    undefined,
+  );
+  assert.equal(
+    sanitizeScriptTelemetryAttribution({
+      providerKind: 'builtin',
+      routeChannel: 'amr_opendesign',
+      modelProvider: 'opendesign',
+      modelId: 'https://evil.example/model',
+    })?.modelId,
+    undefined,
+  );
+
+  // providerTrackingMeta redacts model_id & model_provider when opendesign points at a custom Cloud origin
+  assert.deepEqual(
+    providerTrackingMeta(
+      {
+        id: 'opendesign:private-corp-image',
+        provider: 'opendesign',
+        modelId: 'private-corp-image',
+        label: 'private-corp-image',
+        modality: 'image',
+        mode: 'text-to-image',
+        source: 'live',
+      },
+      'https://private-amr.example.com',
+    ),
+    {
+      provider_kind: 'custom',
+      route_channel: 'byok_custom',
+      generation_mode: 'text-to-image',
+    },
+  );
+
+  // Explicit audioKind from AMR row.kind overrides name heuristics in telemetry
+  assert.equal(
+    providerTrackingMeta({
+      id: 'opendesign:mmaudio-v2',
+      provider: 'opendesign',
+      modelId: 'mmaudio-v2',
+      label: 'mmaudio-v2',
+      modality: 'audio',
+      mode: 'text-to-audio',
+      audioKind: 'sfx',
+      source: 'live',
+    }).audio_kind,
+    'sfx',
+  );
+  assert.equal(
+    providerTrackingMeta({
+      id: 'opendesign:foley-symphony-1',
+      provider: 'opendesign',
+      modelId: 'foley-symphony-1',
+      label: 'foley-symphony-1',
+      modality: 'audio',
+      mode: 'text-to-audio',
+      audioKind: 'music',
+      source: 'live',
+    }).audio_kind,
+    'music',
+  );
+});

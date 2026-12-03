@@ -36,6 +36,9 @@ import {
   type BrandKit,
 } from "./brandKitClient";
 import * as tracking from "./pageTracking";
+import '../../../packages/design-system/studio/discovery.css';
+import '../../../packages/design-system/studio/media-detail.css';
+import './assets.css';
 import "./brand-kits.css";
 
 const sameKitList = (previous: BrandKit[] | undefined, next: BrandKit[]) => Boolean(previous && previous.length === next.length && previous.every((kit, index) => {

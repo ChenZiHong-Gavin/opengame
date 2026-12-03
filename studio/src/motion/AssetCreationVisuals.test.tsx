@@ -15,6 +15,11 @@ it('follows service phases and exposes cancellation only until a terminal state'
   await render(initial);
   expect(container.textContent).toContain('Your idea is in the queue');
   expect(container.querySelector('[data-current="true"]')?.textContent).toContain('Submitted');
+  const busyQueued = { ...initial, state: 'queued' as const, phase: 'queued_busy', busyRequeueCount: 2, nextAttemptAt: Date.now() + 12_000 };
+  await render(busyQueued);
+  expect(container.querySelector('.om-creation-status')?.textContent).toBe('Service busy · retrying automatically…');
+  expect(container.querySelector('[data-current="true"]')?.textContent).toContain('Submitted');
+  expect(container.querySelector<HTMLButtonElement>('button')?.textContent).toBe('Cancel');
   const running = { ...initial, state: 'running' as const, phase: 'generating' };
   await render(running);
   expect(container.querySelector('[data-current="true"]')?.textContent).toContain('Creating');

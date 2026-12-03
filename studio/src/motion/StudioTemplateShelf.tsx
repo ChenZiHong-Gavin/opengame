@@ -9,8 +9,10 @@ import { TemplateGalleryCard } from './TemplateGalleryCard';
 import { useTemplatePlayback } from './useTemplatePlayback';
 import { useLoadMoreOnScroll } from './useLoadMoreOnScroll';
 import { useWorkspaceChrome } from './WorkspaceChromeContext';
+import './sceneDiscovery.css';
+import '../../../packages/design-system/studio/discovery.css';
 
-const collections = { shorts: 'short-form', marketing: 'ads', explainer: 'all', '3d': 'all', game: 'all' } as const;
+const collections = { shorts: 'short-form', marketing: 'ads', ads: 'ads', explainer: 'all', '3d': 'all', game: 'all' } as const;
 
 // The catalogue searches the localized title, tags and description returned for this locale.
 const explainerTerms: Record<Locale, string> = {

@@ -463,9 +463,41 @@ describe('gamePublishStore', () => {
     await settle();
   });
 
-  it('hands TapTap publishing to the Agent each time the TapTap card is chosen', async () => {
+  it('asks before handing TapTap to the Agent and sends nothing when the user only reads the steps', async () => {
+    gamePublishActions.open(input);
+    gamePublishActions.choose(input.artifactId, 'taptap', { signedIn: false });
+    // Choosing the card only opens the confirmation: no conversation turn yet.
+    expect(gamePublishSessionFor(input.artifactId)).toMatchObject({ platformId: 'taptap', view: 'step', stepIndex: 0, agentOffer: 'pending' });
+    expect(handoff).not.toHaveBeenCalled();
+
+    gamePublishActions.declineAgentHandoff(input.artifactId);
+    expect(gamePublishSessionFor(input.artifactId)).toMatchObject({ platformId: 'taptap', view: 'step', stepIndex: 0, agentOffer: 'declined' });
+    // Declined: confirming does nothing until the offer is shown again.
+    gamePublishActions.confirmAgentHandoff(input.artifactId);
+    expect(handoff).not.toHaveBeenCalled();
+
+    gamePublishActions.offerAgentHandoff(input.artifactId);
+    expect(gamePublishSessionFor(input.artifactId)?.agentOffer).toBe('pending');
+    gamePublishActions.confirmAgentHandoff(input.artifactId);
+    expect(gamePublishSessionFor(input.artifactId)?.agentOffer).toBeUndefined();
+    expect(handoff).toHaveBeenCalledTimes(1);
+    // A second confirm without a new offer does not send again.
+    gamePublishActions.confirmAgentHandoff(input.artifactId);
+    expect(handoff).toHaveBeenCalledTimes(1);
+
+    // Leaving for another platform drops the offer.
+    gamePublishActions.choose(input.artifactId, 'taptap', { signedIn: false });
+    gamePublishActions.choose(input.artifactId, 'itch', { signedIn: false });
+    expect(gamePublishSessionFor(input.artifactId)?.agentOffer).toBeUndefined();
+    gamePublishActions.confirmAgentHandoff(input.artifactId);
+    expect(handoff).toHaveBeenCalledTimes(1);
+    await settle();
+  });
+
+  it('hands TapTap publishing to the Agent each time the TapTap offer is confirmed', async () => {
     gamePublishActions.open({ ...input, orientation: 'portrait' });
     gamePublishActions.choose(input.artifactId, 'taptap', { signedIn: false });
+    gamePublishActions.confirmAgentHandoff(input.artifactId);
     expect(gamePublishSessionFor(input.artifactId)).toMatchObject({ platformId: 'taptap', view: 'step', stepIndex: 0 });
     expect(handoff).toHaveBeenCalledTimes(1);
     const payload = handoff.mock.calls[0][0] as { prompt: string; hiddenInstructions: string; existingChatId?: string; newChat: boolean; autoSend: boolean; mode: string };
@@ -488,8 +520,9 @@ describe('gamePublishStore', () => {
 
     expect(payload.hiddenInstructions).toContain('answers 413');
 
-    // Choosing TapTap again hands off again, so a send that failed can be retried from the card.
+    // Choosing TapTap and confirming again hands off again, so a send that failed can be retried from the card.
     gamePublishActions.choose(input.artifactId, 'taptap', { signedIn: false });
+    gamePublishActions.confirmAgentHandoff(input.artifactId);
     expect(handoff).toHaveBeenCalledTimes(2);
     await settle();
   });
@@ -497,6 +530,7 @@ describe('gamePublishStore', () => {
   it('has the Agent shoot landscape TapTap screenshots itself with one playtest', async () => {
     gamePublishActions.open({ ...input, orientation: 'landscape' });
     gamePublishActions.choose(input.artifactId, 'taptap', { signedIn: false });
+    gamePublishActions.confirmAgentHandoff(input.artifactId);
     const payload = handoff.mock.calls[0][0] as { hiddenInstructions: string };
     expect(payload.hiddenInstructions).toContain('Screen orientation for the upload: 0 (landscape)');
     expect(payload.hiddenInstructions).toContain('one openmotion_game_playtest whose script captures 3 clearly different moments (1280 × 720 each, under 2 MB)');
@@ -507,6 +541,7 @@ describe('gamePublishStore', () => {
   it('offers both screenshot sizes when the TapTap game orientation is unknown', async () => {
     gamePublishActions.open(input);
     gamePublishActions.choose(input.artifactId, 'taptap', { signedIn: false });
+    gamePublishActions.confirmAgentHandoff(input.artifactId);
     const payload = handoff.mock.calls[0][0] as { hiddenInstructions: string };
     expect(payload.hiddenInstructions).toContain('Screen orientation for the upload: unknown');
     expect(payload.hiddenInstructions).toContain('check the orientation first; landscape: one openmotion_game_playtest whose script captures 3 clearly different moments (1280 × 720 each, under 2 MB)');
@@ -518,6 +553,7 @@ describe('gamePublishStore', () => {
     const artifact = { id: input.artifactId, kind: 'game-project' as const, title: 'Coin Jar', projectId: input.gameId };
     gamePublishActions.open({ ...input, chatId: null, artifact });
     gamePublishActions.choose(input.artifactId, 'taptap', { signedIn: false });
+    gamePublishActions.confirmAgentHandoff(input.artifactId);
     expect(handoff).toHaveBeenCalledTimes(1);
     expect(handoff).toHaveBeenCalledWith(expect.objectContaining({
       newChat: true,
@@ -533,6 +569,7 @@ describe('gamePublishStore', () => {
     expect(gamePublishSessionFor(input.artifactId)?.chatId).toBe('chat-new');
     gamePublishActions.showList(input.artifactId);
     gamePublishActions.choose(input.artifactId, 'taptap', { signedIn: false });
+    gamePublishActions.confirmAgentHandoff(input.artifactId);
     expect(handoff.mock.calls[1][0]).toMatchObject({ existingChatId: 'chat-new', newChat: false });
     expect((handoff.mock.calls[1][0] as { initialArtifact?: unknown }).initialArtifact).toBeUndefined();
     await settle();
@@ -591,6 +628,32 @@ describe('gamePublishStore', () => {
       state: 'failed',
       target: 'xiaohongshu',
       error: 'Could not read the game (503)',
+    });
+  });
+
+  it('surfaces a 413 export size error cleanly without falling back to raw files or auto-adapting', async () => {
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url.endsWith('/export')) {
+        return new Response(JSON.stringify({ error: 'Game export exceeds 64 MiB limit' }), {
+          status: 413,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      return new Response('should not be called', { status: 200 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    gamePublishActions.open(input);
+    gamePublishActions.setLinkToo(input.artifactId, false);
+    gamePublishActions.choose(input.artifactId, 'itch');
+    await settle();
+
+    expect(startBgTask).not.toHaveBeenCalled();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(gamePublishSessionFor(input.artifactId)?.package).toMatchObject({
+      state: 'failed',
+      target: 'itch',
+      error: 'Game export exceeds 64 MiB limit. Compress large images, audio, or 3D models first.',
     });
   });
 
@@ -682,6 +745,7 @@ describe('gamePublishStore', () => {
     gamePublishActions.unbindChat(input.chatId!);
     expect(gamePublishSessionFor(input.artifactId)?.chatId).toBeNull();
     gamePublishActions.choose(input.artifactId, 'taptap');
+    gamePublishActions.confirmAgentHandoff(input.artifactId);
     expect((handoff.mock.calls.at(-1)![0] as { existingChatId?: string; newChat: boolean })).toMatchObject({ newChat: true });
     expect((handoff.mock.calls.at(-1)![0] as { existingChatId?: string }).existingChatId).toBeUndefined();
   });

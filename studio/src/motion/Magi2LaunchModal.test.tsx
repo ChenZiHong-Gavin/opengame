@@ -10,7 +10,6 @@ import {
   MAGI2_MODAL_DISMISSED_STORAGE_NAME,
   MAGI2_MODAL_SEEN_COOKIE,
   MAGI2_MODAL_VIDEO_URL,
-  OPENGAME_MODAL_VARIANT_STORAGE_NAME,
   buildMagi2ConsolePlanUrl,
   endOfLocalDay,
   localDayKey,
@@ -443,17 +442,15 @@ describe('OpenGame Black Friday modal A/B test', () => {
     window.localStorage.clear();
   });
 
-  it('keeps OpenMotion on the MAGI-2 arm and splits OpenGame into two sticky arms', () => {
+  it('keeps OpenMotion on the MAGI-2 arm and gives every OpenGame device the image arm', () => {
     expect(resolveMagi2ModalArm('openmotion')).toBe('magi2');
-    const memory = new Map<string, string>();
-    const storage = { getItem: (key: string) => memory.get(key) ?? null, setItem: (key: string, value: string) => void memory.set(key, value) };
-    expect(readOpenGameModalVariant({ search: '', storage, random: () => 0.2 })).toBe('image_unlimited');
-    // A stored arm wins over a new random draw.
-    expect(readOpenGameModalVariant({ search: '', storage, random: () => 0.9 })).toBe('image_unlimited');
-    expect(readOpenGameModalVariant({ search: '', storage: null, random: () => 0.9 })).toBe('annual_discount');
-    // A preview URL pins an arm without persisting it.
-    expect(readOpenGameModalVariant({ search: '?bf_modal_variant=annual_discount', storage })).toBe('annual_discount');
-    expect(memory.get(OPENGAME_MODAL_VARIANT_STORAGE_NAME)).toBe('image_unlimited');
+    expect(resolveMagi2ModalArm('opengame', '')).toBe('image_unlimited');
+    expect(readOpenGameModalVariant({ search: '' })).toBe('image_unlimited');
+    // A stored arm from the ended A/B test no longer changes what the device sees.
+    window.localStorage.setItem('od_og_bf_modal_variant', 'annual_discount');
+    expect(readOpenGameModalVariant({ search: '' })).toBe('image_unlimited');
+    // A preview URL can still pin either arm.
+    expect(readOpenGameModalVariant({ search: '?bf_modal_variant=annual_discount' })).toBe('annual_discount');
   });
 
   it('provides complete localized copy for both OpenGame arms without the MAGI-2 benefit', () => {
@@ -497,11 +494,11 @@ describe('OpenGame Black Friday modal A/B test', () => {
     expect(trackMotion).toHaveBeenCalledWith('ui_click', expect.objectContaining({ element: 'close_banner', hook_id: 'bf_modal_image' }));
   });
 
-  it('renders the discount arm for OpenGame devices assigned to it', () => {
-    window.localStorage.setItem(OPENGAME_MODAL_VARIANT_STORAGE_NAME, 'annual_discount');
+  it('renders the image arm for OpenGame devices previously assigned to the discount arm', () => {
+    window.localStorage.setItem('od_og_bf_modal_variant', 'annual_discount');
     renderWithI18n(<Magi2LaunchModal trackingPage="explore" />);
-    expect(document.querySelector('[data-testid="magi2-launch-modal"]')?.getAttribute('data-modal-arm')).toBe('annual_discount');
-    expect(document.querySelector('[data-testid="magi2-launch-modal-headline"]')?.textContent).toBe('做游戏不再被额度卡住');
-    expect(trackMotion).toHaveBeenCalledWith('surface_view', expect.objectContaining({ element: 'modal', hook_id: 'bf_modal_discount' }));
+    expect(document.querySelector('[data-testid="magi2-launch-modal"]')?.getAttribute('data-modal-arm')).toBe('image_unlimited');
+    expect(document.querySelector('[data-testid="magi2-launch-modal-headline"]')?.textContent).toBe('做游戏素材，7 天无限生图');
+    expect(trackMotion).toHaveBeenCalledWith('surface_view', expect.objectContaining({ element: 'modal', hook_id: 'bf_modal_image' }));
   });
 });

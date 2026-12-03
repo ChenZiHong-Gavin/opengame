@@ -107,6 +107,7 @@
     "Updating…": "正在更新…",
     "Restart to apply": "重启生效",
     "Updated to the latest version. Restart the local server to finish.": "已更新至最新版本，重启本地服务即可生效。",
+    "An active task is still running. Wait for it to finish, then try updating again.": "当前仍有进行中的任务，请等待任务完成后再更新。",
     "Copy update command": "复制更新命令",
     "Copied update command: {command}": "已复制更新命令：{command}",
     "Could not apply update automatically. Copy and run \"{command}\" in your checkout.": "无法自动应用更新，请复制并在项目目录运行 \"{command}\"。"
@@ -219,6 +220,7 @@
     "Updating…": "更新中…",
     "Restart to apply": "再起動して適用",
     "Updated to the latest version. Restart the local server to finish.": "最新バージョンに更新しました。ローカルサーバーを再起動して完了してください。",
+    "An active task is still running. Wait for it to finish, then try updating again.": "実行中のタスクがあります。完了してから再度更新してください。",
     "Copy update command": "更新コマンドをコピー",
     "Copied update command: {command}": "更新コマンドをコピーしました：{command}",
     "Could not apply update automatically. Copy and run \"{command}\" in your checkout.": "自動更新できませんでした。チェックアウト先で \"{command}\" をコピーして実行してください。"
@@ -331,6 +333,7 @@
     "Updating…": "업데이트 중…",
     "Restart to apply": "재시작하여 적용",
     "Updated to the latest version. Restart the local server to finish.": "최신 버전으로 업데이트되었습니다. 로컬 서버를 재시작하여 완료하세요.",
+    "An active task is still running. Wait for it to finish, then try updating again.": "진행 중인 작업이 있습니다. 작업이 끝난 후 다시 업데이트해 주세요.",
     "Copy update command": "업데이트 명령 복사",
     "Copied update command: {command}": "업데이트 명령을 복사했습니다: {command}",
     "Could not apply update automatically. Copy and run \"{command}\" in your checkout.": "자동 업데이트를 적용할 수 없습니다. 체크아웃 폴더에서 \"{command}\"를 복사해 실행하세요."
@@ -443,6 +446,7 @@
     "Updating…": "Wird aktualisiert…",
     "Restart to apply": "Neu starten zum Anwenden",
     "Updated to the latest version. Restart the local server to finish.": "Auf die neueste Version aktualisiert. Starte den lokalen Server neu, um abzuschließen.",
+    "An active task is still running. Wait for it to finish, then try updating again.": "Es läuft noch eine aktive Aufgabe. Warte, bis sie abgeschlossen ist, und versuche es erneut.",
     "Copy update command": "Update-Befehl kopieren",
     "Copied update command: {command}": "Update-Befehl kopiert: {command}",
     "Could not apply update automatically. Copy and run \"{command}\" in your checkout.": "Das Update konnte nicht automatisch angewendet werden. Kopiere \"{command}\" und führe es in deinem Checkout aus."
@@ -555,6 +559,7 @@
     "Updating…": "Mise à jour…",
     "Restart to apply": "Redémarrer pour appliquer",
     "Updated to the latest version. Restart the local server to finish.": "Mis à jour vers la dernière version. Redémarrez le serveur local pour terminer.",
+    "An active task is still running. Wait for it to finish, then try updating again.": "Une tâche active est toujours en cours. Attendez qu’elle se termine avant de réessayer la mise à jour.",
     "Copy update command": "Copier la commande de mise à jour",
     "Copied update command: {command}": "Commande de mise à jour copiée : {command}",
     "Could not apply update automatically. Copy and run \"{command}\" in your checkout.": "Impossible d’appliquer la mise à jour automatiquement. Copiez et exécutez \"{command}\" dans votre dépôt."
@@ -667,6 +672,7 @@
     "Updating…": "Обновление…",
     "Restart to apply": "Перезапустите для применения",
     "Updated to the latest version. Restart the local server to finish.": "Обновлено до последней версии. Перезапустите локальный сервер для завершения.",
+    "An active task is still running. Wait for it to finish, then try updating again.": "Активная задача всё ещё выполняется. Дождитесь её завершения и повторите обновление.",
     "Copy update command": "Скопировать команду обновления",
     "Copied update command: {command}": "Команда обновления скопирована: {command}",
     "Could not apply update automatically. Copy and run \"{command}\" in your checkout.": "Не удалось применить обновление автоматически. Скопируйте и выполните \"{command}\" в каталоге проекта."
@@ -779,6 +785,7 @@
     "Updating…": "Actualizando…",
     "Restart to apply": "Reinicia para aplicar",
     "Updated to the latest version. Restart the local server to finish.": "Actualizado a la última versión. Reinicia el servidor local para terminar.",
+    "An active task is still running. Wait for it to finish, then try updating again.": "Todavía hay una tarea activa en curso. Espera a que termine y vuelve a intentar la actualización.",
     "Copy update command": "Copiar comando de actualización",
     "Copied update command: {command}": "Comando de actualización copiado: {command}",
     "Could not apply update automatically. Copy and run \"{command}\" in your checkout.": "No se pudo aplicar la actualización automáticamente. Copia y ejecuta \"{command}\" en tu repositorio."
@@ -891,6 +898,7 @@
     "Updating…": "Atualizando…",
     "Restart to apply": "Reinicie para aplicar",
     "Updated to the latest version. Restart the local server to finish.": "Atualizado para a versão mais recente. Reinicie o servidor local para concluir.",
+    "An active task is still running. Wait for it to finish, then try updating again.": "Ainda há uma tarefa ativa em andamento. Aguarde a conclusão e tente atualizar novamente.",
     "Copy update command": "Copiar comando de atualização",
     "Copied update command: {command}": "Comando de atualização copiado: {command}",
     "Could not apply update automatically. Copy and run \"{command}\" in your checkout.": "Não foi possível aplicar a atualização automaticamente. Copie e execute \"{command}\" no seu checkout."
@@ -1003,6 +1011,7 @@
     "Updating…": "Aggiornamento…",
     "Restart to apply": "Riavvia per applicare",
     "Updated to the latest version. Restart the local server to finish.": "Aggiornato all’ultima versione. Riavvia il server locale per completare.",
+    "An active task is still running. Wait for it to finish, then try updating again.": "C’è ancora un’attività in corso. Attendi il completamento e riprova ad aggiornare.",
     "Copy update command": "Copia comando di aggiornamento",
     "Copied update command: {command}": "Comando di aggiornamento copiato: {command}",
     "Could not apply update automatically. Copy and run \"{command}\" in your checkout.": "Impossibile applicare l’aggiornamento automaticamente. Copia ed esegui \"{command}\" nella directory del progetto."
@@ -1115,6 +1124,7 @@
     "Updating…": "Güncelleniyor…",
     "Restart to apply": "Uygulamak için yeniden başlatın",
     "Updated to the latest version. Restart the local server to finish.": "En son sürüme güncellendi. Tamamlamak için yerel sunucuyu yeniden başlatın.",
+    "An active task is still running. Wait for it to finish, then try updating again.": "Etkin bir görev hâlâ çalışıyor. Bitmesini bekleyin ve güncellemeyi yeniden deneyin.",
     "Copy update command": "Güncelleme komutunu kopyala",
     "Copied update command: {command}": "Güncelleme komutu kopyalandı: {command}",
     "Could not apply update automatically. Copy and run \"{command}\" in your checkout.": "Güncelleme otomatik olarak uygulanamadı. Proje klasörünüzde \"{command}\" komutunu kopyalayıp çalıştırın."

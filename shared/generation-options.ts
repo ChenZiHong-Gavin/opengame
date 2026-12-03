@@ -1,5 +1,5 @@
 import type { Model, Modality } from './gateway.ts';
-import { isSfxModel } from './audio-kind.ts';
+import { isSfxModel, isSpeechModel } from './audio-kind.ts';
 import { isGatewayProvider } from './provider-registry.ts';
 import type { ParameterTier, StandardParameterKey } from '../packages/multimodal-models/src/schema.ts';
 import {
@@ -108,7 +108,7 @@ export function defaultSpeechVoiceId(modelId?: string): string | undefined {
   if (bare === 'fal-ai/kokoro/american-english') return 'af_heart';
   return undefined;
 }
-const cloudSpeech = (model: Model) => ['opendesign', 'account'].includes(model.provider) && model.mode === 'text-to-speech';
+const cloudSpeech = (model: Model) => ['opendesign', 'account'].includes(model.provider) && isSpeechModel(model);
 // Own keys only: a model ID such as `constructor` must not resolve to an Object prototype member.
 const checkedVoices = (model: Model) => Object.hasOwn(cloudSpeechVoices, model.modelId) ? cloudSpeechVoices[model.modelId] : undefined;
 /** Parameters a request starts from: the model's saved defaults, and for OpenDesign speech its first checked voice.
@@ -249,6 +249,11 @@ function openDesignImageSizeError(
   return undefined;
 }
 
+/** Normalize shorthand resolution labels such as "2k" / "4k" to uppercase for consistent UI display. */
+export function formatResolutionLabel(text: string): string {
+  return /^\d+k$/i.test(text) ? text.toUpperCase() : text;
+}
+
 /** Published resolutions valid for a chosen image aspect ratio, when the catalogue publishes profile pairs. */
 export function compatibleImageResolutions(model: Model, aspectRatio: unknown, hasInputImage = false): string[] | undefined {
   const envelope = publishedImageProfiles(model, hasInputImage);
@@ -359,7 +364,7 @@ export function resolveGenerationParameters(model: Model, parameters: Record<str
       }
     }
   }
-  if (isOpenDesignMedia(model) && model.modality === 'audio' && model.mode !== 'text-to-speech' && !isSfxModel(model)) {
+  if (isOpenDesignMedia(model) && model.modality === 'audio' && !isSpeechModel(model) && !isSfxModel(model)) {
     // Let an explicit per-request duration or music_length_ms override a saved default of the other unit
     // instead of triggering a false conflict when both are not supplied together.
     if (parameters.music_length_ms !== undefined && parameters.duration === undefined) {
@@ -634,7 +639,7 @@ export function generationOptions(model: Model, hasInputImage = false): Generati
   // TODO(OPEND-5839): interim fallback until audio_music publishes duration range in schema instead of `{}`.
   // Both account (`--duration`) and Cloud API (`duration` -> `music_length_ms`) accept whole-second music durations.
   // Dedicated sound-effects models (e.g. elevenlabs-sound-v3) use /audio/sound-effects with duration_seconds/loop/prompt_influence instead.
-  if (isOpenDesignMedia(model) && model.modality === 'audio' && model.mode === 'text-to-audio' && !isSfxModel(model)) {
+  if (isOpenDesignMedia(model) && model.modality === 'audio' && !isSpeechModel(model) && !isSfxModel(model)) {
     fields = [number('duration', 'Duration (seconds)', undefined, 1)];
   }
   // OpenAI-compatible audio endpoints (`compatibleProvider` in gateway/service.ts) require a non-empty `voice` for all audio models.
@@ -672,7 +677,15 @@ export function validateGenerationOptions(
   const schema = generationOptions(model, isEdit) ?? resolvedOptions ?? model.generationOptions;
   for (const field of schema?.fields ?? []) {
     const value = parameters[field.key];
-    if (value === undefined) { if (field.required) throw new Error(`${field.label} is required`); continue; }
+    if (value === undefined) {
+      if (field.required) {
+        if (field.key === 'voice' && model.modality === 'audio' && model.provider !== 'account' && !isGatewayProvider(model.provider)) {
+          throw new Error(`${field.label} is required (set parameters.voice, e.g. "alloy" or your provider's voice ID)`);
+        }
+        throw new Error(`${field.label} is required`);
+      }
+      continue;
+    }
     // fal also accepts custom dimensions; the quick picker is only a subset.
     if (field.key === 'image_size' && value && typeof value === 'object' && !Array.isArray(value)) {
       const { width, height } = value as Record<string, unknown>;
@@ -715,7 +728,7 @@ export function assertOpenDesignMediaRequestParameters(
 ): void {
   if (!isOpenDesignMedia(model)) return;
   const audio = model.modality === 'audio';
-  const speech = audio && model.mode === 'text-to-speech';
+  const speech = audio && isSpeechModel(model);
   const music = audio && !speech;
   const soundEffects = music && isSfxModel(model);
   if (model.provider === 'account' && resolvedParameters.images !== undefined) {

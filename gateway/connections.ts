@@ -6,6 +6,7 @@ import { modelKinds, publicProviderConnection, type DirectoryModel, type ModelKi
 import { modelMetadata } from './model-metadata.ts';
 import { modalities, type Model, type Modality, type ProviderState } from '../shared/gateway.ts';
 import type { WorkspaceStore } from '../workspace.ts';
+import type { HostContext } from '../tracking/host.ts';
 import { apiJson, providerOrigin, publicProviderFetch, type Fetcher } from './network.ts';
 import { readSettings, writeSettings } from './settings-storage.ts';
 
@@ -17,6 +18,32 @@ const protocols = ['openai', 'anthropic', 'google'];
 export type GatewayConfig = { version: 1; providers: Record<string, { enabled?: boolean; baseUrl?: string; verification?: 'verified' | 'rejected'; keyHash?: string; checkedAt?: number; catalogRevision?: string }>;
   routes: Partial<Record<Modality, string>>; customModels: Model[] };
 const hash = (key: string) => createHash('sha256').update(key).digest('hex');
+
+/**
+ * True when the caller is an external non-Codex host agent (e.g. `grok-build`, `qoder`,
+ * `deepseek`, `antigravity`, `claude`, `opencode`, `cursor`, `workbuddy`, or `other` for
+ * unrecognized third-party MCP clients outside a Codex launch environment). Absent/unknown
+ * hosts (such as Studio GUI or legacy callers) and `codex` itself return false.
+ */
+export function isExplicitNonCodexHost(host?: Pick<HostContext, 'host_agent'>): boolean {
+  const agent = host?.host_agent;
+  return Boolean(agent && agent !== 'codex' && agent !== 'unknown');
+}
+
+/**
+ * Local `codex:image-generation` may be auto-selected as the default image model when:
+ * - the caller is Codex (or host is unknown/unspecified, e.g. Studio GUI), OR
+ * - the user explicitly saved `routes.image = 'codex:image-generation'`, OR
+ * - the user explicitly enabled Codex in Settings (`providers.codex.enabled === true`).
+ * Explicit `model: 'codex:image-generation'` calls remain supported regardless of host.
+ */
+export function canAutoRouteCodex(
+  config: Pick<GatewayConfig, 'providers' | 'routes'>,
+  host?: Pick<HostContext, 'host_agent'>,
+): boolean {
+  if (!isExplicitNonCodexHost(host)) return true;
+  return config.routes.image === 'codex:image-generation' || config.providers.codex?.enabled === true;
+}
 
 /** Preserve path prefixes, while applying the same public HTTPS boundary as media providers. */
 export function connectionBaseUrl(value: unknown): string {

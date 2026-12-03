@@ -336,7 +336,7 @@ async function computeSourceStatSignature(
         continue;
       }
       const relPosix = relDir ? `${relDir}/${entry.name}` : entry.name;
-      if (kind === 'game' && /^(?:trailer|design|publish|wechat-minigame|assets\/playtests|assets-raw)(?:\/|$)/i.test(relPosix)) {
+      if (kind === 'game' && /^(?:trailer|design|exports|publish|wechat-minigame|assets\/playtests|assets-raw)(?:\/|$)/i.test(relPosix)) {
         continue;
       }
       const info = await lstat(path.join(resolvedRoot, relPosix));
@@ -398,7 +398,7 @@ async function collectSourceFiles(
         continue;
       }
       const relPosix = relDir ? `${relDir}/${entry.name}` : entry.name;
-      if (kind === 'game' && /^(?:game\.json$|(?:trailer|design|publish|wechat-minigame|assets\/playtests|assets-raw)(?:\/|$))/i.test(relPosix)) {
+      if (kind === 'game' && /^(?:game\.json$|(?:trailer|design|exports|publish|wechat-minigame|assets\/playtests|assets-raw)(?:\/|$))/i.test(relPosix)) {
         continue;
       }
       const absPath = path.join(resolvedRoot, relPosix);

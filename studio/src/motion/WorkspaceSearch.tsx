@@ -177,6 +177,7 @@ export type WorkspaceSearchProps = {
   onOpenScenario?: (id: ScenarioId) => void;
   onOpenScenarioHub?: () => void;
   onNotify?: (message: string, tone?: 'info' | 'error') => void;
+  initialOpenMethod?: 'pointer' | 'keyboard';
 };
 
 export function WorkspaceSearch({
@@ -201,6 +202,7 @@ export function WorkspaceSearch({
   onOpenScenario,
   onOpenScenarioHub,
   onNotify,
+  initialOpenMethod,
 }: WorkspaceSearchProps) {
   const { t, locale } = useI18n();
   const chrome = useOptionalWorkspaceChrome();
@@ -262,19 +264,29 @@ export function WorkspaceSearch({
     setOpen(true);
   }, [destination]);
 
-  // Global Cmd/Ctrl+K toggle (yields when inside another modal <dialog open>, but opens over in-workspace gallery)
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const didInitialOpenRef = useRef(false);
+  useEffect(() => {
+    if (!initialOpenMethod || didInitialOpenRef.current) return;
+    didInitialOpenRef.current = true;
+    openPalette(initialOpenMethod);
+  }, [initialOpenMethod, openPalette]);
+
+  // Global Cmd/Ctrl+K toggle (yields when hidden/inert or inside another modal/palette)
   useEffect(() => {
     if (onChoose) return;
     const onGlobalKeyDown = (event: globalThis.KeyboardEvent) => {
       if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) return;
       if (event.key.toLowerCase() !== 'k' || event.defaultPrevented) return;
-      if (!open && document.querySelector('dialog[open]:not([data-workspace-gallery])')) return;
-      event.preventDefault();
-      if (!open) {
-        openPalette('keyboard');
-      } else {
+      if (open) {
+        event.preventDefault();
         setOpen(false);
+        return;
       }
+      if (triggerRef.current?.closest('[inert], [aria-hidden="true"]')) return;
+      if (document.querySelector('dialog[open]:not([data-workspace-gallery]), .om-command-palette')) return;
+      event.preventDefault();
+      openPalette('keyboard');
     };
     window.addEventListener('keydown', onGlobalKeyDown);
     return () => window.removeEventListener('keydown', onGlobalKeyDown);
@@ -1382,6 +1394,7 @@ export function WorkspaceSearch({
 
   const triggerButton = (
     <Button
+      ref={triggerRef}
       variant="plain"
       type="button"
       onClick={() => openPalette('pointer')}

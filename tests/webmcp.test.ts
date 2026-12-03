@@ -97,9 +97,10 @@ test('service refusals, lost replies and cancellation resolve with actionable er
   const result = await tool.execute(inputs[tool.name], { signal: controller.signal });
   assert.equal(result.error.code, 'ABORTED'); assert.equal(result.error.applied, 'unknown');
   const unavailable = buildOpenMotionWebMcpTools(async () => Response.json({ error: 'Prepare the runtime',
-    code: 'NATIVE_RUNTIME_NOT_READY', applied: false, runtime: { components: ['ffmpeg'] } }, { status: 409 }))[0];
+    code: 'NATIVE_RUNTIME_NOT_READY', applied: false, retryable: true, retryAfterMs: 3000, runtime: { components: ['ffmpeg'] } }, { status: 409 }))[0];
   const refused = await unavailable.execute(inputs[unavailable.name]);
   assert.equal(refused.error.code, 'NATIVE_RUNTIME_NOT_READY'); assert.equal(refused.error.applied, false);
+  assert.equal(refused.error.retryable, true); assert.equal(refused.error.retryAfterMs, 3000);
   assert.deepEqual(refused.runtime, { components: ['ffmpeg'] });
 });
 

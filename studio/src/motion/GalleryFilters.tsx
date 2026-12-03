@@ -8,6 +8,7 @@ import { Tooltip } from '../components/ui/Tooltip';
 import { useI18n } from '../i18n/I18n';
 import { MotionIcon } from './icons';
 import { matchesSearchDocument } from '../../../shared/fuzzy-search';
+import '../../../packages/design-system/studio/discovery.css';
 
 export type GalleryFilters = Partial<Record<string, string[]>>;
 export type GalleryFacet = { key: string; label: string; values: string[] };

@@ -380,7 +380,10 @@ export async function generateCodexImage(
   try {
     command = await agentInvocation(bin, args, { allowShell: true });
   } catch (error) {
-    throw withErrorMeta(error instanceof Error ? error : new Error(String(error)), { upstreamCode: 'codex_exit_nonzero', errorSource: 'local' });
+    throw withErrorMeta(
+      new Error(codexSpawnFailureMessage(error)),
+      { upstreamCode: 'codex_sandbox_error', errorSource: 'local' },
+    );
   }
 
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
@@ -445,7 +448,10 @@ export async function generateCodexImage(
       const cleanup = () => { clearTimeout(timeout); clearTimeout(killTimer); signal.removeEventListener('abort', terminate); };
       child.once('error', error => {
         cleanup();
-        reject(withErrorMeta(error instanceof Error ? error : new Error(String(error)), { upstreamCode: 'codex_exit_nonzero', errorSource: 'local' }));
+        reject(withErrorMeta(
+          new Error(codexSpawnFailureMessage(error)),
+          { upstreamCode: 'codex_sandbox_error', errorSource: 'local' },
+        ));
       });
       child.once('close', code => { cleanup(); if (stdout && !skipping) consume(stdout); resolve(code); });
       child.stdin.on('error', () => {});
@@ -460,12 +466,30 @@ export async function generateCodexImage(
     }
     if (exitCode !== 0) {
       const stderrDetail = extractCodexStderrDiagnostic(stderr);
-      const detail = failure || finalMessage || stderrDetail;
+      const structured = { code: failureCode, status: failureStatus };
+      // Classify strictly from trusted diagnostic sources first: structured failure/code/status, then
+      // local process stderr. Never let untrusted Codex chat replies (`finalMessage`) drive environment
+      // or circuit-breaker classifications.
+      let upstreamCode: MediaGenerationUpstreamErrorCode = 'codex_exit_nonzero';
+      if (failure || failureCode || failureStatus !== undefined) {
+        upstreamCode = codexDetailUpstreamCode(failure, 'codex_exit_nonzero', structured, { allowEnvironmentHeuristics: true });
+      }
+      if (upstreamCode === 'codex_exit_nonzero' && stderrDetail) {
+        upstreamCode = codexDetailUpstreamCode(stderrDetail, 'codex_exit_nonzero', structured, { allowEnvironmentHeuristics: true });
+      }
+      if (upstreamCode === 'codex_exit_nonzero' && finalMessage) {
+        upstreamCode = codexDetailUpstreamCode(finalMessage, 'codex_exit_nonzero', structured, { allowEnvironmentHeuristics: false });
+      }
+      // Keep raw stderr strictly local to classification; persist a bounded, fixed user-facing
+      // message per classified error code (or a redacted structured failure detail) so proxy
+      // credentials, signed query strings, and local user paths never leak into job.error / MCP.
+      const userMessage = codexExitFailureMessage(upstreamCode, failure, finalMessage, exitCode);
       throw withErrorMeta(
-        new Error(codexImageFailure(detail, `Codex image generation exited (${exitCode ?? 'terminated'})`)),
+        new Error(userMessage),
         {
           ...(failureStatus !== undefined ? { status: failureStatus } : {}),
-          upstreamCode: codexDetailUpstreamCode(detail, 'codex_exit_nonzero', { code: failureCode, status: failureStatus }),
+          ...(typeof exitCode === 'number' && Number.isSafeInteger(exitCode) ? { exitCode } : {}),
+          upstreamCode,
           errorSource: 'local',
         },
       );
@@ -492,17 +516,41 @@ export async function generateCodexImage(
     }
     if (candidates.length > 1) {
       const detail = failure || finalMessage;
+      const hasExplicitFailure = Boolean(failure);
       throw withErrorMeta(
         new Error(codexImageFailure(detail, 'Codex returned multiple images; no output was selected automatically')),
-        { upstreamCode: codexDetailUpstreamCode(detail, 'codex_multiple_images', { code: failureCode, status: failureStatus }), errorSource: 'local' },
+        {
+          upstreamCode: codexDetailUpstreamCode(
+            detail,
+            'codex_multiple_images',
+            { code: failureCode, status: failureStatus },
+            { allowEnvironmentHeuristics: hasExplicitFailure },
+          ),
+          errorSource: 'local',
+        },
       );
     }
     if (inlineImageBase64) {
       const decoded = decodeCodexInlineImage(inlineImageBase64);
       if (decoded) return decoded;
     }
-    // Retry once when Codex exits cleanly without emitting any image or service/auth error.
-    if (attempt < maxAttempts && !failure && !/personal engine key required|401[:\s-]*Unauthorized|authentication_error|invalid_api_key|image generation failed:|content[_ ]?policy|safety|blocked|insufficient|exceeded your (?:current )?quota|quota|rate[_ ]?limit|unavailable/i.test(finalMessage)) {
+    // Never run environment or free-text auth/circuit-breaker regexes over untrusted Codex chat replies:
+    // ordinary prompt echoes (e.g. "forbidden forest", "403 error page", "UNAUTHORIZED", "not logged in",
+    // "SSL badge", "command not found") must stay `codex_empty_output` so they keep their single retry
+    // and never trip the circuit immediately.
+    const finalMessageCode = codexDetailUpstreamCode(
+      finalMessage,
+      'codex_empty_output',
+      { code: failureCode, status: failureStatus },
+      { allowEnvironmentHeuristics: false },
+    );
+    // Retry once when Codex exits cleanly without emitting any image or explicit service/auth failure.
+    if (
+      attempt < maxAttempts
+      && !failure
+      && finalMessageCode === 'codex_empty_output'
+      && !/image generation failed:|content[_ ]?policy|safety|blocked|insufficient|exceeded your (?:current )?quota|quota|rate[_ ]?limit|service unavailable/i.test(finalMessage)
+    ) {
       continue;
     }
     const detail = failure || finalMessage;
@@ -520,6 +568,7 @@ export async function generateCodexImage(
           detail,
           hasExplicitFailure ? 'upstream_error' : 'codex_empty_output',
           { code: failureCode, status: failureStatus },
+          { allowEnvironmentHeuristics: hasExplicitFailure },
         ),
         errorSource: 'local',
       },
@@ -545,19 +594,30 @@ function extractCodexStderrDiagnostic(stderr: string): string {
     .map(line => line.trim())
     .filter(line => Boolean(line) && !/^warning:/i.test(line));
   if (!cleaned.length) return '';
-  const errorLines = cleaned.filter(line => /error|fail|unauth|401|403|429|502|503|504|not logged in|login|quota|insufficient|credit|billing|balance|rate[_ ]?limit|timeout|timed out|econn|enotfound|bad gateway|proxy|denied|invalid/i.test(line));
+  const errorLines = cleaned.filter(line => /error|fail|unauth|401|403|429|502|503|504|not logged in|login|quota|insufficient|credit|billing|balance|rate[_ ]?limit|timeout|timed out|econn|enotfound|etimedout|tls|ssl|cert|socket hang up|network|bad gateway|proxy|denied|forbidden|unsupported|country|region|territory|image_generation|responses|sandbox|bwrap|landlock|seatbelt|seccomp|enoent|eacces|eperm|enoexec|spawn|shim|wrapper|bad interpreter|command not found|invalid/i.test(line));
   const picked = (errorLines.length ? errorLines : cleaned).slice(-4).join('\n');
   return picked.slice(0, 800);
 }
 
-function codexDetailUpstreamCode(
+export function codexDetailUpstreamCode(
   detail: string,
   fallback: MediaGenerationUpstreamErrorCode,
   structured: { code?: string; status?: number } = {},
+  options: { allowEnvironmentHeuristics?: boolean } = {},
 ): MediaGenerationUpstreamErrorCode {
+  const allowEnv = options.allowEnvironmentHeuristics !== false;
   const code = structured.code?.toLowerCase() ?? '';
-  if (/personal engine key required/i.test(detail)) return 'codex_proxy_auth_required';
+  // Explicit proxy-auth diagnostic: accepted unconditionally from trusted diagnostic sources, or from
+  // a reply only when prefixed with Codex's explicit `image generation failed:` error marker.
+  if (
+    (allowEnv && /personal engine key required/i.test(detail))
+    || (!allowEnv && /image generation failed:[^\n]*personal engine key required/i.test(detail))
+  ) return 'codex_proxy_auth_required';
   // 1. Structured error code / HTTP status take precedence over free-text heuristics.
+  // Explicit content-safety signals (both structured codes and explicit refusal text) must be
+  // checked BEFORE HTTP 403 so a 403 safety rejection never triggers an environment-wide `codex_forbidden` trip.
+  if (code === 'content_policy_violation' || code === 'safety_blocked') return 'content_policy_violation';
+  if (isExplicitSafetyRejectionText(detail)) return 'content_policy_violation';
   if (
     structured.status === 401
     || code === 'authentication_error'
@@ -565,7 +625,21 @@ function codexDetailUpstreamCode(
     || code === 'unauthorized'
     || code === 'auth_required'
   ) return 'codex_auth_required';
-  if (code === 'content_policy_violation' || code === 'safety_blocked') return 'content_policy_violation';
+  if (
+    code === 'unsupported_tool'
+    || code === 'unsupported_tool_type'
+    || code === 'tool_unsupported'
+    || code === 'tool_not_supported'
+    || code === 'responses_api_unsupported'
+  ) return 'codex_tool_unsupported';
+  if (
+    structured.status === 403
+    || code === 'forbidden'
+    || code === 'unsupported_country_region_territory'
+    || code === 'permission_denied'
+    || code === 'access_denied'
+    || code === 'region_not_supported'
+  ) return 'codex_forbidden';
   if (
     structured.status === 402
     || code === 'insufficient_quota'
@@ -576,12 +650,97 @@ function codexDetailUpstreamCode(
   if (structured.status === 503 || code === 'service_unavailable') return 'service_unavailable';
   if (structured.status !== undefined && structured.status >= 500 && structured.status <= 599) return 'internal_error';
 
-  // 2. Free-text heuristics for CLI messages and stderr diagnostics without structured metadata.
-  if (/\b401\b[:\s-]*(?:Unauthorized|authentication)|authentication_error|not logged in|run codex login|login required|invalid[_ ]api[_ ]key|token expired|expired token|refresh token|\bunauthorized\b/i.test(detail)) return 'codex_auth_required';
-  if (isExplicitSafetyRejectionText(detail)) return 'content_policy_violation';
+  // 2. Non-breaker free-text heuristics (safe even for chat replies: never open the circuit breaker).
   if (/\b429\b|rate[_ ]?limit|too many requests|usage limit|high demand|overloaded/i.test(detail)) return 'rate_limit_exceeded';
   if (/insufficient[_ ]?(?:balance|credits?|quota|funds)|exceeded your (?:current )?quota|quota[_ ]?exceeded|billing[_ ]?hard[_ ]?limit/i.test(detail)) return 'insufficient_balance';
+  // Gate ALL breaker-driving free-text heuristics (auth, tool-unsupported, sandbox, forbidden, network)
+  // strictly to trusted diagnostic sources (`allowEnv === true`), never untrusted chat replies.
+  if (!allowEnv) return fallback;
+  if (/\b401\b[:\s-]*(?:Unauthorized|authentication)|authentication_error|not logged in|run codex login|login required|invalid[_ ]api[_ ]key|token expired|expired token|refresh token|\bunauthorized\b/i.test(detail)) return 'codex_auth_required';
+  // Require evidence of tool/endpoint incompatibility — never treat temporary outages
+  // ("temporarily unavailable", "not available right now", "currently unavailable", "at the moment", "try again")
+  // as permanent `codex_tool_unsupported`.
+  if (
+    !/\b(?:temporarily|right now|at the moment|currently|for now)\b|try again(?:\s+(?:later|shortly|soon|in\s+\d))?/i.test(detail)
+    && (
+      /\bimage_generation\b[^\n]{0,80}\b(?:not supported|unsupported|disabled|not enabled|unknown tool|not allowed|not available(?:\s+(?:for|on|in)\b)?)|(?:unsupported|unknown|invalid)\s+tool(?:[\s_-]+type)?\b|(?:unsupported|invalid)[\s_-]+tool[\s_-]+type|\bresponses\s+api\b[^\n]{0,60}(?:not supported|unsupported|not found|\b404\b)|does not support (?:the )?(?:image_generation|responses\s+api|built-in image)/i.test(detail)
+    )
+  ) return 'codex_tool_unsupported';
+  if (
+    /\b(?:enoent|eacces|eperm|enoexec|einval)\b|\bspawn\b[^\n]{0,40}(?:failed|error|enoent|eacces|eperm|einval)|\bsandbox\b[^\n]{0,60}(?:error|failed|denied|unavailable|policy|violation|setup|init|crash|blocked|unsupported)|\bbwrap\b|\blandlock\b|\bseatbelt\b|\bseccomp\b|cmd(?:\.exe)?\s+wrapper|unsupported cli shim|not a standard npm\/pnpm wrapper|bad interpreter|command not found/i.test(detail)
+  ) return 'codex_sandbox_error';
+  if (
+    /\b(?:http\s*)?403\b|\bforbidden\b|unsupported_country_region_territory|(?:country|region|territory)[^\n]{0,40}not supported|not available in your (?:country|region|territory)|permission denied[^\n]{0,60}(?:image|tool|model|api|generation)|access denied/i.test(detail)
+  ) return 'codex_forbidden';
+  if (
+    /\b(?:econnrefused|etimedout|enotfound|econnreset|econnaborted|eai_again|enetunreach|ehostunreach)\b|\btls\b|\bssl\b|err_tls_|err_ssl_|cert_|cert(?:ificate)?[\s_-]+(?:verify|expired|untrusted|error|failed|chain|invalid)|self[- ]signed certificate|unable to verify(?: the first)? certificate|proxy connect(?:ion)? failed|failed to connect(?: to proxy)?|fetch failed|network error|socket hang up|dns lookup failed|connection (?:refused|reset|timed out|closed)/i.test(detail)
+  ) return 'codex_network_error';
   return fallback;
+}
+
+export function sanitizeCodexErrorDetail(detail: string): string {
+  return detail
+    .replace(/\u001b\[[0-9;]*m/g, '')
+    // Redact embedded credentials in URLs (e.g. http://user:pass@proxy:8080)
+    .replace(/([a-z][a-z0-9+.-]*:\/\/)([^@\s/]+)@/gi, '$1[redacted]@')
+    // Redact URL query strings (may carry signed tokens, API keys, or session secrets)
+    .replace(/([a-z][a-z0-9+.-]*:\/\/[^\s?#"']+)\?[^\s#"']*/gi, '$1?[redacted]')
+    // Redact full local home-directory paths through end-of-line so spaces, parentheses, apostrophes,
+    // and other valid POSIX/Windows filename characters never leak path suffixes.
+    .replace(/(?:\/Users|\/home)\/[^\r\n]+/g, '[local-path]')
+    .replace(/[A-Za-z]:\\Users\\[^\r\n]+/g, '[local-path]')
+    .replace(/\b(?:Bearer|Basic)\s+[^\s"']+/gi, 'Bearer [redacted]')
+    .replace(/\bsk-[\w-]+/g, '[redacted]')
+    .replace(/((?:api[_-]?key|access[_-]?token|authorization|password|secret|token)\s*[=:]\s*)[^\s,;]+/gi, '$1[redacted]')
+    .trim()
+    .slice(0, 800);
+}
+
+function codexSpawnFailureMessage(error: unknown): string {
+  const code = error && typeof error === 'object' && typeof (error as { code?: unknown }).code === 'string'
+    ? (error as { code: string }).code
+    : undefined;
+  const suffix = code && /^[A-Z0-9_]{1,32}$/.test(code) ? ` (${code})` : '';
+  return `CODEX_IMAGE_SANDBOX_ERROR: Local Codex CLI could not be launched${suffix}. Check that Codex is installed and runnable in this environment, or switch to OpenDesign Plus / another image provider.`;
+}
+
+function codexExitFailureMessage(
+  upstreamCode: MediaGenerationUpstreamErrorCode,
+  structuredFailure: string,
+  finalMessage: string,
+  exitCode: number | null,
+): string {
+  const exitLabel = exitCode ?? 'terminated';
+  if (upstreamCode === 'codex_proxy_auth_required') {
+    return 'CODEX_IMAGE_PROXY_AUTH_REQUIRED: The configured Codex proxy requires its own authentication. Check that Codex model_provider selects the configured proxy provider and that its base URL and authentication match. Signing in to Codex alone does not supply a proxy key. No image was imported and no automatic retry was made.';
+  }
+  if (upstreamCode === 'codex_auth_required') {
+    return 'CODEX_IMAGE_AUTH_REQUIRED: Codex image generation was rejected by the configured image service. Check the active Codex provider, its endpoint and authentication; CLI login alone does not establish image access. Sign in again only if the account session has expired. No image was imported and no automatic retry was made.';
+  }
+  if (upstreamCode === 'codex_forbidden') {
+    return `CODEX_IMAGE_FORBIDDEN: Local Codex image generation was rejected with an access or region restriction (exit ${exitLabel}). Check your Codex account/region permissions, or switch to OpenDesign Plus / another image provider.`;
+  }
+  if (upstreamCode === 'codex_tool_unsupported') {
+    return `CODEX_IMAGE_TOOL_UNSUPPORTED: The configured local Codex provider or endpoint does not support the built-in image_generation tool (exit ${exitLabel}). Check your Codex provider configuration, or switch to OpenDesign Plus / another image provider.`;
+  }
+  if (upstreamCode === 'codex_network_error') {
+    return `CODEX_IMAGE_NETWORK_ERROR: Local Codex could not reach the image service due to a network, TLS, or proxy connection error (exit ${exitLabel}). Check local network/proxy settings, or switch to OpenDesign Plus / another image provider.`;
+  }
+  if (upstreamCode === 'codex_sandbox_error') {
+    return `CODEX_IMAGE_SANDBOX_ERROR: Local Codex CLI failed to initialize its runtime or sandbox (exit ${exitLabel}). Check local Codex installation and permissions, or switch to OpenDesign Plus / another image provider.`;
+  }
+  if (upstreamCode === 'insufficient_balance') {
+    return `Codex image generation failed due to insufficient quota or billing limit on the configured Codex account (exit ${exitLabel}).`;
+  }
+  if (upstreamCode === 'rate_limit_exceeded') {
+    return `Codex image generation hit a rate limit on the configured Codex service (exit ${exitLabel}). Wait briefly and retry, or switch to OpenDesign Plus.`;
+  }
+  if (upstreamCode === 'content_policy_violation') {
+    return `Codex image generation was rejected by the content safety policy (exit ${exitLabel}).`;
+  }
+  // Never append raw stderr to user/MCP-visible errors; only include redacted structured/chat detail when present.
+  const detail = structuredFailure || finalMessage;
+  return codexImageFailure(detail, `Codex image generation exited (${exitLabel})`);
 }
 
 function codexImageFailure(detail: string, fallback: string): string {
@@ -589,6 +748,6 @@ function codexImageFailure(detail: string, fallback: string): string {
   // user's Codex login expired. Leave provider selection and secrets with Codex.
   if (/personal engine key required/i.test(detail)) return 'CODEX_IMAGE_PROXY_AUTH_REQUIRED: The configured Codex proxy requires its own authentication. Check that Codex model_provider selects the configured proxy provider and that its base URL and authentication match. Signing in to Codex alone does not supply a proxy key. No image was imported and no automatic retry was made.';
   if (/\b401\b[:\s-]*Unauthorized|authentication_error|invalid_api_key/i.test(detail)) return 'CODEX_IMAGE_AUTH_REQUIRED: Codex image generation was rejected by the configured image service. Check the active Codex provider, its endpoint and authentication; CLI login alone does not establish image access. Sign in again only if the account session has expired. No image was imported and no automatic retry was made.';
-  const safe = detail.replace(/\u001b\[[0-9;]*m/g, '').replace(/\bBearer\s+[^\s"']+/gi, 'Bearer [redacted]').replace(/\bsk-[\w-]+/g, '[redacted]').replace(/((?:api[_-]?key|access[_-]?token|authorization)\s*[=:]\s*)[^\s,;]+/gi, '$1[redacted]').trim().slice(0, 800);
+  const safe = sanitizeCodexErrorDetail(detail);
   return safe ? `${fallback}\n${safe}` : fallback;
 }

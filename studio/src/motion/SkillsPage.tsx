@@ -4,7 +4,7 @@ import { IconButton } from 'open-design-ui/icon-button';
 import { CategoryStrip } from './CategoryStrip';
 import { SkillSubmissionLink } from './SkillSubmissionLink';
 import type { TechniqueStudio } from '../../../shared/studio-catalog';
-import { useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
+import { useDeferredValue, useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
 import { useI18n } from '../i18n/I18n';
 import { RemixIcon } from '../icons/RemixIcons';
 import { useToast } from '../hooks/useToast';
@@ -30,6 +30,8 @@ import { Collapsible } from '@base-ui/react/collapsible';
 import * as tracking from './pageTracking';
 import { useSkillLayoutMotion } from './useSkillLayoutMotion';
 import './skills.css';
+import './sceneDiscovery.css';
+import '../../../packages/design-system/studio/discovery.css';
 
 export { skillSubmissionUrl } from './SkillSubmissionLink';
 
@@ -99,9 +101,11 @@ export function SkillsPage({ skillId, onSkillChange, routeCategory, onCategoryCh
       ],
     })).map(result => result.item);
   };
-  const visible = useMemo(() => matching(category, query), [query, category, t, catalog]);
+  const deferredQuery = useDeferredValue(query);
+  const deferredCategory = useDeferredValue(category);
+  const visible = useMemo(() => matching(deferredCategory, deferredQuery), [deferredQuery, deferredCategory, t, catalog]);
   const featured = studio ? catalog[0] : undefined;
-  const featureInHero = featured?.cover?.poster && !query.trim();
+  const featureInHero = featured?.cover?.poster && !deferredQuery.trim();
   const cards = featureInHero ? visible.filter(skill => skill.id !== featured.id) : visible;
   const recording = parameters.reference && parameters.reference.modality !== 'image';
   const canCreateShot = Boolean(studio && !comingSoon && onCreate && !recording);
@@ -126,11 +130,12 @@ export function SkillsPage({ skillId, onSkillChange, routeCategory, onCategoryCh
   }, [selected?.id]);
   useEffect(() => { if (detailOnly && selected) detailClose.current?.focus({ preventScroll: true }); }, [detailOnly, selected]);
   // Any change to the query, category or interface language (which changes what matches) ends the previous search; a card opened before the new one settles carries no search id.
-  const resultCount = visible.length;
+  const latestResultCount = useRef(visible.length);
+  useEffect(() => { latestResultCount.current = visible.length; }, [visible.length]);
   useEffect(() => {
     searchId.current = undefined;
     if (!query.trim()) return;
-    const timer = setTimeout(() => { searchId.current = tracking.newTrackingId(); tracking.reportSkillSearch(searchId.current, query, resultCount, category); }, 500);
+    const timer = setTimeout(() => { searchId.current = tracking.newTrackingId(); tracking.reportSkillSearch(searchId.current, query, latestResultCount.current, category); }, 500);
     return () => clearTimeout(timer);
   }, [query, category, locale]);
   const pickCategory = (value: SkillCategory | null) => {

@@ -178,14 +178,16 @@ export function normalizeToolInput<T = unknown>(schema: any, value: T): T {
         ? [rawChild]
         : rawChild;
       const isRequired = required.has(key);
-      if ((child === null || child === undefined) && !isRequired && !allowsNullValue(propSchema)) continue;
+      // Preserve explicit null on dryRun so invalid billing-guard inputs fail validation instead of running live.
+      const stripOptionalNull = key !== 'dryRun';
+      if ((child === undefined || (child === null && stripOptionalNull)) && !isRequired && !allowsNullValue(propSchema)) continue;
       if (!isRequired && typeof child === 'string' && child.trim() === ''
         && ((propSchema?.type === 'string' && ((propSchema.minLength ?? 0) >= 1 || propSchema.pattern))
           || (Array.isArray(propSchema?.enum) && !propSchema.enum.includes('')))) {
         continue;
       }
       const normalized = normalizeToolInput(propSchema, child);
-      if (!isRequired && (normalized === null || normalized === undefined) && !allowsNullValue(propSchema)) continue;
+      if (!isRequired && (normalized === undefined || (normalized === null && stripOptionalNull)) && !allowsNullValue(propSchema)) continue;
       Object.defineProperty(out, key, { value: normalized, enumerable: true, writable: true, configurable: true });
     }
     return out as T;

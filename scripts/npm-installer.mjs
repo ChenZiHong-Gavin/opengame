@@ -315,6 +315,7 @@ export async function diagnose(options) {
     const { state, connection, home } = await installedConnection(options);
     stage = 'mcp_probe';
     const profiles = await readJSON(path.join(state.appRoot, 'shared/mcp-profiles.json'));
+    assert(profiles, 'Installed application is missing shared/mcp-profiles.json');
     const explicitMode = process.env.OPENDESIGN_MCP_KERNEL?.trim().toLowerCase();
     let useLegacy = explicitMode === 'legacy' || explicitMode === '1' || explicitMode === 'openmotion';
     if (!explicitMode) {

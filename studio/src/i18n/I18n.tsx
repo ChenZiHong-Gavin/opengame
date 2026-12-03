@@ -1,8 +1,31 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { ensureLocaleLoaded, isLocale, isLocaleLoaded, languages, translate, type Locale, type MessageValues } from './messages';
+import {
+  ensureActiveLocaleNamespaces,
+  ensureLocaleLoaded,
+  ensureLocaleNamespaces,
+  getActivatedI18nNamespaces,
+  isLocale,
+  isLocaleLoaded,
+  languages,
+  setActiveLocale,
+  subscribeLocaleUpdates,
+  translate,
+  type I18nNamespace,
+  type Locale,
+  type MessageValues,
+} from './messages';
 import { pageMetadata } from '../../../packages/design-system/metadata.js';
-export { languages, isLocale, isLocaleLoaded, ensureLocaleLoaded, translate, sourceMessage } from './messages';
-export type { Locale, MessageValues, Translate } from './messages';
+export {
+  languages,
+  isLocale,
+  isLocaleLoaded,
+  ensureLocaleLoaded,
+  ensureLocaleNamespaces,
+  ensureActiveLocaleNamespaces,
+  translate,
+  sourceMessage,
+} from './messages';
+export type { Locale, I18nNamespace, MessageValues, Translate } from './messages';
 export const LOCALE_STORAGE_KEY = 'motion.studio.locale';
 
 function browserLocale(): Locale | undefined {
@@ -43,17 +66,28 @@ export function I18nProvider({ children, initialLocale }: { children: ReactNode;
   const [loadedVersion, setLoadedVersion] = useState(0);
   const requestSeq = useRef(0);
 
+  useEffect(() => {
+    setActiveLocale(locale);
+  }, [locale]);
+
+  useEffect(() => subscribeLocaleUpdates(() => {
+    setLoadedVersion(version => version + 1);
+  }), []);
+
   const applyLocale = useCallback((next: Locale) => {
     const seq = ++requestSeq.current;
-    if (isLocaleLoaded(next)) {
+    const requiredNamespaces = getActivatedI18nNamespaces();
+    if (isLocaleLoaded(next, requiredNamespaces)) {
+      setActiveLocale(next);
       updateLocale(next);
       return;
     }
-    // Keep the currently rendered locale painted while the target locale chunk
-    // downloads so switching languages never flashes raw English fallback copy.
-    void ensureLocaleLoaded(next)
+    // Keep the currently rendered locale painted while the target locale chunks
+    // download so switching languages never flashes raw English fallback copy.
+    void ensureLocaleNamespaces(next, requiredNamespaces)
       .then(() => {
         if (requestSeq.current !== seq) return;
+        setActiveLocale(next);
         updateLocale(next);
         setLoadedVersion(version => version + 1);
       })
@@ -67,9 +101,10 @@ export function I18nProvider({ children, initialLocale }: { children: ReactNode;
   }, [applyLocale]);
 
   useEffect(() => {
-    if (isLocaleLoaded(locale)) return;
+    const requiredNamespaces = getActivatedI18nNamespaces();
+    if (isLocaleLoaded(locale, requiredNamespaces)) return;
     let cancelled = false;
-    void ensureLocaleLoaded(locale)
+    void ensureLocaleNamespaces(locale, requiredNamespaces)
       .then(() => {
         if (!cancelled) setLoadedVersion(version => version + 1);
       })

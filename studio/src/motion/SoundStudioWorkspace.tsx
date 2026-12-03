@@ -1,3 +1,4 @@
+import './assets.css';
 import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
 import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from 'react';
@@ -136,8 +137,9 @@ function SoundGeneratingRow({
   const working = job.state === 'queued' || job.state === 'running';
   const saving = job.phase === 'downloading' || job.phase === 'saving';
   const reconnecting = working && job.phase === 'reconnecting';
+  const queuedBusy = job.state === 'queued' && job.phase === 'queued_busy';
   const voiceName = resolveSavedVoiceName(job.parameters?.voice, job.model.id, models, true);
-  const tabKind = classifyAudioKind(job.model.id, job.model.mode, 'generated', `${job.model.modelId} ${job.model.label}`);
+  const tabKind = classifyAudioKind(job.model.id, job.model.mode, 'generated', `${job.model.modelId} ${job.model.label}`, job.model.audioKind);
   const primaryTitle = voiceName
     ?? (tabKind === 'sfx' ? t('Sound effects') : tabKind === 'speech' ? t('Speech') : t('Music'));
 
@@ -156,9 +158,9 @@ function SoundGeneratingRow({
       <div className="om-sound-row-info">
         <div className="om-sound-row-title-line">
           <strong className="om-sound-row-title">{primaryTitle}</strong>
-          {(saving || reconnecting) && (
+          {(saving || reconnecting || queuedBusy) && (
             <span className="om-badge" role="status">
-              {t(saving ? 'Saving to assets' : 'Reconnecting…')}
+              {t(saving ? 'Saving to assets' : reconnecting ? 'Reconnecting…' : 'Service busy · retrying automatically…')}
             </span>
           )}
         </div>
@@ -869,7 +871,7 @@ export function SoundStudioWorkspace({
       job.prompt,
       job.model.id,
       job.parameters,
-      classifyAudioKind(job.model.id, job.model.mode, 'generated', `${job.model.modelId} ${job.model.label}`),
+      classifyAudioKind(job.model.id, job.model.mode, 'generated', `${job.model.modelId} ${job.model.label}`, job.model.audioKind),
     );
   };
 

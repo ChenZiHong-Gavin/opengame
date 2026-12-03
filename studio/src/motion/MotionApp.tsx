@@ -1,13 +1,13 @@
 import { Button } from 'open-design-ui/button';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { useInRouterContext, useLocation } from 'react-router';
 import { useI18n } from '../i18n/I18n';
 import { WorkspaceFrame, WorkspaceMenuButton, useWorkspaceChrome } from './WorkspaceFrame';
 import { motionApi, type ProjectCatalog } from './useWorkspace';
 import { requestedProject, validWorkspaceProject } from './workspaceRouting';
 import type { SessionDetail, SessionArtifact } from '../../../shared/session';
-import { ArtifactViewer } from './ArtifactViewer';
 import { EditorLoading, readEditorLoadingLayout, type EditorLoadingLayout } from './EditorLoading';
+import { lazyWithChunkReload } from '../utils/chunkReload';
 import { RecoveryScreen } from '../components/RecoveryScreen';
 import { trackMotion } from './tracking';
 import { writeWorkspaceHistory } from '../utils/workspaceHistory';
@@ -18,6 +18,9 @@ import { useMediaCatalog } from './useMediaCatalog';
 import { readWorkspacePage, unresolvedCreateSceneId } from './workspacePageRouting';
 
 const noPendingSaves = async () => {};
+const LazyArtifactViewer = lazyWithChunkReload(() =>
+  import('./ArtifactViewer').then(module => ({ default: module.ArtifactViewer })),
+);
 
 export async function resolveWorkspaceProject(id: string, signal: AbortSignal) {
   if (!validWorkspaceProject(id)) throw new Error('项目链接无效');
@@ -127,7 +130,7 @@ function MotionAppContent() {
     blocked={!ready && !error && !libraryOnly && !settingsPage && !resolvingDynamicCreate} onLibraryClose={libraryOnly ? closeLibrary : undefined}>
     <div ref={surface} className="motion-project-surface">
     {error ? <><div className="motion-home-navigation"><WorkspaceMenuButton /></div><RecoveryScreen title={t('Could not open project')} message={error}><Button variant="ghost" className="om-button h-auto" data-primary onClick={() => retry(value => value + 1)}>{t('Retry')}</Button><a className="om-button" href="/editor">{t('Open active project')}</a></RecoveryScreen></>
-      : ready ? ready.artifact ? <ArtifactViewer key={ready.artifact.projectId} artifact={ready.artifact} loadingLayout={loadingLayout} /> : <div className="motion-route-state"><WorkspaceMenuButton />{t('Create a project with your Agent to start editing.')}</div>
+      : ready ? ready.artifact ? <Suspense fallback={<EditorLoading layout={loadingLayout} />}><LazyArtifactViewer key={ready.artifact.projectId} artifact={ready.artifact} loadingLayout={loadingLayout} /></Suspense> : <div className="motion-route-state"><WorkspaceMenuButton />{t('Create a project with your Agent to start editing.')}</div>
       : libraryOnly ? <TemplateLibraryLanding /> : settingsPage ? null : <EditorLoading layout={loadingLayout} />}
     </div>
   </WorkspaceFrame>;

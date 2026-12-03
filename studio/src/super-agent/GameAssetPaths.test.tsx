@@ -4,6 +4,12 @@ import { createRoot } from 'react-dom/client';
 import { expect, it, vi } from 'vitest';
 import { SimpleMarkdown } from './SimpleMarkdown';
 import { PreviewLink, PreviewLinkContext } from './PreviewLink';
+import {
+  clearCachedSuperAgentFileRoots,
+  clearSuperAgentCache,
+  fetchSuperAgentWorkspaceFiles,
+  readSuperAgentFileContent,
+} from './superAgentClient';
 import { resolveInternalArtifactRoute } from './SuperAgentWorkspace';
 import type { DesktopBridgeApi } from '../../../shared/platform-host';
 import type { SuperAgentArtifact } from '../../../shared/super-agent';
@@ -216,5 +222,139 @@ it('resolves local asset-library disk paths (POSIX, file://, Windows, and spaces
     expect(link?.getAttribute('href')).toBe(`/motion-api/assets/${assetId}/versions/${versionId}/file`);
   } finally {
     await act(async () => root.unmount());
+  }
+});
+
+it('registers pre-chat Coding workingDir via POST /file-roots, uses rootId without raw workingDir, refreshes on 404, and preserves PreviewLink rootId hrefs', async () => {
+  clearCachedSuperAgentFileRoots();
+  const requests: Array<{ url: string; method: string; body?: string }> = [];
+  let registerCount = 0;
+  let readAttempts = 0;
+  const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    const method = init?.method ?? 'GET';
+    requests.push({ url, method, body: typeof init?.body === 'string' ? init.body : undefined });
+    if (url.endsWith('/file-roots') && method === 'POST') {
+      registerCount += 1;
+      const rootId = registerCount === 1 ? 'a'.repeat(32) : 'b'.repeat(32);
+      return new Response(JSON.stringify({
+        rootId,
+        rootKey: `registered:${rootId}`,
+        label: 'my-repo',
+        expiresAt: Date.now() + 30 * 60_000,
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+    if (url.includes('/files?')) {
+      return new Response(JSON.stringify({ items: [{ id: 'f1', kind: 'file', title: 'README.md', filePath: 'README.md', rootKey: `registered:${'a'.repeat(32)}` }] }), {
+        status: 200, headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (url.includes('/file-content?')) {
+      readAttempts += 1;
+      if (readAttempts === 1) {
+        return new Response(JSON.stringify({ error: 'FILE_ROOT_NOT_FOUND' }), {
+          status: 404, headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify({
+        path: 'README.md',
+        content: '# Hello',
+        binary: false,
+        sizeBytes: 7,
+        mimeType: 'text/markdown',
+        previewUrl: `/motion-api/super-agent/file-content?rootKey=registered%3A${'b'.repeat(32)}&path=README.md&raw=1&rootId=${'b'.repeat(32)}`,
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+    return new Response(JSON.stringify({ error: 'Not found' }), { status: 404 });
+  });
+  vi.stubGlobal('fetch', fetchMock);
+  try {
+    const items = await fetchSuperAgentWorkspaceFiles({ workingDir: '/tmp/my-repo', query: 'README' });
+    expect(items).toHaveLength(1);
+    expect(registerCount).toBe(1);
+    expect(requests.some(r => r.url.includes('workingDir='))).toBe(false);
+    expect(requests[1]?.url).toContain(`rootId=${'a'.repeat(32)}`);
+
+    // Cached rootId expires server-side -> reading via registered:<rootId> WITHOUT workingDir
+    // auto-extracts rootId, catches 404, re-registers via reverse map, and retries once.
+    const file = await readSuperAgentFileContent({
+      rootKey: `registered:${'a'.repeat(32)}`,
+      path: 'README.md',
+    });
+    expect(file.content).toBe('# Hello');
+    expect(registerCount).toBe(2);
+    expect(requests.some(r => r.url.includes('workingDir='))).toBe(false);
+    expect(requests.at(-1)?.url).toContain(`rootId=${'b'.repeat(32)}`);
+
+    // After cache reset (e.g., page reload), reading a persisted attachment whose registered:* rootId
+    // expired falls back to chatId + path without the stale registered rootKey.
+    clearSuperAgentCache();
+    readAttempts = 0;
+    const fallbackRead = await readSuperAgentFileContent({
+      chatId: 'chat-persisted',
+      rootKey: `registered:${'a'.repeat(32)}`,
+      path: 'README.md',
+    });
+    expect(fallbackRead.content).toBe('# Hello');
+    expect(registerCount).toBe(2);
+    const lastUrl = requests.at(-1)?.url ?? '';
+    expect(lastUrl).toContain('chatId=chat-persisted');
+    expect(lastUrl).not.toContain('rootId=');
+    expect(lastUrl).not.toContain('rootKey=');
+
+    // PreviewLink with registered:* rootKey prioritizes rootId over chatId to match server previewUrl.
+    const host = document.createElement('div');
+    const root = createRoot(host);
+    try {
+      await act(async () => root.render(
+        <PreviewLinkContext.Provider value={{ chatId: 'chat-persisted', rootId: 'b'.repeat(32), rootKey: `registered:${'b'.repeat(32)}` }}>
+          <PreviewLink filePath="docs/spec.md">Spec</PreviewLink>
+        </PreviewLinkContext.Provider>,
+      ));
+      const href = host.querySelector('a')?.getAttribute('href') ?? '';
+      expect(href).toContain(`rootId=${'b'.repeat(32)}`);
+      expect(href).not.toContain('chatId=');
+      expect(href).not.toContain('workingDir=');
+    } finally {
+      await act(async () => root.unmount());
+    }
+  } finally {
+    vi.unstubAllGlobals();
+    clearCachedSuperAgentFileRoots();
+  }
+});
+
+it('falls back to chatId files when codingWorkdir registration fails with 404 without duplicate POST retries', async () => {
+  clearCachedSuperAgentFileRoots();
+  const requests: Array<{ url: string; method: string }> = [];
+  const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    const method = init?.method ?? 'GET';
+    requests.push({ url, method });
+    if (url.endsWith('/file-roots') && method === 'POST') {
+      return new Response(JSON.stringify({ error: 'FILE_ROOT_NOT_FOUND' }), {
+        status: 404, headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (url.includes('/files?chatId=chat-1')) {
+      return new Response(JSON.stringify({ items: [{ id: 'c1', kind: 'file', title: 'app.ts', filePath: 'app.ts', rootKey: 'workspace:chat-1' }] }), {
+        status: 200, headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    return new Response(JSON.stringify({ error: 'Not found' }), { status: 404 });
+  });
+  vi.stubGlobal('fetch', fetchMock);
+  try {
+    await expect(fetchSuperAgentWorkspaceFiles({ workingDir: '/tmp/not-yet-typed' })).rejects.toThrow(/FILE_ROOT_NOT_FOUND/);
+    expect(requests.filter(r => r.method === 'POST')).toHaveLength(1);
+
+    const chatItems = await fetchSuperAgentWorkspaceFiles({ chatId: 'chat-1', workingDir: '/tmp/not-yet-typed' });
+    expect(chatItems.map(i => i.filePath)).toEqual(['app.ts']);
+    expect(requests.filter(r => r.method === 'POST')).toHaveLength(2);
+    expect(requests.at(-1)?.url).toContain('/files?chatId=chat-1');
+    expect(requests.at(-1)?.url).not.toContain('rootId=');
+  } finally {
+    vi.unstubAllGlobals();
+    clearCachedSuperAgentFileRoots();
   }
 });

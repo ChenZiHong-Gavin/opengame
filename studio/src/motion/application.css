@@ -711,7 +711,27 @@
 .om-super-agent-nav-link { gap: var(--motion-space-4); }
 .om-super-agent-host { flex: 1 1 auto; width: 100%; min-width: 0; min-height: 0; height: 100%; overflow: hidden; display: flex; contain: layout style; }
 .om-super-agent-host[hidden] { display: none; }
+/* Route hosts are flex rows, so the page-level error surface must claim the whole content area. */
+.om-route-error { flex: 1 1 auto; display: flex; width: 100%; height: 100%; min-width: 0; min-height: 0; }
 .om-super-agent-host:has(.om-gf-container[data-fallback-fullscreen="true"]) { contain: none; overflow: visible; }
+/* Route container shells shared with RouteViewport so lazy route stylesheets can defer off the critical path. */
+.om-explore-host { display: flex; flex: 1; min-width: 0; min-height: 0; contain: layout style; }
+.om-explore-host[hidden] { display: none; }
+.om-skills-host { flex: 1; display: flex; min-width: 0; min-height: 0; overflow: hidden; }
+.om-skills-host[hidden] { display: none; }
+.om-assets-host { container: asset-workspace / inline-size; flex: 1; display: flex; min-width: 0; min-height: 0; overflow: hidden; contain: layout style; }
+.om-assets-host[hidden] { display: none; }
+.om-asset-pagination { display: flex; justify-content: center; align-items: center; gap: var(--motion-space-16); margin-block: var(--motion-space-24); }
+/* Shared media hover video and agent settings popover primitives used in SuperAgent and lazy galleries. */
+.om-asset-hover-video { position: absolute; inset: 0; pointer-events: none; }
+.om-agent-settings-popover { width: 300px; max-width: calc(100vw - 32px); display: grid; gap: var(--motion-space-16); }
+/* Sidebar mega-menu scene tiles rendered by AppSidebar before discovery routes load. */
+:where(.om-media-mega-entries, .om-audio-menu-cards) .om-scene-tile { display: inline-grid; vertical-align: top; width: 100%; margin: 0; gap: var(--motion-space-5); text-align: start; min-width: 0; border: 0; padding: 0; border-radius: var(--motion-radius-md); color: var(--motion-strong); background: transparent; cursor: pointer; contain: layout style; }
+:where(.om-media-mega-entries, .om-audio-menu-cards) .om-scene-tile strong { display: flex; align-items: center; justify-content: space-between; gap: var(--motion-space-8); font-size: var(--motion-text-heading); font-weight: var(--motion-weight-semibold); line-height: var(--motion-leading-body); }
+:where(.om-media-mega-entries, .om-audio-menu-cards) .om-scene-tile strong svg { flex: none; }
+:where(.om-media-mega-entries, .om-audio-menu-cards) .om-scene-tile-art { display: block; overflow: hidden; position: relative; border-radius: var(--motion-radius-lg); aspect-ratio: 16/10; background: var(--motion-inset); margin-bottom: var(--motion-space-6); contain: layout style paint; }
+:where(.om-media-mega-entries, .om-audio-menu-cards) .om-scene-tile-art img { width: 100%; height: 100%; object-fit: cover; }
+:where(.om-media-mega-entries, .om-audio-menu-cards) .om-scene-tile > :not(.om-scene-tile-art) { padding-inline: var(--motion-space-4); }
 /* Keep-alive route slots skip rendering while hidden via content-visibility: hidden so Blink retains
    their ComputedStyle & layout tree instead of tearing down and rebuilding thousands of nodes on return. */
 :root[data-motion-ui][data-motion-studio] .om-keep-alive-slot[hidden] {
@@ -1048,8 +1068,79 @@
   color: var(--motion-strong);
 }
 
+.om-header-update-notice[data-layout="sidebar"] {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--motion-space-6);
+  width: 100%;
+  min-width: 0;
+  height: auto;
+  padding: var(--motion-space-8) var(--motion-space-10);
+  border: 0;
+  border-radius: var(--motion-radius-lg);
+  background: color-mix(in srgb, var(--motion-accent) 10%, var(--motion-inset));
+}
+
+.om-header-update-notice[data-layout="sidebar"][data-phase="applied"] {
+  padding: var(--motion-space-6) var(--motion-space-8);
+  background: color-mix(in srgb, var(--motion-success) 12%, var(--motion-inset));
+}
+
+.om-sidebar-update-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--motion-space-4);
+  min-width: 0;
+}
+
+.om-header-update-notice[data-layout="sidebar"] .om-header-update-label {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.om-header-update-notice[data-layout="sidebar"] .om-header-update-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.om-sidebar-update-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--motion-space-2);
+  flex-shrink: 0;
+}
+
+.om-sidebar-update-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--motion-space-6);
+  min-width: 0;
+}
+
+.om-header-update-notice[data-layout="sidebar"] .om-header-update-action.om-header-update-action {
+  flex: 1 1 auto;
+  justify-content: center;
+  height: 26px;
+  min-height: 26px;
+  border-radius: var(--motion-radius-md);
+}
+
+.om-header-update-notice[data-layout="sidebar"] .om-header-update-icon-btn.om-header-update-icon-btn {
+  width: 26px;
+  min-width: 26px;
+  height: 26px;
+  min-height: 26px;
+  border-radius: var(--motion-radius-md);
+}
+
+.om-header-update-notice[data-layout="sidebar"] .om-header-update-icon-btn.om-header-update-icon-btn:is(:hover, :focus-visible) {
+  background: color-mix(in srgb, var(--motion-text) 10%, transparent);
+}
+
 @container (max-width: 760px) {
-  .om-header-update-text {
+  .om-header-update-notice:not([data-layout="sidebar"]) .om-header-update-text {
     display: none;
   }
 }

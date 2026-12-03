@@ -82,3 +82,49 @@ function superAgentTurnResultContract() {
   return [attributed, upstream, context, rawDetail, rawCode, numericSignature];
 }
 void superAgentTurnResultContract;
+
+type SourceUpdateCheckResultEvent = EventFields<typeof omEvents['source_update_check_result']>;
+type SourceUpdateApplyResultEvent = EventFields<typeof omEvents['source_update_apply_result']>;
+function sourceUpdateTelemetryContract() {
+  const check: SourceUpdateCheckResultEvent = {
+    trigger: 'studio_notice',
+    status: 'update_available',
+    automatic: true,
+    update_available: true,
+    pending_apply: false,
+    reason: 'none',
+    duration_ms: 420,
+    from_commit: 'bdf0223',
+    remote_commit: '3c2e172',
+  };
+  const apply: SourceUpdateApplyResultEvent = {
+    trigger: 'mcp_background',
+    status: 'updated',
+    automatic: true,
+    updated: true,
+    rolled_back: false,
+    duration_ms: 14200,
+    fetch_ms: 1800,
+    deps_ms: 0,
+    build_ms: 11200,
+    from_commit: 'bdf0223',
+    to_commit: '3c2e172',
+    changed_file_count: 12,
+    dirty_file_count: 0,
+    skill_changed: true,
+    mcp_schema_changed: false,
+    deps_installed: false,
+    studio_rebuilt: true,
+    restarted: true,
+    restart_deferred: false,
+    failure_stage: 'none',
+    error_kind: 'none',
+    npm_registry_kind: 'npmmirror',
+  };
+  // @ts-expect-error failure_stage is a closed enum; raw stderr is not admitted.
+  const badStage: SourceUpdateApplyResultEvent = { ...apply, failure_stage: 'EBUSY unlink C:\\repo\\node_modules' };
+  // @ts-expect-error status is a closed enum.
+  const badStatus: SourceUpdateCheckResultEvent = { ...check, status: 'raw_git_error' };
+  return [check, apply, badStage, badStatus];
+}
+void sourceUpdateTelemetryContract;

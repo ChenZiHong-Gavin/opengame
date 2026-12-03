@@ -57,6 +57,7 @@ export type StepIteration = {
   job?: {
     jobId: string;
     state: 'queued' | 'running' | 'completed' | 'failed' | 'cancelled';
+    phase?: string;
     modality: 'image' | 'video' | 'audio';
     model: string;
     error?: string;

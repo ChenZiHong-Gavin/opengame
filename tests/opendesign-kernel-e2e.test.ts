@@ -136,13 +136,13 @@ test('E2E stdio MCP: Kernel v2 handshake, 15-tool budget, 3-scheme resources/rea
   const videoTool = uiList.result.tools.find((tool: any) => tool.name === opendesignShowVideoTool.name);
   assert.ok(videoTool._meta?.ui?.resourceUri, 'MCP App must carry static _meta.ui.resourceUri');
 
-  // 3. Default mode (unset OPENDESIGN_MCP_KERNEL) -> 100% backward compatible (openmotion, 39 tools)
+  // 3. Default mode (unset OPENDESIGN_MCP_KERNEL) -> 100% backward compatible (openmotion, 40 tools)
   const legacy = await spawnStdioMcp(dir, { OPENDESIGN_MCP_KERNEL: '' });
   t.after(() => legacy.close());
   const legacyInit = await legacy.request('initialize', { protocolVersion: '2025-11-25', capabilities: {} });
   assert.equal(legacyInit.result.serverInfo.name, 'openmotion');
   const legacyList = await legacy.request('tools/list');
-  assert.equal(legacyList.result.tools.length, 39);
+  assert.equal(legacyList.result.tools.length, 40);
 });
 
 test('E2E Streamable HTTP MCP: Full Game + Design + Motion lifecycles, workflow catalog fallback, and parallel Legacy coexistence', async t => {

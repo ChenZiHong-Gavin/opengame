@@ -19,6 +19,7 @@ import { creationModes, creationMode } from './shared/session.ts';
 import { sessionPath } from './shared/workspace-url.ts';
 import type { OmTracking } from './shared/tracking.ts';
 import { gatewayFor } from './gateway/service.ts';
+import { busyQueueGuidanceForJob } from './gateway/media-use.ts';
 import type { GenerateInput } from './shared/gateway.ts';
 import { editorHeaders } from './editor-runtime.ts';
 
@@ -138,9 +139,13 @@ export async function callTool(name: string, args: Record<string, unknown> = {},
   if (name === 'motion_register_model') return gateway.registerModel(args);
   if (name === 'motion_generate_asset') {
     await openPreview(store);
-    return { job: await gateway.submit({ ...args, projectId: args.projectId ?? store.projectId } as GenerateInput) };
+    const job = await gateway.submit({ ...args, projectId: args.projectId ?? store.projectId } as GenerateInput);
+    return { job, ...busyQueueGuidanceForJob(job, Date.now(), gateway.effectiveNextAttemptAt(job)) };
   }
-  if (name === 'motion_get_generation') return { job: await gateway.getJob(args.jobId) };
+  if (name === 'motion_get_generation') {
+    const job = await gateway.getJob(args.jobId);
+    return { job, ...busyQueueGuidanceForJob(job, Date.now(), gateway.effectiveNextAttemptAt(job)) };
+  }
   if (name === 'motion_list_generations') {
     if (args.projectId !== undefined && typeof args.projectId !== 'string') throw new Error('Invalid projectId');
     return { jobs: (await gateway.listJobs(args.projectId as string | undefined)).slice(0, 50) };

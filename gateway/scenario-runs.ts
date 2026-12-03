@@ -1256,6 +1256,7 @@ export class ScenarioRuns {
           job: {
             jobId: job.id,
             state: job.state,
+            ...(typeof job.phase === 'string' ? { phase: job.phase } : {}),
             modality: input.modality,
             model: input.model,
             ...(job.error ? { error: job.error } : {}),
@@ -1296,6 +1297,7 @@ export class ScenarioRuns {
       stepId: string;
       iterationId: string;
       state: 'queued' | 'running' | 'completed' | 'failed' | 'cancelled';
+      phase?: string;
       error?: string;
       resolvedAssets: { assetId: string; versionId: string; label: string; kind: PoolKind }[];
     };
@@ -1339,6 +1341,7 @@ export class ScenarioRuns {
         stepId: item.stepId,
         iterationId: item.iterationId,
         state: job.state,
+        ...(typeof job.phase === 'string' ? { phase: job.phase } : {}),
         ...(job.error ? { error: job.error } : {}),
         resolvedAssets,
       });
@@ -1354,8 +1357,10 @@ export class ScenarioRuns {
         const iter = step?.iterations.find(candidate => candidate.id === update.iterationId);
         if (!step || !iter || !iter.job) continue;
 
-        if (iter.job.state !== update.state || iter.job.error !== update.error) {
+        if (iter.job.state !== update.state || iter.job.phase !== update.phase || iter.job.error !== update.error) {
           iter.job.state = update.state;
+          if (update.phase !== undefined) iter.job.phase = update.phase;
+          else delete iter.job.phase;
           if (update.error !== undefined) iter.job.error = update.error;
           else delete iter.job.error;
           changed = true;

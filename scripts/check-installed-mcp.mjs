@@ -45,7 +45,6 @@ export function resolveTransportEnv(transport, baseEnv = process.env) {
 
 export function checkTransport(config, expectedVersion, { expectedTools, dataDirectory, kernelMode, env } = {}) {
   const transport = validateTransport(config);
-  const profiles = JSON.parse(fs.readFileSync(new URL('../shared/mcp-profiles.json', import.meta.url), 'utf8'));
   const environment = resolveTransportEnv(transport, env ?? process.env);
   const explicitV2 = kernelMode === 'v2' || (Array.isArray(expectedTools) && expectedTools.includes('opendesign_discover'));
   const explicitLegacy = kernelMode === 'legacy' || (Array.isArray(expectedTools) && expectedTools.includes('openmotion_get_project'));
@@ -77,7 +76,12 @@ export function checkTransport(config, expectedVersion, { expectedTools, dataDir
   if (initialization.serverInfo.version !== expectedVersion) throw failure('MCP_VERSION_MISMATCH', 'The MCP application version does not match this installation.');
   const names = Array.isArray(listed) ? listed.map(tool => tool?.name) : [];
   const detectedV2 = initialization.serverInfo.name === 'opendesign' || names.includes('opendesign_discover');
-  const expected = expectedTools || (detectedV2 && profiles.opendesign?.tools ? profiles.opendesign.tools : profiles.phase1.tools);
+  const expected = Array.isArray(expectedTools)
+    ? expectedTools
+    : (() => {
+      const profiles = JSON.parse(fs.readFileSync(new URL('../shared/mcp-profiles.json', import.meta.url), 'utf8'));
+      return detectedV2 && profiles.opendesign?.tools ? profiles.opendesign.tools : profiles.phase1.tools;
+    })();
   if (names.length !== expected.length || !expected.every(name => names.includes(name))) throw failure('MCP_TOOLS_MISMATCH', 'The MCP tool list does not match this installation. Refresh the host tool discovery after correcting the installation.');
   if (dataDirectory) {
     const read = responses.find(response => response.id === 3);

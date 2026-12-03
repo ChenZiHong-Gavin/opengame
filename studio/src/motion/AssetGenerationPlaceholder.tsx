@@ -63,6 +63,7 @@ export function AssetGenerationPlaceholder({
   const working = job.state === 'queued' || job.state === 'running';
   const done = job.state === 'completed';
   const saving = job.phase === 'downloading' || job.phase === 'saving';
+  const queuedBusy = job.state === 'queued' && job.phase === 'queued_busy';
   const resumable = resumableJob(job);
   const accountImage = job.model.provider === 'account' && job.modality === 'image';
   const [retrying, setRetrying] = useState(false);
@@ -85,17 +86,19 @@ export function AssetGenerationPlaceholder({
     ? t('Saving to assets')
     : working && job.phase === 'reconnecting'
       ? t('Reconnecting…')
-      : job.state === 'queued'
-        ? t('Queued')
-        : working
-          ? `${t('Generating')} · ${elapsed}`
-          : done
-            ? t('Saving to assets')
-            : job.savePending && job.state === 'failed'
-              ? t('Saving needs attention')
-              : job.state === 'failed'
-                ? t('Generation failed')
-                : t('Generation stopped');
+      : queuedBusy
+        ? t('Service busy · retrying automatically…')
+        : job.state === 'queued'
+          ? t('Queued')
+          : working
+            ? `${t('Generating')} · ${elapsed}`
+            : done
+              ? t('Saving to assets')
+              : job.savePending && job.state === 'failed'
+                ? t('Saving needs attention')
+                : job.state === 'failed'
+                  ? t('Generation failed')
+                  : t('Generation stopped');
 
   const errorText = formatJobError(job.error, t);
   const modelName = modelDisplayLabel(models, job.model.id, job.model.label);

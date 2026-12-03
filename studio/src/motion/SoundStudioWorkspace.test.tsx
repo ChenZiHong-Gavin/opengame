@@ -789,8 +789,16 @@ describe('SoundStudioWorkspace', () => {
     expect(genRow.textContent).toContain('Eleven v3');
     expect(host.querySelectorAll('.om-sound-day-group').length).toBeGreaterThanOrEqual(1);
 
-    // Cancel action calls onCancelJob.
-    const cancelBtn = [...genRow.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent === 'Cancel')!;
+    // Busy-requeued job shows reassuring status badge while keeping Cancel active.
+    const queuedBusyJob: GenerationJob = { ...runningJob, state: 'queued', phase: 'queued_busy', updatedAt: now + 500 };
+    await updateState({ jobs: [queuedBusyJob] });
+    const busyRow = host.querySelector('.om-sound-generating-row')!;
+    expect(busyRow.querySelector('[role="status"]')?.textContent).toBe('Service busy · retrying automatically…');
+    expect([...busyRow.querySelectorAll<HTMLButtonElement>('button')].some(b => b.textContent === 'Cancel')).toBe(true);
+
+    // Restore running job and verify Cancel action calls onCancelJob.
+    await updateState({ jobs: [runningJob] });
+    const cancelBtn = [...host.querySelectorAll<HTMLButtonElement>('.om-sound-generating-row button')].find(b => b.textContent === 'Cancel')!;
     await act(async () => { cancelBtn.click(); });
     expect(onCancelJob).toHaveBeenCalledWith(runningJob);
 

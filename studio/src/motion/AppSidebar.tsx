@@ -1,6 +1,6 @@
 import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Component, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import type { Modality } from '../../../shared/gateway';
 import type { ScenarioId } from '../../../shared/scenarios';
@@ -17,15 +17,15 @@ import { brand } from '../../../packages/design-system/index.js';
 import { Menu, MenuItem, MenuSeparator } from '../components/ui/Menu';
 import { Skeleton } from '../components/ui/Skeleton';
 import { Tooltip } from '../components/ui/Tooltip';
-import { useI18n } from '../i18n/I18n';
+import { ensureActiveLocaleNamespaces, useI18n } from '../i18n/I18n';
 import { RemixIcon } from '../icons/RemixIcons';
 import { preloadWorkspacePage } from '../router/lazyPages';
 import { prefetchStudioTarget } from '../router/routePrefetch';
 import { useOptionalAgentTasks } from '../super-agent/AgentTasksContext';
 import { ConversationRowContent } from '../super-agent/ConversationSidebar';
 import { getDesktopBridge, useDesktopChrome } from '../utils/platformHost';
+import { lazyWithChunkReload } from '../utils/chunkReload';
 import { ApplicationAccountMenu } from './ApplicationChrome';
-import { AudioNavMenu } from './AudioNavMenu';
 import { CommunityLink } from './CommunityLink';
 import {
   mediaLabels,
@@ -33,25 +33,95 @@ import {
   scenesForStudio,
   studioIconTone,
   type StudioDestination,
-} from './creativeStudios';
+} from './studioDestinations';
 import { destinationTarget, reportCreativeClick, type CreativePage } from './exploreTracking';
 import { GitHubLink } from './GitHubLink';
-import { ImageMegaMenu } from './ImageMegaMenu';
 import { McpClientAvatar } from './McpClientAvatar';
 import { mcpClients, supportsLocalConnection, type McpClient } from './mcpClients';
 import { PricingEntry } from './PricingEntry';
-import { ScenarioMegaMenu } from './ScenarioMegaMenu';
 import type { SoundTabId } from './soundTabs';
 import { SourceUpdateNotice } from './SourceUpdateNotice';
 import { SuperAgentNavMenu } from './SuperAgentNavMenu';
 import { useMediaCatalog } from './useMediaCatalog';
-import { VideoMegaMenu } from './VideoMegaMenu';
 import { useWorkspaceChrome } from './WorkspaceChromeContext';
 import type { DesignSceneTarget, SettingsSection, SuperAgentRouteMode } from './workspacePageRouting';
-import { WorkspaceSearch } from './WorkspaceSearch';
+import { WorkspaceSearchTrigger } from './WorkspaceSearchTrigger';
 import './appSidebar.css';
 
-type SidebarFlyoutId = 'agent' | 'image' | 'video' | 'audio' | 'studios' | 'workflows' | 'mcp';
+type SidebarFlyoutId = 'agent' | 'image' | 'video' | 'audio' | 'studios' | 'mcp';
+
+function cachedMenuLoader<T>(importer: () => Promise<{ default: T }>) {
+  let pending: Promise<{ default: T }> | null = null;
+  return () => {
+    if (!pending) {
+      pending = importer().catch(error => {
+        pending = null;
+        throw error;
+      });
+    }
+    return pending;
+  };
+}
+
+const loadImageMegaMenu = cachedMenuLoader(() => import('./ImageMegaMenu').then(module => ({ default: module.ImageMegaMenu })));
+const loadVideoMegaMenu = cachedMenuLoader(() => import('./VideoMegaMenu').then(module => ({ default: module.VideoMegaMenu })));
+const loadAudioNavMenuModule = cachedMenuLoader(() => import('./AudioNavMenu').then(module => ({ default: module.AudioNavMenu })));
+const loadAudioNavMenu = () => {
+  // Keep locale hydration outside the cached JS module promise so transient
+  // network failures can retry on subsequent hovers or opens.
+  const localePromise = ensureActiveLocaleNamespaces(['assets']).catch(() => {});
+  return Promise.all([loadAudioNavMenuModule(), localePromise]).then(([module]) => module);
+};
+const LazyImageMegaMenu = lazyWithChunkReload(loadImageMegaMenu);
+const LazyVideoMegaMenu = lazyWithChunkReload(loadVideoMegaMenu);
+const LazyAudioNavMenu = lazyWithChunkReload(loadAudioNavMenu);
+
+class FlyoutErrorBoundary extends Component<
+  { children: ReactNode },
+  { hasError: boolean }
+> {
+  state = { hasError: false };
+  static getDerivedStateFromError() {
+    return { hasError: true };
+  }
+  render() {
+    return this.state.hasError ? null : this.props.children;
+  }
+}
+
+function FlyoutReadyFocus({
+  hostRef,
+  keyboardRef,
+}: {
+  hostRef: RefObject<HTMLDivElement | null>;
+  keyboardRef: RefObject<boolean>;
+}) {
+  useEffect(() => {
+    if (!keyboardRef.current) return;
+    const host = hostRef.current;
+    if (!host) return;
+    // Move focus to the first interactive item once a lazy flyout resolves if
+    // initial keyboard open landed on the empty dialog wrapper.
+    const active = document.activeElement;
+    if (active && host.contains(active) && active.getAttribute('role') !== 'dialog') return;
+    const focusable = host.querySelector<HTMLElement>(
+      'button:not([disabled]), a[href], input:not([disabled]), [tabindex]:not([tabindex="-1"])',
+    );
+    focusable?.focus();
+  }, [hostRef, keyboardRef]);
+  return null;
+}
+
+function preloadSidebarFlyoutMenu(id: SidebarFlyoutId): void {
+  if (id === 'image') void loadImageMegaMenu().catch(() => {});
+  else if (id === 'video') void loadVideoMegaMenu().catch(() => {});
+  else if (id === 'audio') void loadAudioNavMenu().catch(() => {});
+}
+
+/** Preload lazy sidebar flyout menus (used by tests alongside `preloadAllWorkspaceSurfaces`). */
+export function preloadSidebarFlyoutMenus(): Promise<unknown[]> {
+  return Promise.all([loadImageMegaMenu(), loadVideoMegaMenu(), loadAudioNavMenu()]);
+}
 
 const FLYOUT_GUTTER_PX = 8;
 const FLYOUT_OPEN_DELAY_MS = 75;
@@ -62,6 +132,7 @@ const STUDIOS_EXPANDED_STORAGE_KEY = 'openmotion.app-sidebar.studios-expanded';
 
 const SIDEBAR_STUDIO_ORDER: readonly string[] = [
   'game',
+  'ads',
   'motion',
   'design',
   'cinema',
@@ -492,6 +563,7 @@ export function AppSidebar({
     activeTriggerRef.current = null;
     openedByKeyboardRef.current = false;
     if (id !== 'studios') prefetchStudioTarget(id);
+    preloadSidebarFlyoutMenu(id);
     if (openFlyoutRef.current !== null) {
       // Instant switch while a flyout is already open — zero flicker, zero unmount/remount stutter.
       openFlyoutNow(id, anchorEl);
@@ -530,6 +602,7 @@ export function AppSidebar({
     }
     activeTriggerRef.current = triggerEl ?? null;
     openedByKeyboardRef.current = viaKeyboard;
+    preloadSidebarFlyoutMenu(id);
     openFlyoutNow(id, anchorEl);
   }, [clearFlyoutTimers, openFlyoutNow]);
 
@@ -655,11 +728,11 @@ export function AppSidebar({
     if (studio.surface === 'editor') return motionActive;
     if (studio.id === 'design' && designActive) return true;
     if (studio.id === 'cinema' && cinemaActive) return true;
+    if (studio.id === 'ads' && Boolean(scenarioActive)) return true;
     return (studio.id === destination?.studio.id && !destination?.landing && !destination?.mediaTab) || studio.id === specialty?.id;
   };
 
   const isNewTaskActive = currentPage === 'agent' && !activeChatId && !settings && !assetsOpen;
-  const hasWorkflows = Boolean(onOpenScenarioHub);
 
   const taskActionsRef = useRef({ onSelectChat, onNewTask, onNotify, onAfterNavigate, closeFlyoutNow });
   taskActionsRef.current = { onSelectChat, onNewTask, onNotify, onAfterNavigate, closeFlyoutNow };
@@ -699,26 +772,38 @@ export function AppSidebar({
         reportCreativeClick(trackingPage, 'creative_nav', 'select_scene', { navTarget: id, inOverflow: false, ...destinationTarget(next) });
         navigateAndClose(() => onNavigate(next));
       };
-      return id === 'image'
-        ? <ImageMegaMenu catalog={catalog.catalog} destination={destination} onNavigate={selectScene} />
-        : <VideoMegaMenu catalog={catalog.catalog} destination={destination} onNavigate={selectScene} />;
+      return (
+        <FlyoutErrorBoundary key={id}>
+          <Suspense fallback={null}>
+            {id === 'image'
+              ? <LazyImageMegaMenu catalog={catalog.catalog} destination={destination} onNavigate={selectScene} />
+              : <LazyVideoMegaMenu catalog={catalog.catalog} destination={destination} onNavigate={selectScene} />}
+            <FlyoutReadyFocus hostRef={flyoutRef} keyboardRef={openedByKeyboardRef} />
+          </Suspense>
+        </FlyoutErrorBoundary>
+      );
     }
     if (id === 'audio') {
       return (
-        <AudioNavMenu
-          destination={destination}
-          activeSoundTab={soundTab}
-          catalog={catalog.catalog}
-          failed={catalog.failed}
-          onSelect={(next, nextSoundTab, source) => {
-            reportCreativeClick(trackingPage, 'creative_nav', source === 'model' ? 'select_model' : 'select_scene', {
-              navTarget: 'audio',
-              inOverflow: false,
-              ...destinationTarget(next),
-            });
-            navigateAndClose(() => (onNavigateSound ? onNavigateSound(next, nextSoundTab) : onNavigate(next)));
-          }}
-        />
+        <FlyoutErrorBoundary key="audio">
+          <Suspense fallback={null}>
+            <LazyAudioNavMenu
+              destination={destination}
+              activeSoundTab={soundTab}
+              catalog={catalog.catalog}
+              failed={catalog.failed}
+              onSelect={(next, nextSoundTab, source) => {
+                reportCreativeClick(trackingPage, 'creative_nav', source === 'model' ? 'select_model' : 'select_scene', {
+                  navTarget: 'audio',
+                  inOverflow: false,
+                  ...destinationTarget(next),
+                });
+                navigateAndClose(() => (onNavigateSound ? onNavigateSound(next, nextSoundTab) : onNavigate(next)));
+              }}
+            />
+            <FlyoutReadyFocus hostRef={flyoutRef} keyboardRef={openedByKeyboardRef} />
+          </Suspense>
+        </FlyoutErrorBoundary>
       );
     }
     if (id === 'studios') {
@@ -726,7 +811,7 @@ export function AppSidebar({
         <div className="om-sidebar-studios-panel">
           <h2>{t('Studios')}</h2>
           <div className="om-sidebar-studios-grid">
-            {orderedStudios.map((studio, index) => {
+            {orderedStudios.map(studio => {
               const active = isStudioActive(studio);
               const badge = 'navBadge' in studio && studio.navBadge !== 'Coming soon' ? studio.navBadge : undefined;
               const preloadTarget = studio.surface === 'techniques' ? 'skills' : studio.id;
@@ -754,45 +839,11 @@ export function AppSidebar({
                       </span>
                     )}
                   </Button>
-                  {index === 2 && hasWorkflows && (
-                    <Button
-                      variant="plain"
-                      type="button"
-                      className="om-nav-item om-sidebar-studio-card"
-                      aria-current={scenarioActive ? 'page' : undefined}
-                      onPointerEnter={() => prefetchStudioTarget('workflows')}
-                      onFocus={() => prefetchStudioTarget('workflows')}
-                      onClick={() => {
-                        reportCreativeClick(trackingPage, 'creative_nav', 'nav_studio', { navTarget: 'workflows', inOverflow: false });
-                        navigateAndClose(() => onOpenScenarioHub?.());
-                      }}
-                    >
-                      <span className="om-studio-heading-icon" data-tone="video" aria-hidden="true">
-                        <RemixIcon name="route-line" size={16} />
-                      </span>
-                      <span className="om-sidebar-studio-name">{t('Workflows')}</span>
-                    </Button>
-                  )}
                 </div>
               );
             })}
           </div>
         </div>
-      );
-    }
-    if (id === 'workflows' && onOpenScenario && onOpenScenarioHub) {
-      return (
-        <ScenarioMegaMenu
-          activeScenarioId={scenarioActive ?? null}
-          onSelect={(scenarioId, runId) => {
-            reportCreativeClick(trackingPage, 'creative_nav', 'select_scene', { navTarget: 'workflows', inOverflow: false, studio: scenarioId });
-            navigateAndClose(() => onOpenScenario(scenarioId, runId));
-          }}
-          onOpenHub={() => {
-            reportCreativeClick(trackingPage, 'creative_nav', 'nav_studio', { navTarget: 'workflows', inOverflow: false });
-            navigateAndClose(() => onOpenScenarioHub());
-          }}
-        />
       );
     }
     if (id === 'mcp') {
@@ -827,7 +878,6 @@ export function AppSidebar({
     video: { label: `${t(mediaLabels.video)} · ${t('Scenes')}`, className: 'om-creative-menu om-creative-mega om-creative-menu-video' },
     audio: { label: `${t(mediaLabels.audio)} · ${t('Scenes')}`, className: 'om-creative-menu om-creative-mega om-creative-menu-audio' },
     studios: { label: t('Studios'), className: 'om-sidebar-studios-flyout' },
-    workflows: { label: `${t('Workflows')} · ${t('Topics, campaigns and roles')}`, className: 'om-creative-menu om-creative-mega om-creative-menu-workflows' },
     mcp: { label: 'Generate with Open Design MCP', className: 'om-creative-client-menu' },
   };
 
@@ -884,7 +934,7 @@ export function AppSidebar({
           </Button>
         </Tooltip>
         <div className="om-app-sidebar-head-actions">
-          <WorkspaceSearch
+          <WorkspaceSearchTrigger
             onSkill={onSkill}
             destination={destination}
             onLibrary={openAssets}
@@ -1055,6 +1105,7 @@ export function AppSidebar({
                       aria-label={menuLabel}
                       aria-expanded={expanded}
                       aria-controls={expanded ? `om-sidebar-flyout-${kind}` : undefined}
+                      onFocus={() => preloadSidebarFlyoutMenu(kind)}
                       onClick={event => toggleFlyoutClick(kind, event.currentTarget.parentElement, event.currentTarget, event.detail === 0)}
                     >
                       <RemixIcon name="arrow-right-s-line" size={14} />
@@ -1145,7 +1196,7 @@ export function AppSidebar({
 
             {studiosExpanded && (
               <div className="om-app-sidebar-sublist">
-                {orderedStudios.map((studio, index) => {
+                {orderedStudios.map(studio => {
                   const active = isStudioActive(studio);
                   const badge = 'navBadge' in studio && studio.navBadge !== 'Coming soon' ? studio.navBadge : undefined;
                   const preloadTarget = studio.surface === 'techniques' ? 'skills' : studio.id;
@@ -1177,47 +1228,6 @@ export function AppSidebar({
                           </span>
                         )}
                       </Button>
-
-                      {index === 2 && hasWorkflows && (
-                        <div
-                          className="om-app-sidebar-split"
-                          data-active={Boolean(scenarioActive) || undefined}
-                          data-open={openFlyout === 'workflows' || undefined}
-                          onPointerEnter={event => scheduleOpenFlyout('workflows', event.currentTarget)}
-                        >
-                          <Button
-                            variant="plain"
-                            type="button"
-                            className="om-app-sidebar-item om-app-sidebar-subitem om-app-sidebar-split-main"
-                            data-active={Boolean(scenarioActive) || undefined}
-                            aria-current={scenarioActive ? 'page' : undefined}
-                            onPointerEnter={() => prefetchStudioTarget('workflows')}
-                            onFocus={() => prefetchStudioTarget('workflows')}
-                            onClick={() => {
-                              reportCreativeClick(trackingPage, 'creative_nav', 'nav_studio', { navTarget: 'workflows', inOverflow: false });
-                              navigateAndClose(() => onOpenScenarioHub?.());
-                            }}
-                          >
-                            <span className="om-app-sidebar-item-icon" aria-hidden="true">
-                              <RemixIcon name="route-line" size={15} />
-                            </span>
-                            <span className="om-app-sidebar-item-label">{t('Workflows')}</span>
-                          </Button>
-                          {!inDrawer && (
-                            <Button
-                              variant="plain"
-                              type="button"
-                              className="om-app-sidebar-split-trigger"
-                              aria-label={`${t('Workflows')} · ${t('Topics, campaigns and roles')}`}
-                              aria-expanded={openFlyout === 'workflows'}
-                              aria-controls={openFlyout === 'workflows' ? 'om-sidebar-flyout-workflows' : undefined}
-                              onClick={event => toggleFlyoutClick('workflows', event.currentTarget.parentElement, event.currentTarget, event.detail === 0)}
-                            >
-                              <RemixIcon name="arrow-right-s-line" size={14} />
-                            </Button>
-                          )}
-                        </div>
-                      )}
                     </div>
                   );
                 })}
@@ -1286,6 +1296,9 @@ export function AppSidebar({
           <PricingEntry trackingPage={trackingPage} layout="sidebar" />
         </div>
       )}
+      <div className="om-app-sidebar-update" onPointerEnter={() => scheduleCloseFlyout(70)}>
+        <SourceUpdateNotice layout="sidebar" onNotify={onNotify} />
+      </div>
       <div className="om-app-sidebar-foot" onPointerEnter={() => scheduleCloseFlyout(70)}>
         <div className="om-app-sidebar-foot-account">
           <ApplicationAccountMenu
@@ -1296,7 +1309,6 @@ export function AppSidebar({
           />
         </div>
         <div className="om-app-sidebar-links">
-          <SourceUpdateNotice onNotify={onNotify} />
           <CommunityLink />
           <GitHubLink />
         </div>
@@ -1397,7 +1409,7 @@ export function AppCollapsedTopBar({
                 icon={<RemixIcon name="edit-line" size={16} />}
               />
             </Tooltip>
-            <WorkspaceSearch
+            <WorkspaceSearchTrigger
               onSkill={onSkill}
               destination={destination}
               onLibrary={openAssets}

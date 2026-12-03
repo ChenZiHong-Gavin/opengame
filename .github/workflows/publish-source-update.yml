@@ -1,0 +1,60 @@
+name: Publish source update manifest and prebuilt Studio bundle
+run-name: Source update artifacts · ${{ github.sha }}
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    # Periodic heartbeat keeps latest.json publishedAt fresh on quiet days while reusing immutable bundles.
+    - cron: '0 */6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: source-update-artifacts-main
+  cancel-in-progress: true
+
+jobs:
+  publish:
+    if: github.repository == 'nexu-io/opengame' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Checkout trusted main source without LFS media
+        uses: actions/checkout@v6.0.2
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 100
+          lfs: false
+          persist-credentials: false
+
+      - name: Setup pinned Node
+        uses: actions/setup-node@v6
+        with:
+          node-version: '26.11.1'
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - name: Check whether prebuilt Studio bundle already exists on CDN
+        id: bundle
+        run: node .github/scripts/publish-source-update.mjs --check-bundle
+
+      - name: Install locked dependencies when Studio inputs changed
+        if: steps.bundle.outputs.bundle_exists != 'true'
+        run: npm ci --no-audit --no-fund
+
+      - name: Build Studio outputs when inputs changed
+        if: steps.bundle.outputs.bundle_exists != 'true'
+        run: npm run build:studio
+
+      - name: Publish manifest, prebuilt Studio bundle, and incremental git bundle
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.OPENGAME_R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.OPENGAME_R2_SECRET_ACCESS_KEY }}
+          AWS_EC2_METADATA_DISABLED: 'true'
+          AWS_PAGER: ''
+          MOTION_R2_ENDPOINT: ${{ vars.OPENGAME_R2_ENDPOINT }}
+          MOTION_R2_BUCKET: ${{ vars.OPENGAME_R2_BUCKET }}
+        run: node .github/scripts/publish-source-update.mjs --publish

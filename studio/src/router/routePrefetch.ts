@@ -2,14 +2,19 @@ import { prefetchDesignScene } from '../design/designClient';
 import { prefetchAssetHistory, prefetchAssetList } from '../motion/assetClient';
 import { prefetchGateway } from '../motion/gatewayClient';
 import { prefetchIntegrationInfo } from '../motion/useIntegrationInfo';
-import { prefetchScenarioHub } from '../scenario/scenarioClient';
 import { prefetchSuperAgentWorkspace } from '../super-agent/superAgentClient';
 import { isClientCacheEnabled } from '../utils/clientCacheMode';
-import { preloadStudioRoute, preloadWorkspacePage, type LazyPageKey } from './lazyPages';
+import { preloadStudioRoute } from './lazyPages';
 
 function shouldSkipPrefetch(): boolean {
-  const connection = (navigator as Navigator & { connection?: { saveData?: boolean } }).connection;
+  const connection = (navigator as Navigator & { connection?: { saveData?: boolean; effectiveType?: string } }).connection;
   return Boolean(connection?.saveData);
+}
+
+function shouldSkipIdleWarmup(): boolean {
+  const connection = (navigator as Navigator & { connection?: { saveData?: boolean; effectiveType?: string } }).connection;
+  if (connection?.saveData) return true;
+  return connection?.effectiveType === 'slow-2g' || connection?.effectiveType === '2g' || connection?.effectiveType === '3g';
 }
 
 /** Preloads both the route JS chunk and initial data required for a top-bar studio/surface. */
@@ -36,7 +41,7 @@ export function prefetchStudioTarget(target: string): void {
     return;
   }
   if (target === 'workflows') {
-    prefetchScenarioHub();
+    void import('../scenario/scenarioClient').then(mod => mod.prefetchScenarioHub()).catch(() => {});
     return;
   }
   if (target === 'mcp') {
@@ -62,20 +67,16 @@ export function prefetchStudioTarget(target: string): void {
   }
 }
 
-const IDLE_WARMUP_CHUNKS: readonly LazyPageKey[] = [
-  'creative',
-  'agent',
-  'scenarioHub',
-  'design',
-  'mcp',
-  'motion',
-  'cinema',
-  'explore',
-];
+const IDLE_WARMUP_DELAY_AFTER_LOAD_MS = 4000;
 
-/** Staggered post-LCP idle warmer that primes route chunks and core metadata one step per idle slice. */
+/**
+ * Post-load idle metadata warmer.
+ * Route JS/CSS chunks are intentionally warmed on sidebar hover/focus intent
+ * (`prefetchStudioTarget`) rather than eagerly imported at startup, avoiding
+ * 1+ MB bandwidth contention and unrelated stylesheet injections during LCP.
+ */
 export function scheduleIdleRouteWarmup(): () => void {
-  if (typeof window === 'undefined' || !isClientCacheEnabled() || shouldSkipPrefetch()) {
+  if (typeof window === 'undefined' || !isClientCacheEnabled() || shouldSkipIdleWarmup()) {
     return () => {};
   }
 
@@ -85,7 +86,6 @@ export function scheduleIdleRouteWarmup(): () => void {
   let stepIdle: number | undefined;
 
   const tasks: Array<() => void> = [
-    ...IDLE_WARMUP_CHUNKS.map(key => () => preloadWorkspacePage(key)),
     () => prefetchGateway(),
     () => prefetchIntegrationInfo(),
   ];
@@ -103,22 +103,33 @@ export function scheduleIdleRouteWarmup(): () => void {
       stepIdle = window.requestIdleCallback(() => {
         stepIdle = undefined;
         runNext();
-      }, { timeout: 1500 });
+      }, { timeout: 2000 });
     } else {
       stepTimeout = window.setTimeout(() => {
         stepTimeout = undefined;
         runNext();
-      }, 250);
+      }, 300);
     }
   };
 
-  initialTimer = window.setTimeout(() => {
-    initialTimer = undefined;
-    scheduleStep();
-  }, 1000);
+  const armTimer = () => {
+    if (cancelled) return;
+    initialTimer = window.setTimeout(() => {
+      initialTimer = undefined;
+      scheduleStep();
+    }, IDLE_WARMUP_DELAY_AFTER_LOAD_MS);
+  };
+
+  const onLoad = () => armTimer();
+  if (document.readyState === 'complete') {
+    armTimer();
+  } else {
+    window.addEventListener('load', onLoad, { once: true });
+  }
 
   return () => {
     cancelled = true;
+    window.removeEventListener('load', onLoad);
     if (initialTimer !== undefined) window.clearTimeout(initialTimer);
     if (stepTimeout !== undefined) window.clearTimeout(stepTimeout);
     if (stepIdle !== undefined && typeof window.cancelIdleCallback === 'function') {

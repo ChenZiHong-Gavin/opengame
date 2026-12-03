@@ -75,16 +75,17 @@ export function parseMagi2ModalDescription(text: string): Magi2ModalDescSegment[
 }
 
 /**
- * OpenGame A/B test (2026-12-01): OpenGame no longer shows the MAGI-2 video benefit, which does not match
- * game creators. Each OpenGame device is assigned once to one of two game-oriented benefits; OpenMotion keeps
- * the MAGI-2 modal. Each arm has its own hook_id, so modal views, closes, claims and payments
- * stay separable from each other and from the top Black Friday banner (`bf_banner`). Checkout keeps the
- * AMR-registered `od_entry_source=bf_banner`; payments split by arm through the claim click's `entry_id`.
+ * OpenGame shows a game-oriented benefit instead of the MAGI-2 video benefit; OpenMotion keeps the MAGI-2 modal.
+ * The 2026-12-01 A/B test (image_unlimited vs annual_discount) ended on 2026-12-02: the image arm had about twice
+ * the claim rate, so every OpenGame device now gets `image_unlimited`. The arm keeps its own hook_id
+ * (`bf_modal_image`) so its views, closes and claims stay continuous with the test data and separable from the
+ * top Black Friday banner (`bf_banner`). Checkout keeps the AMR-registered `od_entry_source=bf_banner`.
+ * `annual_discount` stays reachable only through the `bf_modal_variant` preview URL.
  */
 export const OPENGAME_MODAL_VARIANTS = ['image_unlimited', 'annual_discount'] as const;
 export type OpenGameModalVariant = (typeof OPENGAME_MODAL_VARIANTS)[number];
 export type Magi2ModalArm = 'magi2' | OpenGameModalVariant;
-export const OPENGAME_MODAL_VARIANT_STORAGE_NAME = 'od_og_bf_modal_variant';
+export const OPENGAME_MODAL_DEFAULT_VARIANT: OpenGameModalVariant = 'image_unlimited';
 export const OPENGAME_MODAL_VARIANT_PARAM = 'bf_modal_variant';
 
 const MODAL_ARM_HOOK_IDS: Record<Magi2ModalArm, EntitlementHookId> = {
@@ -101,10 +102,8 @@ function parseOpenGameModalVariant(value: unknown): OpenGameModalVariant | undef
   return (OPENGAME_MODAL_VARIANTS as readonly unknown[]).includes(value) ? (value as OpenGameModalVariant) : undefined;
 }
 
-/** Sticky 50/50 assignment per browser profile; a preview URL may pin an arm without persisting it. */
-export function readOpenGameModalVariant(
-  options?: { search?: string; storage?: Pick<Storage, 'getItem' | 'setItem'> | null; random?: () => number },
-): OpenGameModalVariant {
+/** Every OpenGame device gets the winning arm; a preview URL may pin either arm for QA. */
+export function readOpenGameModalVariant(options?: { search?: string }): OpenGameModalVariant {
   try {
     const raw = options?.search ?? (typeof window !== 'undefined' ? window.location.search : '');
     const forced = parseOpenGameModalVariant(new URLSearchParams(raw).get(OPENGAME_MODAL_VARIANT_PARAM));
@@ -112,25 +111,7 @@ export function readOpenGameModalVariant(
   } catch {
     // Ignore malformed search strings.
   }
-  let storage: Pick<Storage, 'getItem' | 'setItem'> | null = null;
-  try {
-    storage = options?.storage !== undefined ? options.storage : typeof window !== 'undefined' ? window.localStorage : null;
-  } catch {
-    storage = null;
-  }
-  try {
-    const stored = parseOpenGameModalVariant(storage?.getItem(OPENGAME_MODAL_VARIANT_STORAGE_NAME));
-    if (stored) return stored;
-  } catch {
-    // Ignore storage unavailability.
-  }
-  const assigned: OpenGameModalVariant = (options?.random ?? Math.random)() < 0.5 ? 'image_unlimited' : 'annual_discount';
-  try {
-    storage?.setItem(OPENGAME_MODAL_VARIANT_STORAGE_NAME, assigned);
-  } catch {
-    // Without storage the arm stays fixed for this mounted modal only.
-  }
-  return assigned;
+  return OPENGAME_MODAL_DEFAULT_VARIANT;
 }
 
 export function resolveMagi2ModalArm(productId: ProductId = currentProductId(), search?: string): Magi2ModalArm {

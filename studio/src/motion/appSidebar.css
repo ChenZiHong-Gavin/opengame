@@ -328,6 +328,16 @@
   background: var(--motion-panel);
 }
 
+.om-app-sidebar-update {
+  flex-shrink: 0;
+  padding: var(--motion-space-6) var(--motion-space-8) var(--motion-space-2);
+  background: var(--motion-panel);
+}
+
+.om-app-sidebar-update:empty {
+  display: none;
+}
+
 .om-app-sidebar-foot {
   flex-shrink: 0;
   height: 44px;

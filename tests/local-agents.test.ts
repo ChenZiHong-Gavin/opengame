@@ -206,6 +206,21 @@ test('extractAcpModels prefers configOptions, derives per-model reasoning and di
   assert.deepEqual(vibe, [{ id: 'devstral-2', label: 'Devstral 2', source: 'cli', reasoning: ['off', 'high'] }]);
 });
 
+test('DeepSeek ACP discovery preserves separate routes for the same display model', () => {
+  const options = [{
+    id: 'model', category: 'model', options: [
+      { group: 'DeepSeek API', options: [{ value: '["deepseek-official","deepseek-flash"]', name: 'DeepSeek Flash' }] },
+      { group: 'DeepSeek Account', options: [{ value: '["deepseek-account","deepseek-flash"]', name: 'DeepSeek Flash' }] },
+      { value: '["bad/provider","deepseek-flash"]', name: 'Invalid route' },
+    ],
+  }];
+  assert.deepEqual(extractAcpModels(options, undefined, true), [
+    { id: 'deepseek-official/deepseek-flash', label: 'DeepSeek Flash (deepseek-official)', source: 'cli' },
+    { id: 'deepseek-account/deepseek-flash', label: 'DeepSeek Flash (deepseek-account)', source: 'cli' },
+  ]);
+  assert.deepEqual(extractAcpModels(options, undefined), []);
+});
+
 test('Agent defaults persist outside the checkout and selected model reaches the scoped terminal command', async t => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'motion-agent-test-')); t.after(() => rm(root, { recursive: true, force: true }));
   let signedIn = true, launches = 0;

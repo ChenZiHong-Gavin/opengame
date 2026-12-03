@@ -37,8 +37,8 @@ import {
   seedCachedSuperAgentChat,
 } from '../super-agent/superAgentClient';
 import { setClientCacheOverrideForTest } from '../utils/clientCacheMode';
-import { preloadStudioRoute } from './lazyPages';
-import { prefetchStudioTarget } from './routePrefetch';
+import { preloadStudioRoute, preloadWorkspacePage } from './lazyPages';
+import { prefetchStudioTarget, scheduleIdleRouteWarmup } from './routePrefetch';
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -410,5 +410,33 @@ describe('top-bar & chat tab prefetch caches', () => {
     await flushMicrotasks();
 
     expect(fetchMock.mock.calls.length).toBe(callsBeforeSaveData);
+  });
+
+  it('defers idle warmup until after load and avoids preloading unrelated route chunks', async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('/models/capabilities')) return jsonResponse(sampleStatus);
+      if (url.includes('/models?')) return jsonResponse({ models: sampleModels, nextOffset: null });
+      if (url.includes('/integration')) return jsonResponse(sampleIntegration);
+      return jsonResponse({});
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const originalReadyState = Object.getOwnPropertyDescriptor(document, 'readyState');
+    Object.defineProperty(document, 'readyState', { configurable: true, get: () => 'complete' });
+
+    const cancel = scheduleIdleRouteWarmup();
+    try {
+      await vi.advanceTimersByTimeAsync(1500);
+      expect(fetchMock).not.toHaveBeenCalled();
+
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(fetchMock.mock.calls.some(([u]) => String(u).includes('/models/capabilities'))).toBe(true);
+      expect(preloadWorkspacePage).not.toHaveBeenCalled();
+    } finally {
+      cancel();
+      if (originalReadyState) Object.defineProperty(document, 'readyState', originalReadyState);
+      vi.useRealTimers();
+    }
   });
 });

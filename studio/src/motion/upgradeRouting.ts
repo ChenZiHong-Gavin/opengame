@@ -1,28 +1,40 @@
 import type { MouseEvent } from 'react';
-import { campaignPlansAttribution, type CampaignEntrySource, type CampaignPricingContext } from './campaignAttribution';
+import { campaignPlansAttribution, pricingLinkTargetProps, type CampaignEntrySource, type CampaignPricingContext } from './campaignAttribution';
 import { gatewayRequest } from './gatewayClient';
-import { getMotionSignedIn } from './trackingContext';
+import { UPGRADE_PLANS_OPENED_EVENT, getMotionSignedIn, setMotionSignedIn, type UpgradePlansOpenedDetail } from './trackingContext';
+import { notifyProvidersChanged } from './useProviderDirectory';
 import { openExternalUrl } from '../utils/platformHost';
+import type { AccountSummary } from '../../../shared/provider-directory';
 import type { EntitlementHookId } from '../../../tracking/events.ts';
 import type { MonetizationModality } from '../../../shared/product-identity';
 
-/** Where an upgrade click lands, reported as `destination` on the click. */
-export type UpgradeDestination = 'amr_plans' | 'landing_pricing';
+/**
+ * Where an upgrade click lands, reported as `destination` on the click. `sign_in` is a guest whose click started the
+ * local sign-in; the console plans dialog opens by itself once that sign-in finishes.
+ */
+export type UpgradeDestination = 'amr_plans' | 'landing_pricing' | 'sign_in';
 
-/** A signed-in account goes to the console plans dialog; a guest, or an account not known yet, to public Pricing. */
+type PlansAttribution = { hookId: EntitlementHookId; entryId: string; studioId?: string; modality?: MonetizationModality };
+
+const SIGN_IN_POLL_MS = 1500;
+// Longer than the connector keeps a browser authorization open, so the account's own end state stops the wait.
+const SIGN_IN_TIMEOUT_MS = 20 * 60_000;
+// One pending "sign in, then plans" at a time: a newer upgrade click replaces the one still waiting.
+let pendingSignIn = 0;
+/** Test-only: forget a sign-in that is still waiting to open the plans dialog. */
+export function resetPendingUpgradeSignIn() { pendingSignIn++; }
+
+/** A signed-in account goes to the console plans dialog; a guest, or an account not known yet, signs in first. */
 export function upgradeDestination(): UpgradeDestination {
-  return getMotionSignedIn() === true ? 'amr_plans' : 'landing_pricing';
+  return getMotionSignedIn() === true ? 'amr_plans' : 'sign_in';
 }
 
 /**
  * Opens the console plans dialog for a signed-in account through the local service, the same way Settings › Upgrade
  * does: the system browser that holds the OpenDesign session, with a one-time account intent when available.
+ * `hookId` becomes `od_entry_source`.
  */
-export async function openPlansDialog(source: CampaignEntrySource, entryId: string, context?: Pick<CampaignPricingContext, 'studioId' | 'modality'>) {
-  return openPlansDialogWith(campaignPlansAttribution(source, entryId, context));
-}
-/** Same, for an entry that is not a Pricing link source: `hookId` becomes `od_entry_source`. */
-export async function openPlansDialogWith(attribution: { hookId: EntitlementHookId; entryId: string; studioId?: string; modality?: MonetizationModality }) {
+export async function openPlansDialogWith(attribution: PlansAttribution) {
   const { url, opened } = await gatewayRequest<{ url: string; opened: boolean }>('settings/account/subscription', 'POST', attribution);
   if (opened) return;
   // Through the host (system browser in the desktop app, a new tab otherwise); never navigate the editor itself.
@@ -30,11 +42,88 @@ export async function openPlansDialogWith(attribution: { hookId: EntitlementHook
 }
 
 /**
- * Click handler step for an upgrade link whose `href` is the Pricing page. Signed in, it cancels the Pricing navigation
- * and opens the plans dialog instead, so the account does not pick a plan on Pricing and subscribe again; if the
- * service cannot open it, the Pricing link opens as before. A guest keeps the Pricing link. Call it after the link's
- * `href` is final for this click. `report` receives where the click actually landed: at once for a guest, and once the
- * request settles for a signed-in account (`landing_pricing` when it fell back to Pricing).
+ * Opens the Pricing link a cancelled click would have opened. In a top-level browser tab that link navigates the tab
+ * itself, which still works after the click's activation has expired (a late `window.open` would be blocked as a
+ * popup); the desktop app and embedded frames open it through the host.
+ */
+async function openPricingFallback(pricingHref: string) {
+  if (pricingLinkTargetProps().target) return openExternalUrl(pricingHref);
+  window.location.assign(pricingHref);
+}
+
+function announceAccount() {
+  notifyProvidersChanged();
+  window.dispatchEvent(new Event('motion:account-changed'));
+}
+
+/** Waits for the browser sign-in this click started, then opens the plans dialog with the click's attribution. */
+async function openPlansAfterSignIn(run: number, attribution: PlansAttribution, pricingHref: string) {
+  const deadline = Date.now() + SIGN_IN_TIMEOUT_MS;
+  let reopened = false;
+  while (run === pendingSignIn && Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, SIGN_IN_POLL_MS));
+    if (run !== pendingSignIn) return;
+    let summary: AccountSummary;
+    try { summary = await gatewayRequest<AccountSummary>('settings/account'); } catch { continue; }
+    if (run !== pendingSignIn) return;
+    if (summary.state === 'signed-in') {
+      pendingSignIn++;
+      setMotionSignedIn(true);
+      announceAccount();
+      // The upgrade must land somewhere: Pricing when the dialog cannot open.
+      await openPlansDialogWith(attribution).catch(() => openPricingFallback(pricingHref)).catch(() => {});
+      // The return from the sign-in page already spent the entry's checkout-return refresh. Arm it again only now
+      // that the page is open, so a return to Studio before then cannot spend it a second time.
+      window.dispatchEvent(new CustomEvent<UpgradePlansOpenedDetail>(UPGRADE_PLANS_OPENED_EVENT, {
+        detail: { hookId: attribution.hookId, entryId: attribution.entryId, studioId: attribution.studioId },
+      }));
+      return;
+    }
+    // Cancelled or failed: the header and Settings › Account show why. Nothing opens behind the visitor's back.
+    if (summary.state !== 'authorizing') { pendingSignIn++; announceAccount(); return; }
+    if (!reopened && summary.browserOpened === false && summary.authorizationUrl) {
+      reopened = true;
+      void openExternalUrl(summary.authorizationUrl).catch(() => {});
+    }
+  }
+}
+
+/**
+ * An upgrade click from an account the app does not know to be signed in. Reads the account now (the app's own state
+ * can lag a sign-in that just finished): signed in, it opens the plans dialog; otherwise it starts the local sign-in
+ * with the click's attribution and opens the plans dialog once that sign-in finishes. Rejects when neither
+ * could start, so the caller falls back to public Pricing.
+ */
+async function signInThenOpenPlans(run: number, attribution: PlansAttribution, pricingHref: string): Promise<UpgradeDestination> {
+  let summary = await gatewayRequest<AccountSummary>('settings/account');
+  if (summary.state !== 'signed-in') {
+    if (run !== pendingSignIn) return 'sign_in';
+    summary = await gatewayRequest<AccountSummary>('settings/account/login', 'POST', attribution);
+    announceAccount();
+  }
+  // A newer click took over while this one was reading the account: it opens the dialog, with its own attribution,
+  // and is the only one that reports a plans landing.
+  if (run !== pendingSignIn) return 'sign_in';
+  if (summary.state === 'signed-in') {
+    setMotionSignedIn(true);
+    // The page had not learned of this sign-in: let the header and the provider state catch up.
+    announceAccount();
+    await openPlansDialogWith(attribution);
+    return 'amr_plans';
+  }
+  if (summary.state !== 'authorizing') throw new Error('OpenDesign sign-in did not start');
+  void openPlansAfterSignIn(run, attribution, pricingHref);
+  return 'sign_in';
+}
+
+/**
+ * Click handler step for an upgrade link whose `href` is the Pricing page. It cancels the Pricing navigation and sends
+ * the click to the console plans dialog, so nobody picks a plan on Pricing and has to sign in or subscribe again there.
+ * Signed in, the dialog opens at once. A guest, or an account not known yet, signs in first (the browser sign-in the
+ * header uses) and the dialog opens as soon as that finishes. Public Pricing stays the fallback whenever the local
+ * service cannot do either. Call it after the link's `href` is final for this click. `report` receives where the click
+ * actually landed, once the request settles: `amr_plans`, `sign_in` (sign-in started, plans follow), or
+ * `landing_pricing` when it fell back to Pricing.
  */
 export function routeUpgradeClick(
   event: MouseEvent<HTMLAnchorElement>,
@@ -48,18 +137,20 @@ export function routeUpgradeClick(
   } = {},
 ): void {
   const report = options.report ?? (() => {});
-  if ((options.signedIn ?? getMotionSignedIn()) !== true) {
-    report('landing_pricing');
-    return;
-  }
   const pricingHref = event.currentTarget.href;
   event.preventDefault();
+  const attribution = campaignPlansAttribution(source, entryId, options.context);
+  // Every upgrade click takes over: a sign-in still waiting for an older click no longer opens anything.
+  const run = ++pendingSignIn;
+  const signedIn = (options.signedIn ?? getMotionSignedIn()) === true;
+  const landing: Promise<UpgradeDestination> = signedIn
+    ? openPlansDialogWith(attribution).then(() => 'amr_plans' as const)
+    : signInThenOpenPlans(run, attribution, pricingHref);
   // The click's own navigation was cancelled, so a failure opens the Pricing link through the host instead.
-  void openPlansDialog(source, entryId, options.context).then(
-    () => report('amr_plans'),
-    () => {
-      report('landing_pricing');
-      return openExternalUrl(pricingHref);
-    },
-  );
+  void landing.then(report, () => {
+    // A guest click a newer click replaced opens nothing: the newer one lands the upgrade.
+    if (!signedIn && run !== pendingSignIn) { report('sign_in'); return; }
+    report('landing_pricing');
+    return openPricingFallback(pricingHref);
+  });
 }

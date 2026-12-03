@@ -42,7 +42,14 @@ test('live owners are never evicted, errors release ownership, and unverifiable 
   const lock = path.join(root, 'workspace.lock');
   await assert.rejects(withProcessLock(lock, async () => {
     const before = await readFile(lock, 'utf8');
-    await assert.rejects(withProcessLock(lock, async () => assert.fail('Concurrent owner'), 50), /Timed out/);
+    await assert.rejects(
+      withProcessLock(lock, async () => assert.fail('Concurrent owner'), 50),
+      (err: any) => err instanceof Error
+        && err.code === 'WORKSPACE_LOCK_TIMEOUT'
+        && err.message.includes('Timed out waiting for OpenMotion lock:')
+        && err.message.includes(`PID ${process.pid}`)
+        && /Close or restart/i.test(err.message),
+    );
     assert.equal(await readFile(lock, 'utf8'), before);
     throw new Error('work failed');
   }), /work failed/);
@@ -66,8 +73,50 @@ test('Windows sharing violations are retried during acquisition and release', as
     const owner=JSON.stringify({pid:1234,token:crypto.randomUUID()});
     await fs.writeFile(${JSON.stringify(lock)},owner);
     process.kill=()=>{throw Object.assign(new Error('Cannot inspect process'),{code:'EPERM'});};
-    await assert.rejects(withProcessLock(${JSON.stringify(lock)},async()=>assert.fail('Inaccessible owner evicted'),50),/Timed out/);
+    await assert.rejects(
+      withProcessLock(${JSON.stringify(lock)},async()=>assert.fail('Inaccessible owner evicted'),50),
+      (err)=>err instanceof Error && err.code==='WORKSPACE_LOCK_TIMEOUT' && err.message.includes('PID 1234')
+    );
     assert.equal(await fs.readFile(${JSON.stringify(lock)},'utf8'),owner);
+    // Persistent Windows EBUSY during owner read must obey the 50ms deadline and map to WORKSPACE_LOCK_TIMEOUT (not raw EBUSY after 2s).
+    fs.link=async()=>{ throw Object.assign(new Error('sharing'),{code:'EBUSY'}); };
+    fs.readFile=async()=>{ throw Object.assign(new Error('sharing'),{code:'EBUSY'}); };
+    syncBuiltinESMExports();
+    const t0=Date.now();
+    await assert.rejects(
+      withProcessLock(${JSON.stringify(lock)},async()=>assert.fail('Persistent EBUSY acquired'),50),
+      (err)=>err instanceof Error && err.code==='WORKSPACE_LOCK_TIMEOUT' && !/PID \\d+/.test(err.message)
+    );
+    assert.ok(Date.now()-t0 < 1000, 'persistent Windows EBUSY should respect the 50ms acquisition deadline');
+    // Dead owner reclaimed at deadline must not be named as the current lock holder.
+    fs.link=link; fs.readFile=readFile; fs.unlink=unlink;
+    syncBuiltinESMExports();
+    const deadPid=999999;
+    await fs.writeFile(${JSON.stringify(lock)},JSON.stringify({pid:deadPid,token:crypto.randomUUID()}));
+    process.kill=(pid)=>{ if(pid===deadPid) throw Object.assign(new Error('no such process'),{code:'ESRCH'}); return true; };
+    await assert.rejects(
+      withProcessLock(${JSON.stringify(lock)},async()=>assert.fail('Should time out at 0ms'),0),
+      (err)=>err instanceof Error && err.code==='WORKSPACE_LOCK_TIMEOUT' && !err.message.includes('PID 999999')
+    );
+    // Candidate cleanup EBUSY in finally must not mask WORKSPACE_LOCK_TIMEOUT.
+    const origRm=fs.rm;
+    await fs.writeFile(${JSON.stringify(lock)},owner);
+    process.kill=()=>true;
+    fs.rm=async()=>{ throw Object.assign(new Error('sharing'),{code:'EBUSY'}); };
+    syncBuiltinESMExports();
+    await assert.rejects(
+      withProcessLock(${JSON.stringify(lock)},async()=>assert.fail('Should time out'),30),
+      (err)=>err instanceof Error && err.code==='WORKSPACE_LOCK_TIMEOUT' && err.message.includes('PID 1234')
+    );
+    fs.rm=origRm;
+    syncBuiltinESMExports();
+    // Non-workspace process locks (e.g. catalog.lock) receive PROCESS_LOCK_TIMEOUT, not WORKSPACE_LOCK_TIMEOUT.
+    const catalogLock=${JSON.stringify(path.join(root, 'catalog.lock'))};
+    await fs.writeFile(catalogLock,owner);
+    await assert.rejects(
+      withProcessLock(catalogLock,async()=>assert.fail('Catalog lock acquired'),30),
+      (err)=>err instanceof Error && err.code==='PROCESS_LOCK_TIMEOUT'
+    );
   `);
   await worker.exited;
 });

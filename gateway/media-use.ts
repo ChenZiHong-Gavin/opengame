@@ -8,7 +8,8 @@ import type { GenerateInput, GenerationJob, GatewayStatus, Modality, ProviderSta
 import { cleanBillingUrl, type MonetizationModality } from '../shared/product-identity.ts';
 import type { ProviderSetupEntry } from '../shared/workspace-url.ts';
 import { isMediaProvider, registeredProvider } from '../shared/provider-registry.ts';
-import { gatewayFor, type ModelGateway } from './service.ts';
+import { canAutoRouteCodex } from './connections.ts';
+import { gatewayFor, type CodexCircuitState, type ModelGateway } from './service.ts';
 import { getWorkflow } from '../shared/workflow.ts';
 
 export type McpChannel = 'mcp_stdio' | 'mcp_http';
@@ -36,10 +37,226 @@ type BalanceLowRecord = {
 
 const MAX_BALANCE_LOW_RECORDS = 500;
 const balanceLowRecords = new Map<string, BalanceLowRecord>();
+type CodexUpgradeRecord = BalanceLowRecord & { entryFrom: 'agent_media_upgrade_free' | 'agent_media_upgrade_go' };
+const codexUpgradeRecords = new Map<string, CodexUpgradeRecord>();
+const codexUpgradeInflight = new Map<string, Promise<CodexUpgradeRecord | null>>();
 const BALANCE_LOW_TOPUP_INSTRUCTION = 'Present url to the user as a clickable "Top up or upgrade / 充值或升级" link, then retry after credits recover.';
+const PLUS_UPGRADE_INSTRUCTION = 'Present url to the user as a clickable "Upgrade to Plus / 升级到 Plus" link, then inspect again after payment and continue the original request.';
+
+export async function buildProviderBillingHandoff(
+  store: WorkspaceStore,
+  entry: ProviderSetupEntry | undefined,
+  options: {
+    channel: 'gui' | 'mcp';
+    mcpChannel: McpChannel;
+    studioId?: string;
+    modality?: MonetizationModality;
+    tracking?: OmTracking;
+    host?: HostContext;
+    emitUpgradeLinkResult?: boolean;
+  },
+): Promise<{
+  upgrade?: { url: string; entryId: string; plan: 'plus'; instruction: string };
+  topup?: { url: string; entryId: string; instruction: string };
+  _upgradeLinkResult?: UpgradeLinkResultPayload;
+}> {
+  if (
+    entry !== 'agent_media_upgrade_free'
+    && entry !== 'agent_media_upgrade_go'
+    && entry !== 'agent_media_balance_low'
+  ) {
+    return {};
+  }
+  const gateway = gatewayFor(store, options.tracking);
+  const rootDirectory = (store.workspaceStore ?? store).directory;
+  const telemetryEnabled = telemetryEnabledFor(rootDirectory, options.tracking);
+  const shouldEmit = options.channel !== 'gui' && telemetryEnabled && options.emitUpgradeLinkResult !== false;
+  const studioId = options.studioId ?? 'unknown';
+  const modality: MonetizationModality = options.modality ?? 'all';
+  const hostAgent = options.host?.host_agent ?? 'unknown';
+  const entryId = randomUUID();
+  const linkOptions = {
+    telemetryEnabled,
+    channel: options.mcpChannel,
+    host: hostAgent,
+    touchpoint: entry,
+    studioId,
+    modality,
+  };
+  try {
+    if (entry === 'agent_media_balance_low') {
+      const { url } = await gateway.account.topupLink(entryId, linkOptions);
+      return {
+        topup: { url, entryId, instruction: BALANCE_LOW_TOPUP_INSTRUCTION },
+        ...(shouldEmit ? {
+          _upgradeLinkResult: {
+            entry_from: entry,
+            outcome: 'success' as const,
+            entry_id: entryId,
+            channel: options.mcpChannel,
+            studio_id: studioId,
+            modality,
+          },
+        } : {}),
+      };
+    }
+    const { url } = await gateway.account.upgradeLink(entryId, linkOptions);
+    return {
+      upgrade: { url, entryId, plan: 'plus', instruction: PLUS_UPGRADE_INSTRUCTION },
+      ...(shouldEmit ? {
+        _upgradeLinkResult: {
+          entry_from: entry,
+          outcome: 'success' as const,
+          entry_id: entryId,
+          channel: options.mcpChannel,
+          studio_id: studioId,
+          modality,
+        },
+      } : {}),
+    };
+  } catch {
+    return shouldEmit
+      ? {
+          _upgradeLinkResult: {
+            entry_from: entry,
+            outcome: 'failure' as const,
+            channel: options.mcpChannel,
+            studio_id: studioId,
+            modality,
+          },
+        }
+      : {};
+  }
+}
 
 export function resetBalanceLowRecords() {
   balanceLowRecords.clear();
+  codexUpgradeRecords.clear();
+  codexUpgradeInflight.clear();
+}
+
+export function resetCodexRecoveryRecords() {
+  codexUpgradeRecords.clear();
+  codexUpgradeInflight.clear();
+}
+
+export type CodexRecoveryNotice = {
+  code: 'CODEX_IMAGE_CIRCUIT_OPEN';
+  paused: boolean;
+  message: string;
+  instruction: string;
+  lastFailureCode?: string;
+  cooldownUntil?: number;
+};
+
+export function isCodexCircuitFailedJob(job: GenerationJob): boolean {
+  if (job.state !== 'failed' || job.model.provider !== 'codex') return false;
+  return typeof job.error === 'string' && job.error.startsWith('CODEX_IMAGE_CIRCUIT_OPEN:');
+}
+
+const BREAKER_RELATED_JOB_ERROR_CODES = new Set([
+  'PROVIDER_UNAVAILABLE',
+  'PROVIDER_ERROR',
+  'REMOTE_FAILED',
+  'AUTH_REJECTED',
+  'TIMEOUT',
+  'NETWORK_ERROR',
+  'EMPTY_OUTPUT',
+  'INTERNAL_ERROR',
+]);
+
+function isCodexBreakerRelatedFailure(job: GenerationJob): boolean {
+  if (isCodexCircuitFailedJob(job)) return true;
+  if (job.state !== 'failed' || job.model.provider !== 'codex') return false;
+  if (job.savePending || job.phase === 'save_failed' || job.phase === 'save_unavailable') return false;
+  const rawCode = typeof (job as { errorCode?: unknown }).errorCode === 'string'
+    ? (job as { errorCode: string }).errorCode
+    : typeof job.lastErrorCode === 'string'
+      ? job.lastErrorCode
+      : undefined;
+  return Boolean(rawCode && BREAKER_RELATED_JOB_ERROR_CODES.has(rawCode));
+}
+
+export function buildCodexRecoveryNotice(
+  gateway: ModelGateway,
+  circuit: CodexCircuitState,
+  entry?: ProviderSetupEntry,
+): CodexRecoveryNotice {
+  if (!circuit.open) {
+    return {
+      code: 'CODEX_IMAGE_CIRCUIT_OPEN',
+      paused: false,
+      message: gateway.codexCircuitMessage(circuit),
+      instruction: 'Local Codex image generation cooldown has ended. You can retry image generation, or switch to OpenDesign Plus / another configured image provider in Settings.',
+    };
+  }
+  const instruction = entry === 'agent_media_upgrade_free' || entry === 'agent_media_upgrade_go'
+    ? 'Local Codex image generation is paused due to repeated failures. Recommend upgrading to OpenDesign Plus using the upgrade link, choosing another image provider in Settings, or fixing local Codex and rechecking providers.'
+    : entry === 'agent_media_signed_out'
+      ? 'Local Codex image generation is paused due to repeated failures. Guide the user to sign in to OpenDesign Plus or configure another image provider via settingsHandoff, or fix local Codex and recheck providers.'
+      : 'Local Codex image generation is paused due to repeated failures. Switch to another configured image provider or fix local Codex and recheck providers in Settings.';
+  return {
+    code: 'CODEX_IMAGE_CIRCUIT_OPEN',
+    paused: true,
+    message: gateway.codexCircuitMessage(circuit),
+    instruction,
+    ...(circuit.lastFailureCode ? { lastFailureCode: circuit.lastFailureCode } : {}),
+    ...(circuit.cooldownUntil !== undefined ? { cooldownUntil: circuit.cooldownUntil } : {}),
+  };
+}
+
+export async function codexCircuitRejectionFields(
+  gateway: ModelGateway,
+  options: {
+    channel: 'gui' | 'mcp';
+    host?: HostContext;
+  },
+): Promise<{
+  codexRecovery?: CodexRecoveryNotice;
+  settingsHandoff?: ReturnType<typeof buildMediaSettingsHandoff>;
+}> {
+  if (options.channel === 'gui') return {};
+  const circuit = gateway.codexCircuitStatus();
+  if (!circuit.open) return {};
+  const status = await gateway.status(false, { host: options.host });
+  const entry = resolveMediaSetupEntry(status.providers, {
+    modality: 'image',
+    capabilities: status.capabilities,
+  });
+  return {
+    codexRecovery: buildCodexRecoveryNotice(gateway, circuit, entry),
+    settingsHandoff: buildMediaSettingsHandoff(entry ?? 'agent_providers'),
+  };
+}
+
+export type BusyQueueGuidance = {
+  queueReason: 'server_busy';
+  retryAfterSeconds?: number;
+  hint: string;
+};
+
+/** Additive Agent/MCP guidance when a job is waiting in the bounded server-busy auto-requeue window. */
+export function busyQueueGuidanceForJob(
+  job: Pick<GenerationJob, 'state' | 'phase' | 'nextAttemptAt'>,
+  now = Date.now(),
+  effectiveNextAttemptAt?: number,
+): Partial<BusyQueueGuidance> {
+  if (job.state !== 'queued' || job.phase !== 'queued_busy') return {};
+  const wakeAt = typeof effectiveNextAttemptAt === 'number' && Number.isFinite(effectiveNextAttemptAt)
+    ? effectiveNextAttemptAt
+    : typeof job.nextAttemptAt === 'number' && Number.isFinite(job.nextAttemptAt)
+      ? job.nextAttemptAt
+      : undefined;
+  const remainingMs = wakeAt !== undefined ? Math.max(0, wakeAt - now) : undefined;
+  const retryAfterSeconds = remainingMs !== undefined ? Math.ceil(remainingMs / 1000) : undefined;
+  const waitGuidance = retryAfterSeconds !== undefined && retryAfterSeconds > 0
+    ? `Next automatic retry is scheduled in about ${retryAfterSeconds}s.`
+    : 'The next automatic retry is due shortly.';
+  return {
+    queueReason: 'server_busy',
+    ...(retryAfterSeconds !== undefined ? { retryAfterSeconds } : {}),
+    hint: `The media service is temporarily busy and the gateway is automatically retrying this job in a bounded queue. ${waitGuidance} Wait and poll status again instead of cancelling or submitting a duplicate request.`,
+  };
 }
 
 export function isBalanceLowJob(job: GenerationJob): boolean {
@@ -162,6 +379,150 @@ export async function balanceLowTopupForJob(
   }
 }
 
+export async function codexRecoveryHandoffForJob(
+  gateway: ModelGateway,
+  job: GenerationJob,
+  options: {
+    channel: 'gui' | 'mcp';
+    mcpChannel: McpChannel;
+    studioId: 'motion' | 'assets';
+    directory: string;
+    tracking?: OmTracking;
+    host?: HostContext;
+    emitUpgradeLinkResult?: boolean;
+  },
+): Promise<{
+  codexRecovery?: CodexRecoveryNotice;
+  upgrade?: { url: string; entryId: string; plan: 'plus'; instruction: string };
+  settingsHandoff?: ReturnType<typeof buildMediaSettingsHandoff>;
+  _upgradeLinkResult?: UpgradeLinkResultPayload;
+}> {
+  if (options.channel === 'gui' || job.state !== 'failed' || job.model.provider !== 'codex') return {};
+  const circuit = gateway.codexCircuitStatus();
+  const isCircuitJob = isCodexCircuitFailedJob(job);
+  if (!isCircuitJob && (!circuit.open || !isCodexBreakerRelatedFailure(job))) return {};
+  const status = await gateway.status(false, { host: options.host });
+  const entry = resolveMediaSetupEntry(status.providers, {
+    modality: 'image',
+    capabilities: status.capabilities,
+  });
+  const settingsHandoff = buildMediaSettingsHandoff(entry ?? 'agent_providers');
+  const codexRecovery = buildCodexRecoveryNotice(gateway, circuit, entry);
+  // Once cooldown has ended, return only the historical recovery notice without generating a fresh upgrade handoff.
+  if (!circuit.open || (entry !== 'agent_media_upgrade_free' && entry !== 'agent_media_upgrade_go')) {
+    return { codexRecovery, settingsHandoff };
+  }
+  const telemetryEnabled = telemetryEnabledFor(options.directory, options.tracking);
+  const shouldEmit = telemetryEnabled && options.emitUpgradeLinkResult !== false;
+  const hostAgent = options.host?.host_agent ?? 'unknown';
+  const inflightKey = `${job.id}:${entry}`;
+  const finishWithRecord = (record: CodexUpgradeRecord): {
+    codexRecovery: CodexRecoveryNotice;
+    upgrade: { url: string; entryId: string; plan: 'plus'; instruction: string };
+    settingsHandoff: ReturnType<typeof buildMediaSettingsHandoff>;
+    _upgradeLinkResult?: UpgradeLinkResultPayload;
+  } => {
+    const url = !telemetryEnabled ? cleanBillingUrl('p') : record.url;
+    let upgradeLinkResult: UpgradeLinkResultPayload | undefined;
+    if (shouldEmit && !record.reported) {
+      record.reported = true;
+      upgradeLinkResult = {
+        entry_from: entry,
+        entry_id: record.entryId,
+        outcome: 'success',
+        channel: options.mcpChannel,
+        studio_id: options.studioId,
+        modality: job.modality,
+      };
+    }
+    return {
+      codexRecovery,
+      upgrade: { url, entryId: record.entryId, plan: 'plus', instruction: PLUS_UPGRADE_INSTRUCTION },
+      settingsHandoff,
+      ...(upgradeLinkResult ? { _upgradeLinkResult: upgradeLinkResult } : {}),
+    };
+  };
+  const existing = codexUpgradeRecords.get(job.id);
+  if (existing && existing.entryFrom === entry) {
+    if (!telemetryEnabled || existing.telemetryEnabled) {
+      return finishWithRecord(existing);
+    }
+    // Coalesce concurrent cached-record refreshes (telemetry disabled -> enabled) through the same in-flight lock.
+    const refreshKey = `${inflightKey}:refresh`;
+    let refreshPending = codexUpgradeInflight.get(refreshKey);
+    if (!refreshPending) {
+      refreshPending = (async (): Promise<CodexUpgradeRecord | null> => {
+        try {
+          existing.url = (await gateway.account.upgradeLink(existing.entryId, {
+            telemetryEnabled: true,
+            channel: options.mcpChannel,
+            host: hostAgent,
+            touchpoint: entry,
+            studioId: options.studioId,
+            modality: job.modality,
+          })).url;
+          existing.telemetryEnabled = true;
+          return existing;
+        } catch {
+          return null;
+        } finally {
+          codexUpgradeInflight.delete(refreshKey);
+        }
+      })();
+      codexUpgradeInflight.set(refreshKey, refreshPending);
+    }
+    const refreshed = await refreshPending;
+    return refreshed ? finishWithRecord(refreshed) : { codexRecovery, settingsHandoff };
+  }
+  let pending = codexUpgradeInflight.get(inflightKey);
+  let creator = false;
+  if (!pending) {
+    creator = true;
+    const entryId = randomUUID();
+    // Register the in-flight promise synchronously before awaiting so concurrent status polls
+    // share one entryId and emit at most one _upgradeLinkResult telemetry record.
+    pending = (async (): Promise<CodexUpgradeRecord | null> => {
+      try {
+        const { url } = await gateway.account.upgradeLink(entryId, {
+          telemetryEnabled,
+          channel: options.mcpChannel,
+          host: hostAgent,
+          touchpoint: entry,
+          studioId: options.studioId,
+          modality: job.modality,
+        });
+        if (codexUpgradeRecords.size >= MAX_BALANCE_LOW_RECORDS) {
+          const oldest = codexUpgradeRecords.keys().next().value;
+          if (oldest !== undefined) codexUpgradeRecords.delete(oldest);
+        }
+        const record: CodexUpgradeRecord = { entryId, url, reported: false, telemetryEnabled, entryFrom: entry };
+        codexUpgradeRecords.set(job.id, record);
+        return record;
+      } catch {
+        return null;
+      } finally {
+        codexUpgradeInflight.delete(inflightKey);
+      }
+    })();
+    codexUpgradeInflight.set(inflightKey, pending);
+  }
+  const resolved = await pending;
+  if (resolved) return finishWithRecord(resolved);
+  return {
+    codexRecovery,
+    settingsHandoff,
+    ...(creator && shouldEmit ? {
+      _upgradeLinkResult: {
+        entry_from: entry,
+        outcome: 'failure' as const,
+        channel: options.mcpChannel,
+        studio_id: options.studioId,
+        modality: job.modality,
+      },
+    } : {}),
+  };
+}
+
 type MediaProviderLike = Pick<ProviderState, 'id' | 'available'> & Partial<Pick<ProviderState, 'mediaEntitlement'>>;
 type SetupProviderLike = Pick<ProviderState, 'id' | 'available' | 'configured' | 'verification'>
   & Partial<Pick<ProviderState, 'mediaEntitlement' | 'plan' | 'entitledModelIds'>>;
@@ -218,8 +579,22 @@ export async function mediaUse(
   const referenceSection = (id: string) => registeredProvider(id)?.reference ?? 'compatible';
   if (args.provider !== undefined && !supported(args.provider)) throw new ToolInputError('unsupported media provider', 'provider', 'invalid_enum');
   if (args.action === 'inspect') {
-    const status = await gateway.status(false, { refreshAccount: true });
-    const providers = status.providers.filter(p => supported(p.id) && (isMediaProvider(p.id) || p.configured || p.id === 'account'));
+    const [config, status] = await Promise.all([
+      gateway.config(),
+      gateway.status(false, { refreshAccount: true, host }),
+    ]);
+    const autoCodexAllowed = canAutoRouteCodex(config, host);
+    const providers = status.providers
+      .filter(p => supported(p.id) && (isMediaProvider(p.id) || p.configured || p.id === 'account'))
+      .map(p => (
+        p.id === 'codex' && p.available && !autoCodexAllowed
+          ? {
+              ...p,
+              available: false,
+              reason: 'Local Codex CLI is detected, but automatic cross-host routing is disabled for this host. Sign in to OpenDesign Plus or configure another provider in Settings > Model providers. Only pass model: "codex:image-generation" if the user explicitly asks to use local Codex.',
+            }
+          : p
+      ));
     const modality = typeof args.modality === 'string' && ['image', 'video', 'audio'].includes(args.modality)
       ? args.modality as Modality
       : undefined;
@@ -229,50 +604,27 @@ export async function mediaUse(
       ...(scopeModality === '3d' ? { spatialAvailable: Boolean(args.spatialAvailable) } : {}),
       capabilities: status.capabilities,
     });
-    const telemetryEnabled = telemetryEnabledFor(rootDirectory, tracking);
+    const codexCircuit = gateway.codexCircuitStatus();
+    const codexRecovery = codexCircuit.open ? buildCodexRecoveryNotice(gateway, codexCircuit, entry) : undefined;
     const studioId = args.projectId ? 'motion' : 'unknown';
     const effectiveModality: MonetizationModality = modality ?? 'all';
-    const hostAgent = host?.host_agent ?? 'unknown';
-    let upgrade: { url: string; entryId: string; plan: 'plus'; instruction: string } | undefined;
-    let upgradeLinkResult: UpgradeLinkResultPayload | undefined;
-    if (entry === 'agent_media_upgrade_free' || entry === 'agent_media_upgrade_go') {
-      try {
-        const entryId = randomUUID();
-        const { url } = await gateway.account.upgradeLink(entryId, {
-          telemetryEnabled,
-          channel: mcpChannel,
-          host: hostAgent,
-          touchpoint: entry,
+    const billingHandoff = entry === 'agent_media_upgrade_free' || entry === 'agent_media_upgrade_go'
+      ? await buildProviderBillingHandoff(store, entry, {
+          channel,
+          mcpChannel,
           studioId,
           modality: effectiveModality,
-        });
-        upgrade = { url, entryId, plan: 'plus', instruction: 'Present url to the user as a clickable "Upgrade to Plus / 升级到 Plus" link, then inspect again after payment and continue the original request.' };
-        if (channel !== 'gui' && telemetryEnabled) {
-          upgradeLinkResult = {
-            entry_from: entry,
-            outcome: 'success',
-            entry_id: entryId,
-            channel: mcpChannel,
-            studio_id: studioId,
-            modality: effectiveModality,
-          };
-        }
-      } catch {
-        if (channel !== 'gui' && telemetryEnabled) {
-          upgradeLinkResult = {
-            entry_from: entry,
-            outcome: 'failure',
-            channel: mcpChannel,
-            studio_id: studioId,
-            modality: effectiveModality,
-          };
-        }
-      }
-    }
+          tracking,
+          host,
+          emitUpgradeLinkResult: options?.emitUpgradeLinkResult,
+        })
+      : {};
+    const { upgrade, _upgradeLinkResult: upgradeLinkResult } = billingHandoff;
     return { providers,
       defaults: status.routes,
       settings: 'Open Settings > Model providers > OpenDesign to sign in or upgrade to Plus in place. Save or replace API keys in Model providers.',
       settingsHandoff: buildMediaSettingsHandoff(entry),
+      ...(codexRecovery ? { codexRecovery } : {}),
       ...(upgrade ? { upgrade } : {}),
       // Service metadata crosses the local RPC bridge; MCP (stdio + HTTP) strips and records it once.
       ...(upgradeLinkResult ? { _upgradeLinkResult: upgradeLinkResult } : {}),
@@ -284,7 +636,14 @@ export async function mediaUse(
     return getWorkflow(referenceSection(args.provider), 'media');
   }
   if (args.action === 'models') {
-    const providers = (await gateway.status()).providers.filter(p => supported(p.id) && (!args.provider || p.id === args.provider) && p.available);
+    const [config, status] = await Promise.all([gateway.config(), gateway.status(false, { host })]);
+    const autoCodexAllowed = canAutoRouteCodex(config, host);
+    const providers = status.providers.filter(p =>
+      supported(p.id)
+      && (!args.provider || p.id === args.provider)
+      && p.available
+      && (p.id !== 'codex' || args.provider === 'codex' || autoCodexAllowed),
+    );
     const pages = await Promise.all(providers.map(provider => gateway.listModels({ provider: provider.id, modality: args.modality, refresh: args.refresh, query: args.query, offset: args.offset, limit: args.limit })));
     return { providers: providers.map(p => p.id), catalogs: pages, setupRequired: !providers.length };
   }
@@ -298,7 +657,7 @@ export async function mediaUse(
     }
     const job = await gateway.submit({ projectId: args.projectId, model: `${args.provider}:${args.model}`, modality: args.modality,
       prompt: args.prompt, parameters: args.parameters, mode: args.mode, referenceAsset: args.referenceAsset, idempotencyKey: args.requestId } as GenerateInput, host, { entrySurface: 'mcp_media_use' });
-    return { projectId: job.projectId, job, next: { action: 'status', projectId: job.projectId, jobId: job.id } };
+    return { projectId: job.projectId, job, ...busyQueueGuidanceForJob(job, Date.now(), gateway.effectiveNextAttemptAt(job)), next: { action: 'status', projectId: job.projectId, jobId: job.id } };
   }
   if (args.action === 'status' || args.action === 'cancel' || args.action === 'retry_save' || args.action === 'resume') {
     const job = await gateway.getJob(args.jobId);
@@ -320,7 +679,7 @@ export async function mediaUse(
       host,
       emitUpgradeLinkResult: options?.emitUpgradeLinkResult,
     });
-    return { projectId: job.projectId, job, ...topupFields };
+    return { projectId: job.projectId, job, ...busyQueueGuidanceForJob(job, Date.now(), gateway.effectiveNextAttemptAt(job)), ...topupFields };
   }
   throw new ToolInputError('unsupported media action', 'action', 'invalid_enum');
 }

@@ -2,6 +2,7 @@ import { createContext, Suspense, useCallback, useContext, useMemo, useRef, useS
 import { createPortal } from 'react-dom';
 import { StudioToastViewport } from '../components/StudioToastViewport';
 import { useToast } from '../hooks/useToast';
+import { ensureActiveLocaleNamespaces } from '../i18n/messages';
 import { lazyWithChunkReload } from '../utils/chunkReload';
 import { isStudioSaveErrorAlreadyToasted } from '../utils/studioSaveDiagnostics';
 import { useArtifactViewActive } from './ArtifactViewState';
@@ -10,10 +11,16 @@ import type { MediaPopoverAnchor } from './mediaPopoverPosition';
 import './media-gateway.css';
 
 const ModelSettings = lazyWithChunkReload(() =>
-  import('./ModelSettings').then(m => ({ default: m.ModelSettings })),
+  Promise.all([
+    import('./ModelSettings'),
+    ensureActiveLocaleNamespaces(['settings']).catch(() => {}),
+  ]).then(([m]) => ({ default: m.ModelSettings })),
 );
 const MediaGenerator = lazyWithChunkReload(() =>
-  import('./MediaGenerator').then(m => ({ default: m.MediaGenerator })),
+  Promise.all([
+    import('./MediaGenerator'),
+    ensureActiveLocaleNamespaces(['assets']).catch(() => {}),
+  ]).then(([m]) => ({ default: m.MediaGenerator })),
 );
 
 export type MediaPlacement = { start: number; duration: number; track: number };

@@ -711,8 +711,7 @@ test('upgrade links track one result per stdio and HTTP MCP inspect, excluding W
   const checkUpgrade = (upgrade: { url: string; entryId: string }, expected: { channel: 'mcp_stdio' | 'mcp_http'; host: string; touchpoint: string }) => {
     const parsed = new URL(upgrade.url);
     assert.equal(parsed.origin, 'https://open-design.ai');
-    assert.equal(parsed.pathname, '/cloud/dashboard');
-    assert.equal(parsed.searchParams.get('billing'), 'plan');
+    assert.equal(parsed.pathname, '/pricing/');
     assert.equal(parsed.searchParams.get('od_origin'), PRODUCT_ID);
     assert.equal(parsed.searchParams.get('od_entry_id'), attributedEntryIdFor(PRODUCT_ID, upgrade.entryId));
     assert.equal(parsed.searchParams.get('od_entry_source'), expected.touchpoint);
@@ -853,8 +852,7 @@ for (const plan of ['free', 'go'] as const) {
       assert.equal(value.upgrade.plan, 'plus');
       const parsed = new URL(value.upgrade.url);
       assert.equal(parsed.origin, 'https://open-design.ai');
-      assert.equal(parsed.pathname, '/cloud/dashboard');
-      assert.equal(parsed.searchParams.get('billing'), 'plan');
+      assert.equal(parsed.pathname, '/pricing/');
       assert.equal(parsed.searchParams.get('od_origin'), PRODUCT_ID);
       assert.equal(parsed.searchParams.get('od_entry_id'), attributedEntryIdFor(PRODUCT_ID, value.upgrade.entryId));
       assert.equal(parsed.searchParams.get('od_entry_source'), `agent_media_upgrade_${plan}`);
@@ -1062,6 +1060,11 @@ test('super_agent_turn_result classifies granular failure codes and rejects arbi
   assert.equal(superAgentError('Bridge machine is offline'), 'RUNTIME_UNAVAILABLE');
   assert.equal(superAgentError('Agent network connection failed. Check your network or proxy and try again.'), 'NETWORK_ERROR');
   assert.equal(superAgentError('Agent rejected the selected model. Switch models and try again.'), 'MODEL_ERROR');
+  const unsupportedAccount = 'unexpected status 404 Not Found: Model "deepseek/deepseek-flash" is not supported by the selected account';
+  assert.deepEqual(superAgentErrorAttribution(unsupportedAccount), {
+    error_code: 'MODEL_ERROR', error_domain: 'user_env', error_detail: 'model_account_unsupported',
+  });
+  assert.equal(superAgentErrorSignature(unsupportedAccount), 'http_404');
   assert.equal(superAgentError('Invalid Agent protocol response'), 'PROTOCOL_ERROR');
   assert.equal(superAgentError('Agent process exited unexpectedly (code 1)'), 'PROCESS_EXITED');
   assert.equal(superAgentError('Claude Code exited with status 2'), 'PROCESS_EXITED');
@@ -1380,3 +1383,169 @@ test('PostHog sender, createAppTracking, and session traces stamp validated 7-ch
   });
   assert.equal(traceEvent.properties.app_commit, APP_COMMIT);
 }, false));
+
+test('classifyRenderFailure and classifyRenderErrno classify granular render failure reasons', async () => {
+  const { classifyRenderErrno, classifyRenderFailure } = await import('../shared/render-failure.ts');
+  assert.equal(classifyRenderFailure('Error: ENOSPC: no space left on device, write'), 'disk_full');
+  assert.equal(classifyRenderFailure('Error: EMFILE: too many open files'), 'file_limit');
+  assert.equal(classifyRenderFailure('Error: Target page, context or browser has been closed'), 'transient_browser_error');
+  assert.equal(classifyRenderFailure('TimeoutError: Navigation timeout of 30000 ms exceeded'), 'browser_protocol_timeout');
+  assert.equal(classifyRenderFailure('Uncaught ReferenceError: foo is not defined'), 'page_error');
+  assert.equal(classifyRenderFailure('TypeError: Cannot read properties of undefined (reading "x")'), 'page_error');
+  assert.equal(classifyRenderFailure('ReferenceError: bar is not defined'), 'page_error');
+  assert.equal(classifyRenderFailure('SyntaxError: Unexpected token'), 'page_error');
+  assert.equal(classifyRenderFailure('Composition not found in index.html'), 'composition_error');
+  assert.equal(classifyRenderFailure('Failed to load resource: the server responded with a status of 404 Not Found'), 'asset_missing');
+  assert.equal(classifyRenderFailure('ffmpeg exited with code 1: Conversion failed!'), 'encoder');
+  assert.equal(classifyRenderFailure('Error: EACCES: permission denied, open out.mp4'), 'permission_denied');
+  assert.equal(classifyRenderFailure("browserType.launch: Executable doesn't exist at /chrome"), 'browser_start');
+  assert.equal(classifyRenderFailure('completely novel opaque crash'), 'unclassified');
+
+  assert.equal(classifyRenderErrno('COMMAND_TIMEOUT'), 'command_timeout');
+  assert.equal(classifyRenderErrno('ENOSPC'), 'disk_full');
+  assert.equal(classifyRenderErrno('ENOENT'), 'asset_missing');
+  assert.equal(classifyRenderErrno('EACCES'), 'permission_denied');
+  assert.equal(classifyRenderErrno(undefined), undefined);
+});
+
+test('reconcileInterruptedExport records queued interruption_reason, queue_duration_ms, and verification_exit_code', async () => {
+  const { WorkspaceStore, trackExportResult } = await import('../workspace.ts');
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'og-export-attr-'));
+  try {
+    const store = new WorkspaceStore(dir, 'proj-attr');
+    const tracked: Array<{ event: string; fields: Record<string, unknown> }> = [];
+    const mockTracking = {
+      track(event: string, fields: Record<string, unknown>) {
+        tracked.push({ event, fields });
+      },
+    } as never;
+
+    const now = Date.now();
+    const expiredQueued = {
+      id: '11111111-1111-4111-8111-111111111111',
+      projectId: 'proj-attr',
+      revision: 'rev-1',
+      state: 'pending' as const,
+      stage: 'queued',
+      createdAt: now - 60_000,
+      expiresAt: now - 1_000,
+    };
+    await store.saveJob(expiredQueued);
+
+    const res1 = await store.reconcileInterruptedExport(expiredQueued, mockTracking);
+    assert.equal(res1.reconciled, true);
+    assert.equal(res1.job?.failureCode, 'EXPORT_DEADLINE_EXCEEDED');
+    assert.equal(res1.job?.interruptionReason, 'queued_never_claimed');
+    const ev1 = tracked.find(item => item.event === 'export_result');
+    assert.equal(ev1?.fields.interruption_reason, 'queued_never_claimed');
+    assert.ok(typeof ev1?.fields.queue_duration_ms === 'number' && ev1.fields.queue_duration_ms >= 59_000);
+
+    tracked.length = 0;
+    const activeRunning = {
+      id: '22222222-2222-4222-8222-222222222222',
+      projectId: 'proj-attr',
+      revision: 'rev-2',
+      state: 'running' as const,
+      stage: 'rendering',
+      workerPid: process.pid,
+      createdAt: now - 30_000,
+      claimedAt: now - 29_000,
+      expiresAt: now + 600_000,
+    };
+    const blockedQueued = {
+      id: '33333333-3333-4333-8333-333333333333',
+      projectId: 'proj-attr',
+      revision: 'rev-3',
+      state: 'pending' as const,
+      stage: 'queued',
+      createdAt: now - 50_000,
+      expiresAt: now - 1_000,
+    };
+    await store.saveJob(activeRunning);
+    await store.saveJob(blockedQueued);
+
+    const res2 = await store.reconcileInterruptedExport(blockedQueued, mockTracking);
+    assert.equal(res2.reconciled, true);
+    assert.equal(res2.job?.interruptionReason, 'queued_blocked_by_active_export');
+    const ev2 = tracked.find(item => item.event === 'export_result');
+    assert.equal(ev2?.fields.interruption_reason, 'queued_blocked_by_active_export');
+
+    tracked.length = 0;
+    trackExportResult(mockTracking, {
+      id: '44444444-4444-4444-8444-444444444444',
+      revision: 'rev-4',
+      state: 'failed',
+      createdAt: now - 10_000,
+      claimedAt: now - 9_500,
+      terminalAt: now,
+      expiresAt: now + 60_000,
+      failureStage: 'verification',
+      failureCode: 'EXPORT_VERIFICATION_FAILED',
+      verificationReason: 'process_error',
+      verificationExitCode: 1,
+      terminalSignal: 'SIGKILL',
+      checkCode: 'full-decode',
+    });
+    assert.equal(tracked[0]?.fields.verification_exit_code, 1);
+    assert.equal(tracked[0]?.fields.terminal_signal, 'SIGKILL');
+    assert.ok('interruption_reason' in omEvents.export_result.fields);
+    assert.ok('verification_exit_code' in omEvents.export_result.fields);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('source_update_check_result and source_update_apply_result enforce closed enums and reject raw stderr or paths', () => {
+  assert.deepEqual(omEvents.source_update_check_result.producers, ['mcp', 'worker']);
+  assert.deepEqual(omEvents.source_update_apply_result.producers, ['mcp', 'worker']);
+
+  const validCheck = {
+    trigger: 'studio_notice',
+    status: 'update_available',
+    automatic: true,
+    update_available: true,
+    pending_apply: true,
+    reason: 'none',
+    check_source: 'cdn_manifest',
+    duration_ms: 350,
+    from_commit: 'bdf0223',
+    remote_commit: '3c2e172',
+  };
+  assert.equal(validProperties(omEvents, 'source_update_check_result', validCheck), true);
+  assert.equal(validProperties(omEvents, 'source_update_check_result', { ...validCheck, check_source: 'https://evil.example/latest.json' }), false);
+  assert.equal(validProperties(omEvents, 'source_update_check_result', { ...validCheck, reason: 'checked_out_on_feat/secret-branch' }), false);
+  assert.equal(validProperties(omEvents, 'source_update_check_result', { ...validCheck, error: 'raw git stderr' }), false);
+
+  const validApply = {
+    trigger: 'mcp_background',
+    status: 'deferred_busy',
+    automatic: true,
+    updated: false,
+    rolled_back: false,
+    duration_ms: 1200,
+    fetch_ms: 900,
+    deps_ms: 0,
+    build_ms: 0,
+    from_commit: 'bdf0223',
+    to_commit: 'bdf0223',
+    changed_file_count: 5,
+    dirty_file_count: 0,
+    skill_changed: false,
+    mcp_schema_changed: false,
+    deps_installed: false,
+    studio_rebuilt: false,
+    restarted: false,
+    restart_deferred: true,
+    failure_stage: 'busy',
+    error_kind: 'file_locked',
+    npm_registry_kind: 'npmmirror',
+    fetch_source: 'cdn_bundle',
+    studio_build_source: 'prebuilt_cdn',
+  };
+  assert.equal(validProperties(omEvents, 'source_update_apply_result', validApply), true);
+  assert.equal(validProperties(omEvents, 'source_update_apply_result', { ...validApply, fetch_source: 'https://mirror.example/repo.git' }), false);
+  assert.equal(validProperties(omEvents, 'source_update_apply_result', { ...validApply, studio_build_source: 'custom_zip' }), false);
+  assert.equal(validProperties(omEvents, 'source_update_apply_result', { ...validApply, failure_stage: 'C:\\Users\\secret\\repo' }), false);
+  assert.equal(validProperties(omEvents, 'source_update_apply_result', { ...validApply, error_kind: 'EBUSY unlink node_modules' }), false);
+  assert.equal(validProperties(omEvents, 'source_update_apply_result', { ...validApply, dirty_files: ['secret.txt'] }), false);
+});

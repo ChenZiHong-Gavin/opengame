@@ -460,6 +460,65 @@ describe("Select", () => {
     expect(designInputCalls()).toHaveLength(1);
     expect(trigger.getAttribute("aria-expanded")).toBe("false");
   });
+
+  it("re-commits an already-selected option only when allowReselect is set", async () => {
+    const commits: string[] = [];
+    const host = render(
+      <Select
+        label="Resolution"
+        value="2k"
+        options={[
+          { label: "1K", value: "1k" },
+          { label: "2K · Pro", value: "2k", allowReselect: true },
+        ]}
+        onCommit={(v) => commits.push(v)}
+      />,
+    );
+    const trigger = host.querySelector<HTMLElement>('[role="combobox"]')!;
+    act(() => trigger.click());
+    await settle();
+    const lockedOption = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find(
+      (el) => el.textContent === "2K · Pro",
+    )!;
+    act(() => lockedOption.click());
+    await settle();
+    expect(commits).toEqual(["2k"]);
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+
+    // Keyboard Enter on the highlighted active reselectable item commits once too.
+    act(() => trigger.click());
+    await settle();
+    expect(document.activeElement?.getAttribute("role")).toBe("option");
+    expect(document.activeElement?.textContent).toBe("2K · Pro");
+    fire(document.activeElement!, "keydown", { key: "Enter" });
+    await settle();
+    expect(commits).toEqual(["2k", "2k"]);
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+
+    // Options without allowReselect still ignore same-value reselection.
+    cleanupMounted();
+    const normalCommits: string[] = [];
+    const normalHost = render(
+      <Select
+        label="Quality"
+        value="medium"
+        options={[
+          { label: "low", value: "low" },
+          { label: "medium", value: "medium" },
+        ]}
+        onCommit={(v) => normalCommits.push(v)}
+      />,
+    );
+    const normalTrigger = normalHost.querySelector<HTMLElement>('[role="combobox"]')!;
+    act(() => normalTrigger.click());
+    await settle();
+    const mediumOption = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find(
+      (el) => el.textContent === "medium",
+    )!;
+    act(() => mediumOption.click());
+    await settle();
+    expect(normalCommits).toEqual([]);
+  });
 });
 
 describe("Toggle", () => {

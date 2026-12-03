@@ -39,7 +39,7 @@ export async function resolveAssetPresentation(store: WorkspaceStore, chat: Supe
     const relative = source.path.trim().replace(/\\/g, '/');
     if (!relative || relative.startsWith('/') || /^[a-z][a-z\d+.-]*:/i.test(relative) || relative.split('/').includes('..')) throw new Error('INVALID_FILE_PATH');
     const roots = await resolveBrowsableRoots(store.directory, chat);
-    const file = await openTaskWorkspaceFile(roots, '', relative);
+    const file = await openTaskWorkspaceFile(roots, '', relative, { storeDir: store.directory });
     try {
       const kind = /\.json$/i.test(file.path) ? (await workspaceFileMetadata(file)).previewKind : detectGameAssetPreview(file.path);
       if (!kind) throw new Error('Unsupported workspace asset preview format');

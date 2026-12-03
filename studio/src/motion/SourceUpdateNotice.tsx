@@ -21,6 +21,10 @@ export interface SourceUpdateStatusResponse {
     | 'check_failed';
   checked?: boolean;
   updateAvailable: boolean;
+  pendingApply?: boolean;
+  updating?: boolean;
+  restartRequired?: boolean;
+  runningCommit?: string;
   reason?: string;
   branch?: string;
   currentCommit?: string;
@@ -36,6 +40,7 @@ export interface SourceUpdateApplyResponse {
     | 'non_target_branch'
     | 'dirty_worktree'
     | 'non_fast_forward'
+    | 'deferred_busy'
     | 'up_to_date'
     | 'updated'
     | 'failed_rolled_back'
@@ -75,7 +80,8 @@ function hasPendingSourceUpdate(
   result: SourceUpdateStatusResponse | null | undefined,
 ): result is SourceUpdateStatusResponse {
   if (!result || typeof result !== 'object') return false;
-  if (result.updateAvailable === true) return true;
+  if (result.restartRequired === true || result.updating === true) return true;
+  if (result.updateAvailable === true || result.pendingApply === true) return true;
   if (result.status !== 'skipped_ttl') return false;
   const current = result.currentCommit?.trim();
   const remote = result.remoteCommit?.trim();
@@ -101,16 +107,20 @@ function copyTextFallback(text: string): boolean {
 
 export function SourceUpdateNotice({
   onNotify,
+  layout = 'header',
 }: {
   onNotify?: (message: string, tone?: 'info' | 'error') => void;
+  layout?: 'header' | 'sidebar';
 }) {
   const { t } = useI18n();
   const desktopApp = isDesktopApp();
   const [status, setStatus] = useState<SourceUpdateStatusResponse | null>(null);
   const [dismissedToken, setDismissedToken] = useState<string | null>(() => readDismissedToken());
   const [phase, setPhase] = useState<'idle' | 'applying' | 'applied'>('idle');
+  const [observingBackground, setObservingBackground] = useState(false);
   const [copied, setCopied] = useState(false);
   const copiedTimerRef = useRef<number | null>(null);
+  const sawApplyingRef = useRef(false);
 
   useEffect(() => {
     if (desktopApp) return;
@@ -119,6 +129,21 @@ export function SourceUpdateNotice({
       .then(result => {
         if (!cancelled && hasPendingSourceUpdate(result)) {
           setStatus(result);
+          if (result.restartRequired) {
+            sawApplyingRef.current = false;
+            setPhase('applied');
+            setObservingBackground(false);
+          } else if (result.updating) {
+            sawApplyingRef.current = true;
+            setPhase('applying');
+            setObservingBackground(true);
+          } else {
+            // /api/update/status?automatic=1 schedules the detached updater asynchronously,
+            // so observe follow-up state transitions (updating -> restartRequired / up-to-date).
+            sawApplyingRef.current = false;
+            setPhase('idle');
+            setObservingBackground(true);
+          }
         }
       })
       .catch(() => {
@@ -129,6 +154,108 @@ export function SourceUpdateNotice({
     };
   }, [desktopApp]);
 
+  useEffect(() => {
+    if (desktopApp || !observingBackground) return;
+    let cancelled = false;
+    let timer: number | null = null;
+    const startedAt = Date.now();
+    // Cover the full background apply budget (idle cooldown + 90s fetch + 180s npm ci +
+    // 180s build:studio + rollback) using 5s polls for the first 3 minutes and 10s polls thereafter.
+    const pollBudgetMs = 10 * 60_000;
+    const fastPhaseMs = 3 * 60_000;
+
+    const applyPollResult = (result: SourceUpdateStatusResponse | null | undefined, finalAttempt: boolean): boolean => {
+      if (cancelled) return true;
+      if (result?.restartRequired) {
+        sawApplyingRef.current = false;
+        setStatus(result);
+        setPhase('applied');
+        setObservingBackground(false);
+        return true;
+      }
+      if (result?.updating) {
+        if (finalAttempt) {
+          sawApplyingRef.current = false;
+          setStatus({ ...result, updating: false });
+          setPhase('idle');
+          setObservingBackground(false);
+          return true;
+        }
+        sawApplyingRef.current = true;
+        setStatus(result);
+        setPhase('applying');
+        return false;
+      }
+      if (result && !result.updating) {
+        if (!hasPendingSourceUpdate(result)) {
+          sawApplyingRef.current = false;
+          setStatus(null);
+          setPhase('idle');
+          setObservingBackground(false);
+          return true;
+        }
+        setStatus(result);
+        if (sawApplyingRef.current || finalAttempt) {
+          sawApplyingRef.current = false;
+          setPhase('idle');
+          setObservingBackground(false);
+          return true;
+        }
+        // Still waiting for the detached background worker to acquire the lock or finish.
+        return false;
+      }
+      if (finalAttempt) {
+        sawApplyingRef.current = false;
+        setStatus(prev => (prev ? { ...prev, updating: false } : prev));
+        setPhase('idle');
+        setObservingBackground(false);
+        return true;
+      }
+      return false;
+    };
+
+    const scheduleNext = () => {
+      if (cancelled) return;
+      const elapsed = Date.now() - startedAt;
+      const remaining = pollBudgetMs - elapsed;
+      const finalAttempt = remaining <= 0;
+      const delayMs = finalAttempt
+        ? 0
+        : Math.min(remaining, elapsed < fastPhaseMs ? 5_000 : 10_000);
+      timer = window.setTimeout(() => {
+        timer = null;
+        void gatewayRequest<SourceUpdateStatusResponse>('update/status?automatic=1&poll=1')
+          .then(result => {
+            if (!applyPollResult(result, finalAttempt)) {
+              scheduleNext();
+            }
+          })
+          .catch(() => {
+            if (finalAttempt) {
+              if (!cancelled) {
+                sawApplyingRef.current = false;
+                setStatus(prev => (prev ? { ...prev, updating: false } : prev));
+                setPhase('idle');
+                setObservingBackground(false);
+              }
+            } else {
+              /* Backend may be briefly restarting on the same port; keep polling. */
+              scheduleNext();
+            }
+          });
+      }, delayMs);
+    };
+
+    scheduleNext();
+    return () => {
+      cancelled = true;
+      if (timer !== null) {
+        window.clearTimeout(timer);
+        timer = null;
+      }
+    };
+  }, [desktopApp, observingBackground]);
+
   useEffect(() => () => {
     if (copiedTimerRef.current !== null) {
       window.clearTimeout(copiedTimerRef.current);
@@ -138,12 +265,22 @@ export function SourceUpdateNotice({
 
   const handleApply = useCallback(async () => {
     if (phase !== 'idle') return;
+    sawApplyingRef.current = false;
+    setObservingBackground(false);
     setPhase('applying');
     try {
       const outcome = await gatewayRequest<SourceUpdateApplyResponse>('update/apply', 'POST');
       if (outcome?.updated || outcome?.status === 'up_to_date') {
         setPhase('applied');
         onNotify?.(t('Updated to the latest version. Restart the local server to finish.'), 'info');
+        return;
+      }
+      if (outcome?.status === 'deferred_busy') {
+        setPhase('idle');
+        onNotify?.(
+          t('An active task is still running. Wait for it to finish, then try updating again.'),
+          'info',
+        );
         return;
       }
       setPhase('idle');
@@ -189,12 +326,98 @@ export function SourceUpdateNotice({
 
   if (desktopApp || !hasPendingSourceUpdate(status)) return null;
 
-  const updateToken = status.remoteCommit || 'available';
+  const updateToken = status.restartRequired
+    ? `restart:${status.currentCommit || 'applied'}`
+    : status.remoteCommit || 'available';
   if (phase !== 'applied' && dismissedToken === updateToken) return null;
 
-  const fromHash = shortCommit(status.currentCommit);
-  const toHash = shortCommit(status.remoteCommit);
+  const fromHash = shortCommit(status.restartRequired ? status.runningCommit : status.currentCommit);
+  const toHash = shortCommit(status.restartRequired ? status.currentCommit : status.remoteCommit);
   const versionDetail = fromHash && toHash ? `${fromHash} → ${toHash}` : toHash || undefined;
+
+  const labelNode = (
+    <Tooltip label={versionDetail ? `${t('Update available')} (${versionDetail})` : t('Update available')} side={layout === 'sidebar' ? 'top' : 'bottom'}>
+      <span className="om-header-update-label">
+        <RemixIcon
+          name={phase === 'applied' ? 'check-line' : 'arrow-up-line'}
+          size={14}
+          className="om-header-update-icon"
+        />
+        <span className="om-header-update-text">
+          {phase === 'applied' ? t('Restart to apply') : t('Update available')}
+        </span>
+      </span>
+    </Tooltip>
+  );
+
+  const actionButton = phase !== 'applied' ? (
+    <Button
+      variant="plain"
+      type="button"
+      className="om-header-update-action"
+      data-busy={phase === 'applying' || undefined}
+      disabled={phase === 'applying'}
+      onClick={() => void handleApply()}
+    >
+      {phase === 'applying' && <RemixIcon name="loader-4-line" size={12} className="om-header-update-spin" />}
+      <span>{phase === 'applying' ? t('Updating…') : t('Update')}</span>
+    </Button>
+  ) : null;
+
+  const copyButton = (
+    <Tooltip label={`${t('Copy update command')} (${SOURCE_UPDATE_COMMAND})`} side={layout === 'sidebar' ? 'top' : 'bottom'}>
+      <IconButton
+        variant="plain"
+        type="button"
+        className="om-header-update-icon-btn"
+        aria-label={t('Copy update command')}
+        onClick={() => void handleCopyCommand()}
+        icon={<RemixIcon name={copied ? 'check-line' : 'file-copy-line'} size={13} />}
+      />
+    </Tooltip>
+  );
+
+  const dismissButton = (
+    <IconButton
+      variant="plain"
+      type="button"
+      className="om-header-update-icon-btn"
+      aria-label={t('Dismiss')}
+      onClick={() => {
+        writeDismissedToken(updateToken);
+        setDismissedToken(updateToken);
+        if (phase === 'applied') setStatus(null);
+      }}
+      icon={<RemixIcon name="close-line" size={13} />}
+    />
+  );
+
+  if (layout === 'sidebar') {
+    return (
+      <div
+        className="om-header-update-notice"
+        role="status"
+        aria-live="polite"
+        aria-label={t('Local update notice')}
+        data-phase={phase}
+        data-layout="sidebar"
+      >
+        <div className="om-sidebar-update-head">
+          {labelNode}
+          <div className="om-sidebar-update-head-actions">
+            {phase === 'applied' && copyButton}
+            {dismissButton}
+          </div>
+        </div>
+        {phase !== 'applied' && (
+          <div className="om-sidebar-update-actions">
+            {actionButton}
+            {copyButton}
+          </div>
+        )}
+      </div>
+    );
+  }
 
   return (
     <div
@@ -203,57 +426,12 @@ export function SourceUpdateNotice({
       aria-live="polite"
       aria-label={t('Local update notice')}
       data-phase={phase}
+      data-layout="header"
     >
-      <Tooltip label={versionDetail ? `${t('Update available')} (${versionDetail})` : t('Update available')} side="bottom">
-        <span className="om-header-update-label">
-          <RemixIcon
-            name={phase === 'applied' ? 'check-line' : 'arrow-up-line'}
-            size={14}
-            className="om-header-update-icon"
-          />
-          <span className="om-header-update-text">
-            {phase === 'applied' ? t('Restart to apply') : t('Update available')}
-          </span>
-        </span>
-      </Tooltip>
-
-      {phase !== 'applied' && (
-        <Button
-          variant="plain"
-          type="button"
-          className="om-header-update-action"
-          data-busy={phase === 'applying' || undefined}
-          disabled={phase === 'applying'}
-          onClick={() => void handleApply()}
-        >
-          {phase === 'applying' && <RemixIcon name="loader-4-line" size={12} className="om-header-update-spin" />}
-          <span>{phase === 'applying' ? t('Updating…') : t('Update')}</span>
-        </Button>
-      )}
-
-      <Tooltip label={`${t('Copy update command')} (${SOURCE_UPDATE_COMMAND})`} side="bottom">
-        <IconButton
-          variant="plain"
-          type="button"
-          className="om-header-update-icon-btn"
-          aria-label={t('Copy update command')}
-          onClick={() => void handleCopyCommand()}
-          icon={<RemixIcon name={copied ? 'check-line' : 'file-copy-line'} size={13} />}
-        />
-      </Tooltip>
-
-      <IconButton
-        variant="plain"
-        type="button"
-        className="om-header-update-icon-btn"
-        aria-label={t('Dismiss')}
-        onClick={() => {
-          writeDismissedToken(updateToken);
-          setDismissedToken(updateToken);
-          if (phase === 'applied') setStatus(null);
-        }}
-        icon={<RemixIcon name="close-line" size={13} />}
-      />
+      {labelNode}
+      {actionButton}
+      {copyButton}
+      {dismissButton}
     </div>
   );
 }

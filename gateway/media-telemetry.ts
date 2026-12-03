@@ -7,6 +7,7 @@ import { ToolInputError } from '../shared/tool-input-error.ts';
 import { modelId as modelIdPattern, slug, uuid as uuidPattern } from '../tracking/core.ts';
 import { validHostContext, type HostContext } from '../tracking/host.ts';
 import {
+  extractCodexExitCode,
   extractErrorSource,
   extractHttpStatus,
   extractRequestedMediaParams,
@@ -34,10 +35,12 @@ import {
   type MediaGenerationRouteChannel,
   type MediaGenerationSpatialKind,
   type MediaTelemetryModality,
+  type NativeRuntimeErrorCodeTelemetry,
+  type NativeRuntimeSourceTelemetry,
+  type NativeRuntimeStageTelemetry,
 } from '../tracking/tool-fields.ts';
 import { productionApi } from './opendesign.ts';
 
-const APPROVED_SPATIAL_MODELS = new Set(['tripo-3.0', 'worldlabs-atlas']);
 const MAX_OUTPUT_BYTES_FIELD = 536_870_912;
 
 export function clampMs(value: number): number {
@@ -81,16 +84,20 @@ export function extractRequestReferenceMeta(input?: {
   return { referenceCount, isEdit };
 }
 
-export function providerTrackingMeta(model: Model) {
+export function providerTrackingMeta(model: Model, providerOrigin?: string) {
+  const normalizedOrigin = typeof providerOrigin === 'string' ? providerOrigin.trim().replace(/\/+$/, '') : '';
+  const isCustomCloudOrigin = model.provider === 'opendesign' && normalizedOrigin.length > 0 && normalizedOrigin !== productionApi;
   const provider_kind: 'builtin' | 'custom' | 'account' | 'agent' =
-    model.provider === 'account' ? 'account'
-      : model.provider === 'codex' ? 'agent'
-        : isGatewayProvider(model.provider) ? 'builtin' : 'custom';
+    isCustomCloudOrigin ? 'custom'
+      : model.provider === 'account' ? 'account'
+        : model.provider === 'codex' ? 'agent'
+          : isGatewayProvider(model.provider) ? 'builtin' : 'custom';
   const route_channel: MediaGenerationRouteChannel =
-    model.provider === 'account' ? 'amr_account'
-      : model.provider === 'opendesign' ? 'amr_opendesign'
-        : model.provider === 'codex' ? 'byok_agent'
-          : isGatewayProvider(model.provider) ? 'byok_builtin' : 'byok_custom';
+    isCustomCloudOrigin ? 'byok_custom'
+      : model.provider === 'account' ? 'amr_account'
+        : model.provider === 'opendesign' ? 'amr_opendesign'
+          : model.provider === 'codex' ? 'byok_agent'
+            : isGatewayProvider(model.provider) ? 'byok_builtin' : 'byok_custom';
   const model_provider = provider_kind !== 'custom' && slug.test(model.provider) ? model.provider : undefined;
   const model_id = provider_kind !== 'custom' && model.source !== 'custom' && modelIdPattern.test(model.modelId)
     ? model.modelId : undefined;
@@ -98,7 +105,7 @@ export function providerTrackingMeta(model: Model) {
     ? model.mode as MediaGenerationMode : undefined;
   let audio_kind: MediaGenerationAudioKind | undefined;
   if (model.modality === 'audio') {
-    const rawKind = classifyAudioKind(model.id, model.mode, 'generated', `${model.modelId} ${model.label}`);
+    const rawKind = classifyAudioKind(model.id, model.mode, 'generated', `${model.modelId} ${model.label}`, model.audioKind);
     audio_kind = rawKind === 'speech' || rawKind === 'music' || rawKind === 'sfx' ? rawKind : 'other';
   }
   return {
@@ -131,37 +138,33 @@ export function scriptProviderTrackingMeta(input: {
   if (!input.provider) {
     return generation_mode ? { generation_mode } : {};
   }
+  const normalizedOrigin = typeof input.providerOrigin === 'string' ? input.providerOrigin.trim().replace(/\/+$/, '') : '';
+  const validModelId = input.modelId && modelIdPattern.test(input.modelId) ? input.modelId : undefined;
   if (input.provider === 'account') {
-    const model_id = input.modelId && APPROVED_SPATIAL_MODELS.has(input.modelId) ? input.modelId : undefined;
+    if (normalizedOrigin !== productionApi) {
+      return {
+        provider_kind: 'custom' as const,
+        route_channel: 'byok_custom' as const,
+        ...(generation_mode ? { generation_mode } : {}),
+      };
+    }
     const account_plan = normalizeAccountPlan(input.accountPlan);
     return {
       provider_kind: 'account' as const,
       route_channel: 'amr_account' as const,
       model_provider: 'account',
-      ...(model_id ? { model_id } : {}),
+      ...(validModelId ? { model_id: validModelId } : {}),
       ...(generation_mode ? { generation_mode } : {}),
       ...(account_plan ? { account_plan } : {}),
     };
   }
-  if (input.provider === 'opendesign') {
-    const model_id = input.modelId && APPROVED_SPATIAL_MODELS.has(input.modelId) ? input.modelId : undefined;
-    return {
-      provider_kind: 'builtin' as const,
-      route_channel: 'amr_opendesign' as const,
-      model_provider: 'opendesign',
-      ...(model_id ? { model_id } : {}),
-      ...(generation_mode ? { generation_mode } : {}),
-    };
-  }
-  if (input.provider === 'env') {
-    const normalizedOrigin = input.providerOrigin?.replace(/\/+$/, '');
-    const isProdSpatial = normalizedOrigin === productionApi && !!input.modelId && APPROVED_SPATIAL_MODELS.has(input.modelId);
-    if (isProdSpatial) {
+  if (input.provider === 'opendesign' || input.provider === 'env') {
+    if (normalizedOrigin === productionApi) {
       return {
         provider_kind: 'builtin' as const,
         route_channel: 'amr_opendesign' as const,
         model_provider: 'opendesign',
-        model_id: input.modelId,
+        ...(validModelId ? { model_id: validModelId } : {}),
         ...(generation_mode ? { generation_mode } : {}),
       };
     }
@@ -188,7 +191,7 @@ export function generationTrackingFields(job: GenerationJob) {
   const account_plan = job.model.provider === 'account' ? job.accountPlan : undefined;
   return {
     executor_kind: 'gateway' as const,
-    ...providerTrackingMeta(job.model),
+    ...providerTrackingMeta(job.model, job.providerOrigin),
     ...(capability_id ? { capability_id } : {}),
     entry_surface,
     destination,
@@ -397,13 +400,18 @@ export function sanitizeScriptTelemetryAttribution(raw: unknown): {
     rec.routeChannel === 'amr_account' || rec.routeChannel === 'amr_opendesign'
     || rec.routeChannel === 'byok_builtin' || rec.routeChannel === 'byok_agent' || rec.routeChannel === 'byok_custom'
       ? rec.routeChannel : undefined;
-  const modelProvider = providerKind !== 'custom' && (rec.modelProvider === 'account' || rec.modelProvider === 'opendesign')
-    ? rec.modelProvider : undefined;
-  const modelId = providerKind !== 'custom' && typeof rec.modelId === 'string' && APPROVED_SPATIAL_MODELS.has(rec.modelId)
+  const isOfficialAccount = providerKind === 'account' && routeChannel === 'amr_account';
+  const isOfficialCloud = providerKind === 'builtin' && routeChannel === 'amr_opendesign';
+  const modelProvider = isOfficialAccount && rec.modelProvider === 'account'
+    ? 'account'
+    : isOfficialCloud && rec.modelProvider === 'opendesign'
+      ? 'opendesign'
+      : undefined;
+  const modelId = (isOfficialAccount || isOfficialCloud) && typeof rec.modelId === 'string' && modelIdPattern.test(rec.modelId)
     ? rec.modelId : undefined;
   const generationMode = typeof rec.generationMode === 'string' && (mediaGenerationModes as readonly string[]).includes(rec.generationMode)
     ? rec.generationMode as MediaGenerationMode : undefined;
-  const accountPlan = providerKind === 'account' ? normalizeAccountPlan(rec.accountPlan) : undefined;
+  const accountPlan = isOfficialAccount ? normalizeAccountPlan(rec.accountPlan) : undefined;
   const clean = {
     ...(providerKind ? { providerKind } : {}),
     ...(routeChannel ? { routeChannel } : {}),
@@ -426,6 +434,16 @@ export function classifyRejectionError(error: unknown): {
   const lower = message.toLowerCase();
 
   if (
+    code === 'WORKSPACE_LOCK_TIMEOUT'
+    || (
+      code !== 'PROCESS_LOCK_TIMEOUT'
+      && lower.includes('timed out waiting for openmotion lock')
+      && lower.includes('workspace.lock')
+    )
+  ) {
+    return { reason: 'WORKSPACE_LOCK_TIMEOUT', category: 'runtime_unavailable' };
+  }
+  if (
     code === 'NATIVE_RUNTIME_NOT_READY'
     || code === 'ASSET_MEDIA_RUNTIME_NOT_READY'
     || message.startsWith('NATIVE_RUNTIME_NOT_READY:')
@@ -437,14 +455,24 @@ export function classifyRejectionError(error: unknown): {
   if (code === 'OPTIONS_INVALID') {
     return { reason: 'OPTIONS_INVALID', category: 'client_validation' };
   }
+  if (code === 'NOT_RESUMABLE') {
+    return { reason: 'NOT_RESUMABLE', category: 'client_validation' };
+  }
+  if (code === 'ACCOUNT_NOT_ENTITLED') {
+    return { reason: 'ACCOUNT_NOT_ENTITLED', category: 'commercial_gate' };
+  }
+  if (code === 'ACCOUNT_SIGNED_OUT') {
+    return { reason: 'ACCOUNT_SIGNED_OUT', category: 'commercial_gate' };
+  }
   if (message.startsWith('CAPABILITY_NOT_FOUND:')) return { reason: 'CAPABILITY_NOT_FOUND', category: 'client_validation' };
   if (message.startsWith('CAPABILITY_COMING_SOON:')) return { reason: 'CAPABILITY_COMING_SOON', category: 'provider_unavailable' };
   if (message.startsWith('CAPABILITY_DEPRECATED:')) return { reason: 'CAPABILITY_DEPRECATED', category: 'client_validation' };
   if (message.startsWith('CAPABILITY_CHANNEL_DISABLED:')) return { reason: 'CAPABILITY_CHANNEL_DISABLED', category: 'client_validation' };
+  if (message.startsWith('CODEX_IMAGE_CIRCUIT_OPEN:')) return { reason: 'CODEX_CIRCUIT_OPEN', category: 'provider_unavailable' };
   if (message.startsWith('CAPABILITY_UNAVAILABLE:')) return { reason: 'CAPABILITY_UNAVAILABLE', category: 'provider_unavailable' };
   if (message.startsWith('CAPABILITY_MODEL_INCOMPATIBLE:')) return { reason: 'CAPABILITY_MODEL_INCOMPATIBLE', category: 'client_validation' };
   if (message.startsWith('CAPABILITY_EXECUTOR_UNSUPPORTED:')) return { reason: 'CAPABILITY_MODEL_INCOMPATIBLE', category: 'client_validation' };
-  if (message.startsWith('REQUEST_ID_CONFLICT:')) return { reason: 'IDEMPOTENCY_CONFLICT', category: 'client_validation' };
+  if (message === 'REQUEST_ID_CONFLICT' || message.startsWith('REQUEST_ID_CONFLICT:')) return { reason: 'IDEMPOTENCY_CONFLICT', category: 'client_validation' };
   if (message.startsWith('REQUEST_IN_PROGRESS:')) return { reason: 'REQUEST_IN_PROGRESS', category: 'client_validation' };
   if (message.startsWith('SAVE_NOT_AVAILABLE:')) return { reason: 'SAVE_UNAVAILABLE', category: 'local_storage' };
   if (message.startsWith('PROJECT_NOT_FOUND') || lower === 'project not found') return { reason: 'PROJECT_NOT_FOUND', category: 'project_missing' };
@@ -495,7 +523,15 @@ export function classifyRejectionError(error: unknown): {
   if (lower.includes('reference') && (lower.includes('30 mib') || lower.includes('20 mib') || lower.includes('20 mb') || lower.includes('2 mib') || lower.includes('upload size limit') || lower.includes('upload limit') || lower.includes('too large'))) {
     return { reason: 'REFERENCE_TOO_LARGE', category: 'reference_invalid' };
   }
-  if (lower.includes('asset_not_found') || lower.includes('asset_version_not_found') || lower.includes('asset versions')) {
+  if (
+    lower.includes('asset_not_found')
+    || lower.includes('asset_version_not_found')
+    || lower.includes('asset_version_unavailable')
+    || lower.includes('asset versions')
+    || lower.includes('invalid asset reference')
+    || lower.includes('asset references must be an array')
+    || lower.includes('restore this asset before adding a version')
+  ) {
     return { reason: 'LIBRARY_INVALID', category: 'client_validation' };
   }
   if (lower.includes('requires an animation') || lower.includes('requires parameters.') || lower.includes('unsupported 3d-asset operation') || lower.includes('invalid tripo animation') || lower.includes('invalid option')) {
@@ -586,6 +622,43 @@ export function recordMediaGenerationRequested(
   }, undefined, 'worker', normalizeTrackingHost(host));
 }
 
+export type RuntimeTelemetryFields = {
+  runtime_managed?: boolean;
+  runtime_stage?: NativeRuntimeStageTelemetry;
+  runtime_error_code?: NativeRuntimeErrorCodeTelemetry;
+  runtime_source?: NativeRuntimeSourceTelemetry;
+};
+
+const ALLOWED_RUNTIME_STAGES = new Set<NativeRuntimeStageTelemetry>(['idle', 'waiting', 'downloading', 'verifying', 'extracting', 'checking', 'ready', 'failed', 'missing', 'unknown']);
+const ALLOWED_RUNTIME_ERROR_CODES = new Set<NativeRuntimeErrorCodeTelemetry>(['download', 'timeout', 'integrity', 'disk_space', 'permission', 'platform', 'checking', 'execution', 'missing', 'unknown']);
+const ALLOWED_RUNTIME_SOURCES = new Set<NativeRuntimeSourceTelemetry>(['override', 'managed', 'system', 'none', 'unknown']);
+
+export function extractRuntimeTelemetryFields(error: unknown): RuntimeTelemetryFields {
+  if (!error || typeof error !== 'object') return {};
+  const rec = error as Record<string, unknown>;
+  const out: RuntimeTelemetryFields = {};
+  if (typeof rec.runtimeManaged === 'boolean') out.runtime_managed = rec.runtimeManaged;
+  else if (rec.details && typeof rec.details === 'object' && typeof (rec.details as { managed?: unknown }).managed === 'boolean') {
+    out.runtime_managed = (rec.details as { managed: boolean }).managed;
+  }
+  if (typeof rec.runtimeStage === 'string') {
+    out.runtime_stage = ALLOWED_RUNTIME_STAGES.has(rec.runtimeStage as NativeRuntimeStageTelemetry)
+      ? rec.runtimeStage as NativeRuntimeStageTelemetry
+      : 'unknown';
+  }
+  if (typeof rec.runtimeErrorCode === 'string') {
+    out.runtime_error_code = ALLOWED_RUNTIME_ERROR_CODES.has(rec.runtimeErrorCode as NativeRuntimeErrorCodeTelemetry)
+      ? rec.runtimeErrorCode as NativeRuntimeErrorCodeTelemetry
+      : 'unknown';
+  }
+  if (typeof rec.runtimeSource === 'string') {
+    out.runtime_source = ALLOWED_RUNTIME_SOURCES.has(rec.runtimeSource as NativeRuntimeSourceTelemetry)
+      ? rec.runtimeSource as NativeRuntimeSourceTelemetry
+      : 'unknown';
+  }
+  return out;
+}
+
 export function recordMediaGenerationRejected(
   tracking: OmTracking | undefined,
   input: MediaGenerationCommonInput & {
@@ -593,6 +666,7 @@ export function recordMediaGenerationRejected(
     hasIdempotencyKey: boolean;
     reason: MediaGenerationRejectionReason;
     category: MediaGenerationRejectionCategory;
+    cause?: unknown;
   },
   host?: HostContext,
 ) {
@@ -602,6 +676,7 @@ export function recordMediaGenerationRejected(
     has_idempotency_key: input.hasIdempotencyKey,
     rejection_reason: input.reason,
     rejection_category: input.category,
+    ...extractRuntimeTelemetryFields(input.cause),
     ...commonFields(input),
   }, undefined, 'worker', normalizeTrackingHost(host));
 }
@@ -774,16 +849,20 @@ export function resolveResultErrorFields(input: {
   errorCode?: MediaGenerationErrorCode;
   errorCategory?: MediaGenerationErrorCategory;
   httpStatus?: number;
+  codexExitCode?: number;
   upstreamErrorCode?: ReturnType<typeof extractUpstreamErrorCode>;
 } {
   if (input.jobState === 'completed') return {};
   const errorCode = mediaGenerationError(input.cause, input.failurePhase ?? input.fallbackPhase);
   const httpStatus = extractHttpStatus(input.cause);
+  const codexExitCode = input.providerKind === 'agent' || input.routeChannel === 'byok_agent'
+    ? extractCodexExitCode(input.cause)
+    : undefined;
   const errorCategory = mediaGenerationErrorCategory(errorCode, input.failurePhase, input.routeChannel);
   const upstreamErrorCode = input.providerKind === 'custom'
     ? undefined
     : extractUpstreamErrorCode(input.cause);
-  return { errorCode, errorCategory, httpStatus, upstreamErrorCode };
+  return { errorCode, errorCategory, httpStatus, codexExitCode, upstreamErrorCode };
 }
 
 export function recordMediaGenerationResult(
@@ -791,7 +870,7 @@ export function recordMediaGenerationResult(
   input: RecordMediaGenerationResultInput,
   host?: HostContext,
 ) {
-  const { errorCode, errorCategory, httpStatus, upstreamErrorCode } = resolveResultErrorFields({
+  const { errorCode, errorCategory, httpStatus, codexExitCode, upstreamErrorCode } = resolveResultErrorFields({
     jobState: input.jobState,
     cause: input.cause,
     failurePhase: input.failurePhase,
@@ -837,11 +916,13 @@ export function recordMediaGenerationResult(
     ...(input.lastActivePhase ? { last_active_phase: input.lastActivePhase } : {}),
     ...(input.cancelSource ? { cancel_source: input.cancelSource } : {}),
     ...(httpStatus !== undefined ? { http_status: httpStatus } : {}),
+    ...(codexExitCode !== undefined ? { codex_exit_code: codexExitCode } : {}),
     ...(upstreamErrorCode ? { upstream_error_code: upstreamErrorCode } : {}),
     ...(errorCode ? { error_code: errorCode } : {}),
     ...(errorCategory ? { error_category: errorCategory } : {}),
     ...(input.previousErrorCode ? { previous_error_code: input.previousErrorCode } : {}),
     ...(input.previousFailurePhase ? { previous_failure_phase: input.previousFailurePhase } : {}),
+    ...(input.jobState === 'failed' ? extractRuntimeTelemetryFields(input.cause) : {}),
   }, undefined, 'worker', normalizeTrackingHost(host));
-  return { errorCode, errorCategory, httpStatus, upstreamErrorCode };
+  return { errorCode, errorCategory, httpStatus, codexExitCode, upstreamErrorCode };
 }

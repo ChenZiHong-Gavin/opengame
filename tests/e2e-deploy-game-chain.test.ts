@@ -211,6 +211,7 @@ test('E2E full chain: Streamable HTTP & stdio MCP deployment, game lifecycle wit
     const origin = `http://127.0.0.1:${port}`;
     const mcpUrl = `${origin}${MCP_HTTP_PATH}`;
     const extraDir = await mkdtemp(path.join(os.tmpdir(), 'om-e2e-standalone-'));
+    let superAgent: SuperAgentConversations | undefined;
 
     try {
       // 1. Issue scoped read and write tokens over /motion-api/mcp/tokens
@@ -539,7 +540,7 @@ test('E2E full chain: Streamable HTTP & stdio MCP deployment, game lifecycle wit
         scenario: 'prototype',
         title: 'Agent Auto Deploy Page',
       });
-      const superAgent = new SuperAgentConversations(store, {
+      superAgent = new SuperAgentConversations(store, {
         resolve: async () => '/usr/local/bin/claude',
         runClaude: async ({ onEvent }) => {
           await onEvent({ type: 'system', session_id: 'claude-e2e-1' });
@@ -588,20 +589,15 @@ test('E2E full chain: Streamable HTTP & stdio MCP deployment, game lifecycle wit
         origin,
         phase1: () => phase1,
       });
-      for (let i = 0; i < 60; i++) {
-        const snap = await superAgent.get(chat.id);
-        if (snap.state === 'idle' || snap.state === 'failed') break;
-        await new Promise(resolve => setTimeout(resolve, 15));
-      }
-      const doneChat = await superAgent.get(chat.id);
+      const doneChat = await superAgent.waitForChat(chat.id);
       assert.equal(doneChat.state, 'idle');
       assert.ok(doneChat.artifacts.some(a => a.kind === 'game-project' && a.projectId === createdGame.id));
       assert.ok(doneChat.artifacts.some(a => a.kind === 'web' && a.url === newLinkRes.result.structuredContent.url));
       assert.ok(doneChat.artifacts.some(a => a.kind === 'web' && a.url === `https://open-design.app/artifact/${agentDesign.id}/agent-live`));
-      await superAgent.close();
     } finally {
       if (previousKernel === undefined) delete process.env.OPENDESIGN_MCP_KERNEL;
       else process.env.OPENDESIGN_MCP_KERNEL = previousKernel;
+      await superAgent?.close();
       await running.close();
       await rm(extraDir, { recursive: true, force: true });
     }

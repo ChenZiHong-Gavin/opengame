@@ -804,13 +804,19 @@
   display: flex;
   flex-direction: column;
   gap: var(--motion-space-8);
-  padding: var(--motion-space-10) var(--motion-space-12);
-  border-radius: var(--motion-radius-lg);
+  padding: var(--motion-space-12) var(--motion-space-14);
+  border-radius: var(--motion-radius-xl);
+  border: 0;
   background: var(--motion-inset);
 }
 
 .om-gp-monetization-card[data-tone="upgrade"] {
-  background: color-mix(in srgb, var(--motion-accent) 9%, var(--motion-inset));
+  background: var(--motion-inset);
+}
+
+:where([data-theme="paper"]) .om-gp-monetization-card,
+:where([data-theme="paper"]) .om-gp-monetization-card[data-tone="upgrade"] {
+  background: color-mix(in srgb, var(--motion-inset) 45%, var(--motion-bg));
 }
 
 .om-gp-monetization-copy {
@@ -850,15 +856,25 @@
   height: 28px;
   padding: 0 var(--motion-space-10);
   border-radius: var(--motion-radius-md);
-  background: var(--motion-action);
-  color: var(--motion-on-action);
+  background: var(--motion-creation-home-accent);
+  color: var(--motion-creation-home-accent-ink);
   font-size: var(--motion-text-xs);
-  font-weight: var(--motion-weight-medium);
+  font-weight: var(--motion-weight-semibold);
   text-decoration: none;
 }
 
 .om-gp-upgrade-link:hover {
-  background: var(--motion-action-hover);
+  background: color-mix(in srgb, var(--motion-creation-home-accent) 88%, var(--motion-strong));
+}
+
+:where([data-theme="paper"]) .om-gp-upgrade-link {
+  background: color-mix(in srgb, var(--motion-creation-home-accent) 92%, var(--motion-strong));
+  color: var(--motion-creation-home-accent-ink);
+}
+
+:where([data-theme="paper"]) .om-gp-upgrade-link:hover {
+  background: color-mix(in srgb, var(--motion-creation-home-accent) 84%, var(--motion-strong));
+  color: var(--motion-creation-home-accent-ink);
 }
 
 .om-gp-unlisted-badge {

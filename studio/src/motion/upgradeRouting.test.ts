@@ -3,9 +3,10 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { MouseEvent } from 'react';
 
 vi.mock('./gatewayClient', () => ({ gatewayRequest: vi.fn() }));
+vi.mock('./useProviderDirectory', () => ({ notifyProvidersChanged: vi.fn() }));
 const { gatewayRequest } = await import('./gatewayClient');
-const { setMotionSignedIn } = await import('./trackingContext');
-const { routeUpgradeClick, upgradeDestination } = await import('./upgradeRouting');
+const { UPGRADE_PLANS_OPENED_EVENT, setMotionSignedIn } = await import('./trackingContext');
+const { resetPendingUpgradeSignIn, routeUpgradeClick, upgradeDestination } = await import('./upgradeRouting');
 const { campaignPricingUrl } = await import('./campaignAttribution');
 const { studioEvents } = await import('../../../tracking/events.ts');
 const { validProperties } = await import('../../../tracking/core.ts');
@@ -20,20 +21,203 @@ function clickOn(href: string) {
 }
 const flush = () => new Promise(resolve => setTimeout(resolve, 0));
 
-beforeEach(() => { request.mockReset(); vi.spyOn(window, 'open').mockReturnValue(null); });
-afterEach(() => { setMotionSignedIn(undefined); vi.restoreAllMocks(); });
+// A top-level browser tab: the Pricing fallback navigates the tab itself, so no popup blocker can swallow it.
+let assign: ReturnType<typeof vi.fn>;
+beforeEach(() => { request.mockReset(); vi.spyOn(window, 'open').mockReturnValue(null); assign = vi.fn(); vi.spyOn(window.location, 'assign').mockImplementation(assign as never); });
+afterEach(() => { resetPendingUpgradeSignIn(); setMotionSignedIn(undefined); vi.useRealTimers(); vi.restoreAllMocks(); });
 
-it('keeps a guest, or an account not known yet, on the Pricing link', () => {
+const signedOut = { state: 'signed-out', consoleUrl: 'https://open-design.ai' };
+const authorizing = { state: 'authorizing', consoleUrl: 'https://open-design.ai', authorizationUrl: 'https://open-design.ai/activate?code=AB' };
+const signedInAccount = { state: 'signed-in', consoleUrl: 'https://open-design.ai' };
+const plans = { url: 'https://open-design.ai/dashboard?billing=plan', opened: true };
+/** Answers each local service path from a queue; the last answer of a path repeats. */
+function serve(answers: Record<string, unknown[]>) {
+  request.mockImplementation(async (path: string) => {
+    const queue = answers[path];
+    if (!queue?.length) throw new Error('unexpected ' + path);
+    const next = queue.length > 1 ? queue.shift() : queue[0];
+    if (next instanceof Error) throw next;
+    return next as never;
+  });
+}
+const calls = (path: string) => request.mock.calls.filter(call => call[0] === path);
+
+it('signs a guest in with the click attribution, then opens the plans dialog once the sign-in finishes', async () => {
+  vi.useFakeTimers();
   for (const state of [false, undefined]) {
+    request.mockReset();
     setMotionSignedIn(state);
+    expect(upgradeDestination()).toBe('sign_in');
+    // First read: signed out. Polls: still authorizing, then signed in.
+    serve({
+      'settings/account': [signedOut, authorizing, signedInAccount],
+      'settings/account/login': [authorizing],
+      'settings/account/subscription': [plans],
+    });
+    const changed = vi.fn();
+    window.addEventListener('motion:account-changed', changed);
+    const plansOpened = vi.fn();
+    window.addEventListener(UPGRADE_PLANS_OPENED_EVENT, plansOpened);
     const event = clickOn(campaignPricingUrl('zh-CN', 'openmotion_header_pricing', entryId));
     const report = vi.fn();
     routeUpgradeClick(event, 'openmotion_header_pricing', entryId, { context: { studioId: 'header', modality: 'all' }, report });
-    expect(report).toHaveBeenCalledWith('landing_pricing');
-    expect(event.preventDefault).not.toHaveBeenCalled();
-    expect(upgradeDestination()).toBe('landing_pricing');
+    // The Pricing navigation is cancelled: nobody lands on public Pricing to sign in there.
+    expect(event.preventDefault).toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(0);
+    // The sign-in carries the click's whole attribution, placement included.
+    expect(request).toHaveBeenCalledWith('settings/account/login', 'POST', { hookId: 'header_pricing', entryId, studioId: 'header', modality: 'all' });
+    expect(report).toHaveBeenCalledExactlyOnceWith('sign_in');
+    expect(calls('settings/account/subscription')).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(calls('settings/account/subscription')).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(1500);
+    // Same od_entry_source / od_entry_id / od_placement_id as the click: the service builds them from these fields.
+    expect(request).toHaveBeenCalledWith('settings/account/subscription', 'POST', { hookId: 'header_pricing', entryId, studioId: 'header', modality: 'all' });
+    expect(upgradeDestination()).toBe('amr_plans');
+    expect(changed).toHaveBeenCalled();
+    // Arms the entry's checkout-return refresh again, with the click's hook and entry.
+    expect(plansOpened).toHaveBeenCalledOnce();
+    expect((plansOpened.mock.calls[0]![0] as CustomEvent).detail).toMatchObject({ hookId: 'header_pricing', entryId, studioId: 'header' });
+    // Opens once: later polls do nothing.
+    await vi.advanceTimersByTimeAsync(6000);
+    expect(calls('settings/account/subscription')).toHaveLength(1);
+    expect(window.open).not.toHaveBeenCalled();
+    window.removeEventListener('motion:account-changed', changed);
+    window.removeEventListener(UPGRADE_PLANS_OPENED_EVENT, plansOpened);
   }
-  expect(request).not.toHaveBeenCalled();
+});
+
+it('opens the plans dialog at once when the account is signed in but the page had not learned it yet', async () => {
+  setMotionSignedIn(false);
+  serve({ 'settings/account': [signedInAccount], 'settings/account/subscription': [plans] });
+  const report = vi.fn();
+  const changed = vi.fn();
+  window.addEventListener('motion:account-changed', changed);
+  routeUpgradeClick(clickOn('https://open-design.ai/pricing/'), 'opengame_studio_free_gate', entryId, { report });
+  await flush();
+  window.removeEventListener('motion:account-changed', changed);
+  // The header and provider state catch up with the sign-in the click found.
+  expect(changed).toHaveBeenCalled();
+  expect(calls('settings/account/login')).toHaveLength(0);
+  expect(calls('settings/account/subscription')).toHaveLength(1);
+  expect(report).toHaveBeenCalledExactlyOnceWith('amr_plans');
+  expect(upgradeDestination()).toBe('amr_plans');
+});
+
+it('opens nothing when the sign-in is cancelled, and lets a newer click replace a waiting one', async () => {
+  vi.useFakeTimers();
+  setMotionSignedIn(false);
+  serve({ 'settings/account': [signedOut, authorizing, signedOut], 'settings/account/login': [authorizing], 'settings/account/subscription': [plans] });
+  routeUpgradeClick(clickOn('https://open-design.ai/pricing/'), 'openmotion_bf_banner', entryId);
+  await vi.advanceTimersByTimeAsync(4500);
+  await vi.advanceTimersByTimeAsync(6000);
+  expect(calls('settings/account/subscription')).toHaveLength(0);
+  expect(window.open).not.toHaveBeenCalled();
+
+  // Two clicks while authorizing: only the newer click's attribution reaches the plans dialog.
+  request.mockReset();
+  const newer = '00000000-0000-4000-8000-000000000002';
+  serve({ 'settings/account': [authorizing, authorizing, authorizing, signedInAccount], 'settings/account/login': [authorizing], 'settings/account/subscription': [plans] });
+  routeUpgradeClick(clickOn('https://open-design.ai/pricing/'), 'openmotion_bf_banner', entryId);
+  await vi.advanceTimersByTimeAsync(0);
+  routeUpgradeClick(clickOn('https://open-design.ai/pricing/'), 'openmotion_bf_banner', newer);
+  await vi.advanceTimersByTimeAsync(6000);
+  expect(calls('settings/account/subscription')).toHaveLength(1);
+  expect(calls('settings/account/subscription')[0]![2]).toMatchObject({ entryId: newer });
+});
+
+it('falls back to Pricing when the account turns out signed in but the plans dialog cannot open', async () => {
+  setMotionSignedIn(false);
+  serve({ 'settings/account': [signedInAccount], 'settings/account/subscription': [new Error('offline')] });
+  const report = vi.fn();
+  routeUpgradeClick(clickOn('https://open-design.ai/pricing/'), 'openmotion_bf_banner', entryId, { report });
+  await flush();
+  expect(assign).toHaveBeenCalledExactlyOnceWith('https://open-design.ai/pricing/');
+  expect(window.open).not.toHaveBeenCalled();
+  expect(report).toHaveBeenCalledExactlyOnceWith('landing_pricing');
+});
+
+it('opens the plans dialog once when two clicks race on an account the page had not learned was signed in', async () => {
+  setMotionSignedIn(false);
+  serve({ 'settings/account': [signedInAccount], 'settings/account/subscription': [plans] });
+  const newer = '00000000-0000-4000-8000-000000000002';
+  const olderReport = vi.fn(), newerReport = vi.fn();
+  routeUpgradeClick(clickOn('https://open-design.ai/pricing/'), 'openmotion_bf_banner', entryId, { report: olderReport });
+  routeUpgradeClick(clickOn('https://open-design.ai/pricing/'), 'openmotion_bf_banner', newer, { report: newerReport });
+  await flush();
+  expect(calls('settings/account/subscription')).toHaveLength(1);
+  expect(calls('settings/account/subscription')[0]![2]).toMatchObject({ entryId: newer });
+  // One dialog, one plans landing: the replaced click does not claim it.
+  expect(olderReport).toHaveBeenCalledExactlyOnceWith('sign_in');
+  expect(newerReport).toHaveBeenCalledExactlyOnceWith('amr_plans');
+});
+
+it('lands on Pricing when the plans dialog cannot open after the sign-in, and keeps waiting past five minutes', async () => {
+  vi.useFakeTimers();
+  setMotionSignedIn(false);
+  const pricing = campaignPricingUrl('en', 'opengame_studio_free_gate', entryId, { studioId: 'game', modality: 'image' });
+  const waiting = Array.from({ length: 240 }, () => authorizing);
+  serve({ 'settings/account': [signedOut, ...waiting, signedInAccount], 'settings/account/login': [authorizing], 'settings/account/subscription': [new Error('offline')] });
+  routeUpgradeClick(clickOn(pricing), 'opengame_studio_free_gate', entryId, { context: { studioId: 'game', modality: 'image' } });
+  // Six minutes of authorizing polls, then the sign-in finishes.
+  await vi.advanceTimersByTimeAsync(241 * 1500 + 100);
+  expect(calls('settings/account/subscription')).toHaveLength(1);
+  expect(assign).toHaveBeenCalledExactlyOnceWith(pricing);
+  expect(window.open).not.toHaveBeenCalled();
+});
+
+it('lets a signed-in click take over a waiting sign-in, and a replaced click that fails opens nothing', async () => {
+  vi.useFakeTimers();
+  setMotionSignedIn(false);
+  const newer = '00000000-0000-4000-8000-000000000002';
+  serve({ 'settings/account': [signedOut, signedInAccount], 'settings/account/login': [authorizing], 'settings/account/subscription': [plans] });
+  routeUpgradeClick(clickOn('https://open-design.ai/pricing/'), 'openmotion_bf_banner', entryId);
+  await vi.advanceTimersByTimeAsync(0);
+  // The header learned of the sign-in first and the visitor clicks again before the waiting click's next poll.
+  setMotionSignedIn(true);
+  routeUpgradeClick(clickOn('https://open-design.ai/pricing/'), 'openmotion_bf_banner', newer);
+  await vi.advanceTimersByTimeAsync(6000);
+  expect(calls('settings/account/subscription')).toHaveLength(1);
+  expect(calls('settings/account/subscription')[0]![2]).toMatchObject({ entryId: newer });
+
+  request.mockReset(); vi.mocked(window.open).mockClear();
+  setMotionSignedIn(false);
+  let failOlder!: (reason: Error) => void;
+  request.mockImplementationOnce(() => new Promise((_resolve, reject) => { failOlder = reject; }) as never);
+  serve({ 'settings/account': [signedOut], 'settings/account/login': [authorizing] });
+  const report = vi.fn();
+  routeUpgradeClick(clickOn('https://open-design.ai/pricing/?older'), 'openmotion_bf_banner', entryId, { report });
+  routeUpgradeClick(clickOn('https://open-design.ai/pricing/?newer'), 'openmotion_bf_banner', newer);
+  failOlder(new Error('offline'));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(window.open).not.toHaveBeenCalled();
+  expect(assign).not.toHaveBeenCalled();
+  expect(report).toHaveBeenCalledExactlyOnceWith('sign_in');
+});
+
+it('opens the activation page itself when the connector could not open a browser', async () => {
+  vi.useFakeTimers();
+  setMotionSignedIn(false);
+  const blocked = { ...authorizing, browserOpened: false };
+  serve({ 'settings/account': [signedOut, blocked], 'settings/account/login': [authorizing] });
+  routeUpgradeClick(clickOn('https://open-design.ai/pricing/'), 'openmotion_bf_banner', entryId);
+  await vi.advanceTimersByTimeAsync(4500);
+  expect(window.open).toHaveBeenCalledExactlyOnceWith(authorizing.authorizationUrl, '_blank', 'noopener,noreferrer');
+});
+
+it('falls back to the Pricing link when a guest sign-in cannot start', async () => {
+  for (const login of [new Error('offline'), { ...signedOut, errorCode: 'connector_unavailable' }]) {
+    request.mockReset(); assign.mockClear();
+    setMotionSignedIn(false);
+    serve({ 'settings/account': [signedOut], 'settings/account/login': [login] });
+    const pricing = campaignPricingUrl('en', 'opengame_publish_unlisted', entryId, { studioId: 'game', modality: 'all' });
+    const report = vi.fn();
+    routeUpgradeClick(clickOn(pricing), 'opengame_publish_unlisted', entryId, { context: { studioId: 'game', modality: 'all' }, report });
+    await flush();
+    expect(assign).toHaveBeenCalledExactlyOnceWith(pricing);
+  expect(window.open).not.toHaveBeenCalled();
+    expect(report).toHaveBeenCalledExactlyOnceWith('landing_pricing');
+  }
 });
 
 it('opens the console plans dialog for a signed-in account with the attribution of the Pricing link', async () => {
@@ -61,7 +245,8 @@ it('honours an entry that knows its own sign-in state, and falls back to Pricing
   const report = vi.fn();
   routeUpgradeClick(clickOn(pricing), 'opengame_agent_upgrade', entryId, { context: { studioId: 'game', modality: 'all' }, signedIn: true, report });
   await flush();
-  expect(window.open).toHaveBeenCalledWith(pricing, '_blank', 'noopener,noreferrer');
+  expect(assign).toHaveBeenCalledWith(pricing);
+  expect(window.open).not.toHaveBeenCalled();
   // The click landed on Pricing, so it reports Pricing.
   expect(report).toHaveBeenCalledExactlyOnceWith('landing_pricing');
 });
@@ -78,5 +263,6 @@ it('opens the returned address in a new tab when the service could not launch a 
 
 it('registers destination in the closed click schema', () => {
   expect(validProperties(studioEvents, 'ui_click', { page_name: 'studio', area: 'header', element: 'open_pricing', destination: 'amr_plans' })).toBe(true);
+  expect(validProperties(studioEvents, 'ui_click', { page_name: 'studio', area: 'header', element: 'open_pricing', destination: 'sign_in' })).toBe(true);
   expect(validProperties(studioEvents, 'ui_click', { page_name: 'studio', area: 'header', element: 'open_pricing', destination: 'checkout' })).toBe(false);
 });

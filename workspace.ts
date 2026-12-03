@@ -72,9 +72,11 @@ export function trackExportResult(tracking: OmTracking | undefined, job: ExportJ
       ...(job.systemError ? { system_error: job.systemError } : {}),
       ...(job.terminalSignal ? { terminal_signal: job.terminalSignal } : {}),
       ...(job.verificationReason ? { verification_reason: job.verificationReason } : {}),
+      ...(job.verificationExitCode !== undefined ? { verification_exit_code: job.verificationExitCode } : {}),
+      ...(job.interruptionReason ? { interruption_reason: job.interruptionReason } : {}),
       ...(job.ruleCount !== undefined ? { rule_count: job.ruleCount } : {}),
       ...(job.stageStartedAt ? { stage_duration_ms: Math.min(86_400_000, Math.max(0, (job.terminalAt ?? Date.now()) - job.stageStartedAt)) } : {}),
-      ...(job.claimedAt ? { queue_duration_ms: Math.min(86_400_000, Math.max(0, job.claimedAt - job.createdAt)) } : {}),
+      ...(job.claimedAt || job.failureStage === 'queued' ? { queue_duration_ms: Math.min(86_400_000, Math.max(0, (job.claimedAt ?? job.terminalAt ?? Date.now()) - job.createdAt)) } : {}),
       ...(job.checkCode ? { check_code: job.checkCode } : {}),
       ...(job.renderReason ? { render_reason: job.renderReason } : {}), ...(job.rendererExitCode !== undefined ? { renderer_exit_code: job.rendererExitCode } : {}) } : {}),
   }, undefined, 'worker', validHostContext(job.trackingHost) ? job.trackingHost : undefined);
@@ -635,6 +637,21 @@ export class WorkspaceStore {
       if (!job || !interruptedExport(job)) return { job, reconciled: false };
       job.failureStage = Object.hasOwn(exportStages, job.stage ?? '') ? exportStages[job.stage as keyof typeof exportStages] : 'unknown';
       job.failureCode = job.expiresAt < Date.now() ? 'EXPORT_DEADLINE_EXCEEDED' : 'EXPORT_WORKER_INTERRUPTED';
+      if (job.state === 'pending') {
+        const entries = await readdir(path.join(this.directory, 'jobs')).catch(() => []);
+        let blockedByActive = false;
+        for (const entry of entries) {
+          if (entry === job.id || !/^[a-f0-9-]{36}$/.test(entry)) continue;
+          const other = await this.job(entry).catch(() => null);
+          if (other && other.state === 'running' && !interruptedExport(other)) {
+            blockedByActive = true;
+            break;
+          }
+        }
+        job.interruptionReason = blockedByActive ? 'queued_blocked_by_active_export' : 'queued_never_claimed';
+      } else {
+        job.interruptionReason = !alive(job.workerPid) ? 'worker_process_vanished' : 'running_deadline_exceeded';
+      }
       job.state = 'failed'; job.error = '后台渲染已中断或超时，请重新导出'; job.terminalAt = Date.now(); job.observedOutcome = 'unknown';
       await this.saveJob(job);
       const ledger = await this.reconcileTask(job);

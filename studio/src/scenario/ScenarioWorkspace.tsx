@@ -1190,6 +1190,8 @@ export function ScenarioWorkspace({
         onTogglePoolCollapsed={togglePoolCollapsed}
         onCopyAgentHandoff={() => void handleCopyAgentHandoff()}
         onExportBundle={() => void handleExportBundle()}
+        onOpenDesignProject={onOpenDesignProject}
+        onOpenMotionProject={onOpenMotionProject}
         exporting={exportingBundle}
         busy={busy}
       />

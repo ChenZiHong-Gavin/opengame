@@ -1,6 +1,7 @@
-"""Import a verified public main build into Prism dev from a maintainer's internal machine."""
+"""Import a verified public main build into Prism dev locally or through the dev gateway."""
 import argparse
 import copy
+from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -22,6 +23,21 @@ SLUG = r'[a-zA-Z0-9][a-zA-Z0-9_-]{0,100}'
 def require(condition, message):
     if not condition:
         raise ValueError(message)
+
+
+@contextmanager
+def report_failure(stage):
+    try:
+        yield
+    except Exception as error:
+        summary = os.getenv('GITHUB_STEP_SUMMARY')
+        if summary:
+            # Only controlled stage names and gateway HTTP codes belong in the public run.
+            http = re.fullmatch(r'(MACHINE|FILES|CHANNEL) request returned HTTP ([1-5][0-9]{2})', str(error))
+            detail = f' ({http[1]} HTTP {http[2]})' if http else ''
+            with open(summary, 'a') as out:
+                out.write(f'Prism dev failed during {stage}{detail}.\n')
+        raise
 
 
 def cli_json(*args):
@@ -60,11 +76,11 @@ def from_github(commit, directory, build_run=None):
     raise ValueError('No verified template artifact found for this main commit')
 
 
-def published():
+def published(warp=None):
     require(re.fullmatch(r'https://[a-zA-Z0-9.-]+/files/', FILES), 'Configure OPENGAME_PRISM_INTERNAL_ORIGIN')
     require(re.fullmatch(r'https://[a-zA-Z0-9.-]+/resources/' + re.escape(RESOURCE) + '/channels/default/main.json', CHANNEL),
             'Configure OPENGAME_PRISM_DEV_CHANNEL_URL for the game directory')
-    release = fetch_json(CHANNEL)
+    release = warp.channel() if warp else fetch_json(CHANNEL)
     require(release['resourceId'] == RESOURCE and release['environment'] == 'dev'
             and release['channel'] == 'default' and release['content'], 'Unexpected Prism publication')
     return release
@@ -132,10 +148,18 @@ def run(args):
     require(not (args.manifest and args.apply), 'Local manifests are only accepted for read-only plans')
     with tempfile.TemporaryDirectory() as temp:
         work = Path(temp)
-        manifest = json.loads(args.manifest.read_text()) if args.manifest else from_github(args.commit, work, getattr(args, 'build_run', None))
-        require(manifest['commit'] == args.commit, 'Artifact commit mismatch')
-        base = published()
-        pages, changed, added = plan(manifest, base, args.player)
+        with report_failure('build artifact verification'):
+            manifest = json.loads(args.manifest.read_text()) if args.manifest else from_github(args.commit, work, getattr(args, 'build_run', None))
+            require(manifest['commit'] == args.commit, 'Artifact commit mismatch')
+        warp = None
+        if any(key.startswith('OPENGAME_PRISM_') and '_WARP_' in key for key in os.environ):
+            from prism_dev_warp import Warp
+            with report_failure('gateway configuration, machine identity and player verification'):
+                warp = Warp(RESOURCE)
+                warp.preflight(args.workspace, FILES, args.player, args.apply)
+        with report_failure('dev channel read and catalog planning'):
+            base = published(warp) if warp else published()
+            pages, changed, added = plan(manifest, base, args.player)
         print(f'{args.commit[:12]} -> dev/default {base["version"]}: {len(changed)} changed, '
               f'{len(added)} newly introduced (hidden), {len(pages)} locales', flush=True)
         if os.getenv('GITHUB_STEP_SUMMARY'):
@@ -149,6 +173,13 @@ def run(args):
                     if row != before:
                         fields = sorted(k for k in row if before is None or row[k] != before.get(k))
                         print(f'{locale}/{row["id"]}: {", ".join(fields)}')
+        if warp:
+            with report_failure('resource and dev head verification'):
+                heads = warp_heads(warp, base, args.workspace)
+            if args.apply:
+                with report_failure('archive synchronization, candidate publication and readback'):
+                    publish_warp(warp, work, args, manifest, base, pages, heads)
+            return
         if not args.apply or pages == base['content']:
             return
         require(args.version and args.receipts and args.workspace and args.folder,
@@ -190,11 +221,8 @@ def run(args):
             return heads
 
         heads = check_head()
-        locks = {g['id']: g['bundle'] for g in manifest['games']}
-        source_ids = {g['id'] for page in base['content'].values() for g in page['games']
-                      if g['id'] in locks and g.get('source') == FILES + locks[g['id']]['sha256']}
-        for slug in sorted(set(locks) - source_ids):
-            mirror(prism, work, args, slug, locks[slug])
+        for game in bundles_to_mirror(manifest, base):
+            mirror(prism, work, args, game['id'], game['bundle'])
         prod = next((h['current_publication_id'] for h in heads if h['environment'] == 'prod'
                      and h.get('channel', 'default') == 'default'), None)
         created = apply('create', operation='create-version', semanticVersion=args.version, sourcePublicationId=prod,
@@ -217,7 +245,95 @@ def run(args):
         print(f'Published and verified dev/default {live["version"]} ({live["publicationId"]})')
 
 
-def mirror(prism, work, args, slug, lock):
+def warp_heads(warp, live, workspace):
+    resource = warp.query('resource')
+    require(resource['resource']['id'] == RESOURCE and resource['resource']['workspace_id'] == workspace,
+            'Unexpected Prism resource or workspace')
+    heads = {h['environment']: h for h in resource['heads'] if h.get('channel', 'default') == 'default'}
+    require('dev' in heads, 'Missing dev/default head for the game resource')
+    dev = heads['dev']
+    require(dev['current_publication_id'] == live['publicationId'] and dev['version_id'] == live['versionId']
+            and dev['schema_id'] == live['schemaId'] and dev['delivery_status'] == 'succeeded',
+            'Prism dev head differs from the delivered channel')
+    return heads
+
+
+def publish_warp(warp, work, args, manifest, base, pages, heads):
+    require(re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', args.version or '') and args.workspace and args.folder,
+            '--apply requires a semantic version, workspace and folder')
+    # The version ID survives loss of the runner. Its note binds it to the original dev head and plan.
+    identity = '/'.join((RESOURCE, 'dev/default', args.commit, args.version))
+    version_id = 'ver_' + uuid.uuid5(uuid.NAMESPACE_URL, identity).hex
+    contents = json.dumps([base['schemaId'], pages], sort_keys=True, separators=(',', ':')).encode()
+    digest = hashlib.sha256(contents).hexdigest()
+    already_live = base['versionId'] == version_id
+
+    def candidate():
+        rows = warp.query('version', id=version_id)['items']
+        if not rows:
+            return None
+        row, = rows
+        note = json.loads(row['note'])
+        require(row['id'] == version_id and row['semantic_version'] == args.version
+                and note['commit'] == args.commit and note['sha256'] == digest
+                and (already_live or note['base'] == base['publicationId']),
+                'Existing Prism candidate belongs to a different plan')
+        return row
+
+    row = candidate()
+    if not row and pages == base['content'] and not already_live:
+        return
+    if not already_live:
+        for game in bundles_to_mirror(manifest, base):
+            mirror(None, work, args, game['id'], game['bundle'], warp)
+        warp_heads(warp, base, args.workspace)
+        if not row:
+            note = json.dumps(dict(commit=args.commit, base=base['publicationId'], sha256=digest))
+            created = warp.command('create-version', version_id, semanticVersion=args.version, note=note,
+                                   sourcePublicationId=heads.get('prod', {}).get('current_publication_id'))
+            require(created['id'] == version_id and created['edit_revision'] == 1, 'Unexpected create result')
+            row = candidate()
+        if row and row['edit_revision'] == 1:
+            saved = warp.command('replace-contents', version_id, type='version', expectedRevision=1,
+                                 schemaId=base['schemaId'], contents={k: json.dumps(v, ensure_ascii=False)
+                                                                    for k, v in pages.items()})
+            require(saved['id'] == version_id and saved['edit_revision'] == 2, 'Unexpected save result')
+            row = candidate()
+    require(row and row['edit_revision'] == 2 and row['schema_id'] == base['schemaId']
+            and {c['locale'] for c in row['contents']} == set(pages), 'Unexpected candidate revision, schema or locales')
+    for locale, page in pages.items():
+        stored = warp.query('content', type='version', id=version_id, locale=locale)['content']
+        require(stored and json.loads(stored['content']) == page, 'Candidate differs from reviewed content: ' + locale)
+
+    publication_id = base['publicationId']
+    if not already_live:
+        # Prism keys publish receipts by actor. A rotated token must not duplicate an in-flight delivery.
+        prior = warp.query('publications', versionId=version_id, environment='dev', channel='default')['items']
+        if prior:
+            publication, = prior
+            require(publication['created_by'] == warp.actor and publication['version_revision'] == 2
+                    and publication['delivery_status'] in ('preparing', 'pending', 'delivering', 'failed'),
+                    'Inspect the existing candidate publication before retrying')
+        warp_heads(warp, base, args.workspace)
+        result = warp.command('publish-dev', version_id, channel='default', expectedRevision=2,
+                              requestId=str(uuid.uuid5(uuid.NAMESPACE_URL, version_id + '/dev/default')))
+        publication_id = result['id']
+    live = published(warp)
+    dev = warp_heads(warp, live, args.workspace)['dev']
+    require(live['publicationId'] == publication_id and live['versionId'] == version_id and live['version'] == args.version
+            and live['content'] == pages and live['schemaId'] == base['schemaId'] and dev['version_revision'] == 2,
+            'Dev read-back differs from the submitted version')
+    print(f'Published and verified dev/default {args.version} ({publication_id})')
+
+
+def bundles_to_mirror(manifest, base):
+    games = {g['id']: g for g in manifest['games']}
+    source_ids = {g['id'] for page in base['content'].values() for g in page['games']
+                  if g['id'] in games and g.get('source') == FILES + games[g['id']]['bundle']['sha256']}
+    return [games[slug] for slug in sorted(games.keys() - source_ids)]
+
+
+def mirror(prism, work, args, slug, lock, warp=None):
     digest = lock['sha256']
     archive = work / 'bundle.zip'
     def verify(file):
@@ -226,12 +342,18 @@ def mirror(prism, work, args, slug, lock):
                     'Invalid bundle bytes: ' + slug)
 
     def download(url):
-        subprocess.run(['curl', '--fail', '--silent', '--show-error', '--max-time', '180', '--max-filesize',
+        curl = ['curl', '--disable'] if warp else ['curl']
+        subprocess.run([*curl, '--fail', '--silent', '--show-error', '--max-time', '180', '--max-filesize',
                         str(lock['bytes']), '--output', archive, url], check=True)
         verify(archive)
     # Only hashes cross the boundary; all HTTP origins and CLI operations are fixed here.
-    status = subprocess.check_output(['curl', '--head', '--silent', '--show-error', '--max-time', '30',
-                                      '--output', os.devnull, '--write-out', '%{http_code}', FILES + digest], text=True)
+    if warp:
+        if warp.file(digest, lock['bytes'], missing_ok=True):
+            return
+        status = '404'
+    else:
+        status = subprocess.check_output(['curl', '--head', '--silent', '--show-error', '--max-time', '30',
+                                          '--output', os.devnull, '--write-out', '%{http_code}', FILES + digest], text=True)
     if status == '404':
         staged = work / 'objects' / (digest + '.zip')
         if staged.parent.is_dir():
@@ -241,6 +363,10 @@ def mirror(prism, work, args, slug, lock):
             # Legacy publisher artifacts contain only the catalog.
             download(BUNDLES + digest + '.zip')
             staged = archive
+        if warp:
+            warp.upload(staged, f'{slug}-{digest}.zip', digest, args.workspace, args.folder, FILES + digest)
+            warp.file(digest, lock['bytes'])
+            return
         receipt = args.receipts / ('upload-' + digest + '.json')
         require(not receipt.exists(), f'Inspect the previous upload using prism recover --receipt {receipt}')
         prism('resources', 'files', 'upload', '--workspace', args.workspace, '--folder', args.folder,

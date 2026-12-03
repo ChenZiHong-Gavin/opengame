@@ -9,30 +9,34 @@ import type { GalleryTemplate, TemplatePage } from '../../../shared/catalog';
 import { useI18n } from '../i18n/I18n';
 import { RemixIcon } from '../icons/RemixIcons';
 import { TemplateGalleryCard } from './TemplateGalleryCard';
-import { useTemplatePlaybackActive, type TemplatePlaybackStore } from './useTemplatePlayback';
 import { motionApi } from './useWorkspace';
 import { useWorkspaceChrome } from './WorkspaceChromeContext';
+import './sceneDiscovery.css';
 
 // Each Explore collection owns its loaded pages. New pages append to the existing collection.
 export function useExploreTemplates(category: string | undefined, locale: string, search = '', limit = 8, firstPages?: Map<string, TemplatePage>) {
-  const cacheKey = JSON.stringify([category, locale, search, limit]);
-  const cached = firstPages?.get(cacheKey);
+  const queryKey = JSON.stringify([category, locale, search, limit]);
+  const cached = firstPages?.get(queryKey);
   const [pages, setPages] = useState<TemplatePage[]>(() => cached ? [cached] : []);
   const [offset, setOffset] = useState(0);
   const [attempt, setAttempt] = useState(0);
   const [error, setError] = useState(false);
   const [loading, setLoading] = useState(Boolean(category) && !cached);
-  const queryKey = JSON.stringify([category, locale, search, limit]);
   const [loadedQuery, setLoadedQuery] = useState(queryKey);
+  const [loadedFetchKey, setLoadedFetchKey] = useState<string | null>(null);
   if (loadedQuery !== queryKey) {
     setLoadedQuery(queryKey);
+    setLoadedFetchKey(null);
     setPages(cached ? [cached] : []);
     setOffset(0);
     setError(false);
     setLoading(Boolean(category) && !cached);
   }
+  const fetchKey = `${queryKey}:${offset}:${attempt}`;
   useEffect(() => {
-    if (!category) return;
+    if (!category || loadedFetchKey === fetchKey) return;
+    setError(false);
+    if (!cached || offset > 0) setLoading(true);
     const controller = new AbortController();
     const query = new URLSearchParams({ category, locale, covered: 'true', limit: String(limit), offset: String(offset) });
     if (search) query.set('query', search);
@@ -41,7 +45,9 @@ export function useExploreTemplates(category: string | undefined, locale: string
     }).then(page => {
       if (!Array.isArray(page.items)) throw new Error('Invalid template page');
       if (controller.signal.aborted) return;
-      if (offset === 0) firstPages?.set(cacheKey, page);
+      if (offset === 0) firstPages?.set(queryKey, page);
+      setError(false);
+      setLoadedFetchKey(fetchKey);
       setPages(existing => {
         const previous = offset === 0 ? [] : existing;
         const seen = new Set(previous.flatMap(group => group.items.map(item => item.id)));
@@ -55,7 +61,7 @@ export function useExploreTemplates(category: string | undefined, locale: string
     }).catch(() => { if (!controller.signal.aborted) setError(true); })
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
-  }, [category, locale, offset, attempt, search, limit, firstPages, cacheKey]);
+  }, [category, locale, offset, attempt, search, limit, firstPages, queryKey, cached, fetchKey, loadedFetchKey]);
   const next = pages.at(-1)?.next;
   function loadMore() {
     if (loading || next == null || next <= offset) return;
@@ -123,34 +129,17 @@ export const TemplatePromptAction = memo(function TemplatePromptAction({
   </Button>;
 });
 
-const EMPTY_PLAYBACK_STORE: TemplatePlaybackStore = {
-  subscribe: () => () => {},
-  isPlaying: () => false,
-  getSnapshot: () => new Set<string>(),
-  setPriority: () => {},
-};
-
 export const ExploreTemplateCard = memo(function ExploreTemplateCard({
   item,
-  playback,
-  active,
-  onPriority,
   onTry,
   onOpen,
 }: {
   item: GalleryTemplate;
-  playback?: TemplatePlaybackStore;
-  active?: boolean;
-  onPriority?: (id: string | null) => void;
-  onTry: (prompt: string, item?: GalleryTemplate) => void;
+  onTry?: (prompt: string, item?: GalleryTemplate) => void;
   onOpen?: (item: GalleryTemplate) => void;
 }) {
   const { t } = useI18n();
   const { openLibrary } = useWorkspaceChrome();
-  const playbackId = 'community/' + item.id;
-  const subscribedActive = useTemplatePlaybackActive(playback ?? EMPTY_PLAYBACK_STORE, playback ? playbackId : undefined);
-  const isActive = playback ? subscribedActive : Boolean(active);
-  const priorityHandler = playback ? playback.setPriority : (onPriority ?? EMPTY_PLAYBACK_STORE.setPriority);
 
   const handleSelect = useCallback((template: GalleryTemplate, trigger: HTMLButtonElement) => {
     onOpen?.(template);
@@ -165,11 +154,11 @@ export const ExploreTemplateCard = memo(function ExploreTemplateCard({
         {item.duration != null && <small className="om-feed-duration">{durationLabel}{item.description ? ' · ' : ''}</small>}
         {item.description}
       </p>
-      <TemplatePromptAction item={item} onTry={onTry} />
+      {onTry && <TemplatePromptAction item={item} onTry={onTry} />}
     </div>
   ), [durationLabel, item, onTry]);
 
-  return <TemplateGalleryCard brandedFallback showCoverDuration={false} template={item} playbackId={playbackId} active={isActive} onPriority={priorityHandler}
+  return <TemplateGalleryCard brandedFallback showCoverDuration={false} template={item}
     onSelect={handleSelect}
     footer={footer} />;
 });

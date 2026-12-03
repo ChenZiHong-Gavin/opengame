@@ -5,7 +5,7 @@ import type { Model } from '../../../shared/gateway';
 import { useI18n } from '../i18n/I18n';
 import { RemixIcon } from '../icons/RemixIcons';
 import { capabilityScene, sceneDestination, studioScenes, supportsScene, type StudioDestination, type StudioScene } from './creativeStudios';
-import { sceneExamples } from './sceneShowcase';
+import { MEGA_MENU_DEMO_POSTERS } from './routingMeta';
 import { editImageScene, generationMenuModels, imageModelBadge, imageScene, type ModelFamily } from './imageMenuModels';
 import { ModelAvatar } from './settingsPrimitives';
 import type { useMediaCatalog } from './useMediaCatalog';
@@ -63,7 +63,7 @@ function ImageMenuArt({ scene }: { scene: typeof sceneCards[number]['id'] }) {
   return <span className={`om-scene-tile-art om-media-demo om-${demo}-demo`} aria-hidden="true">
     <span className="om-media-demo-frame">
       {demo === 'image' ? <>
-        <img src={sceneExamples[scene][0].poster} alt="" />
+        <img src={MEGA_MENU_DEMO_POSTERS['text-to-image']} alt="" />
         <span className="om-image-demo-input">
           <span className="om-image-demo-lines"><i /><i /><i /></span>
           <span className="om-image-demo-send">↑</span>

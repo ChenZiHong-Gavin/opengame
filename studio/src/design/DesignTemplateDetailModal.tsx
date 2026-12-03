@@ -1,3 +1,4 @@
+import '../../../packages/design-system/studio/media-detail.css';
 import { useEffect, useRef, useState, type RefObject } from 'react';
 import { Dialog } from '@base-ui/react/dialog';
 import { Button } from 'open-design-ui/button';

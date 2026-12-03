@@ -6,7 +6,7 @@ import path from 'node:path';
 import type { WorkspaceStore } from '../workspace.ts';
 import { AssetLibrary } from './asset-library.ts';
 import { preflightAssetCapabilityGenerate } from './capability-center.ts';
-import { balanceLowTopupForJob, type McpChannel } from './media-use.ts';
+import { balanceLowTopupForJob, busyQueueGuidanceForJob, codexRecoveryHandoffForJob, type McpChannel } from './media-use.ts';
 import {
   classifyRejectionError,
   extractRequestReferenceMeta,
@@ -18,6 +18,7 @@ import { gatewayFor } from './service.ts';
 import { requireNativeRuntime } from '../scripts/npm-runtime.mjs';
 import { pluginRoot } from '../hyperframes.ts';
 import { readLibraryAsset } from './asset-read.ts';
+import { isStaticImageOrGlbFilename } from './asset-probe.ts';
 
 export async function assetOperation(
   store: WorkspaceStore,
@@ -39,7 +40,7 @@ export async function assetOperation(
   }
   if (args.action === 'update') return { asset: await library.update(args.assetId, args.changes) };
   if (args.action === 'import') {
-    if (!/\.glb$/i.test(String(args.sourcePath ?? ''))) {
+    if (!isStaticImageOrGlbFilename(String(args.sourcePath ?? ''))) {
       await requireNativeRuntime(pluginRoot, 'media');
     }
     return { asset: await library.importFile(args.sourcePath, { requestId: args.requestId, name: args.name || path.basename(args.sourcePath), assetId: args.assetId, parentVersionId: args.parentVersionId }) };
@@ -68,7 +69,7 @@ export async function assetOperation(
           ...(args.capabilityId ? { capabilityId: args.capabilityId } : {}),
           ...(effectiveOptions ? { capabilityOptions: effectiveOptions } : {}),
           references: args.references, conversationId: args.conversationId } }, host, { entrySurface });
-      return { job, next: { action: 'status', jobId: job.id } };
+      return { job, ...busyQueueGuidanceForJob(job, Date.now(), gateway.effectiveNextAttemptAt(job)), next: { action: 'status', jobId: job.id } };
     } catch (error) {
       if (!enteredGatewaySubmit) {
         const cap = typeof args.capabilityId === 'string' ? findCapability(args.capabilityId) : undefined;
@@ -109,16 +110,20 @@ export async function assetOperation(
     if (args.action === 'resume') return { job: await gateway.resume(job.id, args.requestId) };
     if (args.action === 'retry_save') return { job: await gateway.retrySave(job.id) };
     if (args.action === 'cancel') return { job: await gateway.cancel(job.id, { source: channel === 'gui' ? 'studio' : 'mcp' }) };
-    const topupFields = await balanceLowTopupForJob(gateway, job, {
+    const handoffOptions = {
       channel,
       mcpChannel,
-      studioId: 'assets',
+      studioId: 'assets' as const,
       directory: (store.workspaceStore ?? store).directory,
       tracking,
       host,
       emitUpgradeLinkResult,
-    });
-    return { job, ...topupFields };
+    };
+    const busyFields = busyQueueGuidanceForJob(job, Date.now(), gateway.effectiveNextAttemptAt(job));
+    const topupFields = await balanceLowTopupForJob(gateway, job, handoffOptions);
+    if (Object.keys(topupFields).length > 0) return { job, ...busyFields, ...topupFields };
+    const codexRecoveryFields = await codexRecoveryHandoffForJob(gateway, job, handoffOptions);
+    return { job, ...busyFields, ...codexRecoveryFields };
   }
   if (args.action === 'import_to_project') {
     if (!importProject || !args.projectId || !args.requestId) throw new Error('Explicit projectId and requestId are required');

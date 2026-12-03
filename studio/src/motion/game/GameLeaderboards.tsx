@@ -1,17 +1,23 @@
 import { Button } from 'open-design-ui/button';
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { isAllowedExternalCoverUrl } from '../../../../shared/external-playable-feed';
 import type { GameCard, GameGenre } from '../../../../shared/game-contract';
 import { Select, type SelectOption } from '../../components/ui/Select';
 import { useI18n } from '../../i18n/I18n';
 import { RemixIcon } from '../../icons/RemixIcons';
 import { useCardImpressions } from '../useTemplateImpressions';
 import {
+  externalCoverProxyUrl,
   getExternalPlayableMetaById,
   isExternalEmbedRemixBlocked,
+  reportExternalCoverOriginFailure,
+  reportExternalCoverOriginSuccess,
+  useExternalCoverOriginHealth,
   warmExternalGameOrigins,
 } from './externalPlayableGames';
 import { coverUrl, formatPlays, genreCovers, genreLabels, settingCovers } from './gameCatalog';
 import {
+  boardOrderForRegion,
   buildGameLeaderboards,
   buildOpportunityBoard,
   leaderboardAuthor,
@@ -23,7 +29,7 @@ import {
 } from './gameLeaderboardData';
 import {
   bundledMarketTrendsSnapshot,
-  defaultTrendRegionForLocale,
+  detectDefaultTrendRegion,
   MARKET_TREND_REGIONS,
   MECHANIC_DESCRIPTORS,
   opportunityPromptForLocale,
@@ -53,36 +59,17 @@ export interface OpportunitySelection {
   seoKeywords: string[];
 }
 
-const boardCopy: Record<LeaderboardId, { title: string; formula: string; icon: string }> = {
-  h5_playable: {
-    title: 'Global H5 playable',
-    formula: 'Curated playable H5 games — click to play instantly',
-    icon: 'gamepad-line',
-  },
-  market_trends: {
-    title: 'Regional gameplay trends',
-    formula: 'OpenGame playable templates ranked by desensitized multi-platform gameplay heat (zero third-party IP)',
-    icon: 'bar-chart-box-line',
-  },
-  opportunities: {
-    title: 'Blue-ocean opportunities',
-    formula: 'High-demand mechanics with low template supply — start an original game with one click',
-    icon: 'flashlight-line',
-  },
-  monetize: {
-    title: 'WeChat Mini Game earners',
-    formula: 'Portrait money-making templates suited to WeChat Mini Games, in recommended order',
-    icon: 'gamepad-line',
-  },
-  new: { title: 'New games', formula: 'Most recently added first', icon: 'time-line' },
-  social: { title: 'Viral on social', formula: "Views on the creator's original X post (2026-11-20)", icon: 'share-forward-line' },
-  origin_earn: { title: 'Original hits', formula: 'Public chart position of the original game, not earnings on OpenGame', icon: 'bar-chart-box-line' },
-  hot: { title: 'Trending', formula: 'People who remixed it in the last 7 days', icon: 'fire-line' },
-  remix: { title: 'Most remixed', formula: 'Published remixes in the last 7 days', icon: 'file-copy-line' },
+const boardCopy: Record<LeaderboardId, { title: string; icon: string }> = {
+  h5_playable: { title: 'Global H5 playable', icon: 'gamepad-line' },
+  market_trends: { title: 'Regional gameplay trends', icon: 'bar-chart-box-line' },
+  opportunities: { title: 'Blue-ocean opportunities', icon: 'flashlight-line' },
+  monetize: { title: 'WeChat Mini Game earners', icon: 'gamepad-line' },
+  new: { title: 'New games', icon: 'time-line' },
+  social: { title: 'Viral on social', icon: 'share-forward-line' },
+  origin_earn: { title: 'Original hits', icon: 'bar-chart-box-line' },
+  hot: { title: 'Trending', icon: 'fire-line' },
+  remix: { title: 'Most remixed', icon: 'file-copy-line' },
 };
-
-/** Boards shown on the Leaderboards tab, in display order; every board uses live or curated data. */
-const firstReleaseBoards: LeaderboardId[] = ['h5_playable', 'market_trends', 'opportunities', 'monetize', 'social', 'new'];
 
 /**
  * The Leaderboards tab of Discover templates:
@@ -99,6 +86,7 @@ export function GameLeaderboards({
   remixingGameId = null,
   onCreateFromTrend,
   trendsSnapshot = bundledMarketTrendsSnapshot,
+  defaultRegion,
 }: {
   games: GameCard[];
   externalGames?: GameCard[];
@@ -108,10 +96,15 @@ export function GameLeaderboards({
   remixingGameId?: string | null;
   onCreateFromTrend?: (opportunity: OpportunitySelection) => void;
   trendsSnapshot?: MarketTrendsSnapshot;
+  defaultRegion?: MarketTrendRegion;
 }) {
   const { t, locale } = useI18n();
   const [manualRegion, setManualRegion] = useState<MarketTrendRegion | null>(null);
-  const region = manualRegion ?? defaultTrendRegionForLocale(locale);
+  const detectedRegion = useMemo(
+    () => defaultRegion ?? detectDefaultTrendRegion(locale),
+    [defaultRegion, locale],
+  );
+  const region = manualRegion ?? detectedRegion;
   const remixPendingRef = useRef(false);
   const remixCooldownTimerRef = useRef<number | null>(null);
   useEffect(() => {
@@ -152,21 +145,18 @@ export function GameLeaderboards({
       if (board.entries.length > 0) byId.set(board.id, board);
     }
     if (opportunityBoard.entries.length > 0) byId.set('opportunities', opportunityBoard);
-    return firstReleaseBoards
+    return boardOrderForRegion(region)
       .map(id => byId.get(id))
       .filter((board): board is GameLeaderboard | OpportunityLeaderboard => Boolean(board));
-  }, [gameBoards, opportunityBoard]);
+  }, [gameBoards, opportunityBoard, region]);
 
-  const regionOptions = useMemo<SelectOption[]>(() => MARKET_TREND_REGIONS.map(id => {
-    const count = trendsSnapshot.regionSamples?.[id] ?? 0;
-    return {
-      value: id,
-      label: count > 0
-        ? `${t(REGION_LABELS[id])} (${formatPlays(count, locale)})`
-        : t(REGION_LABELS[id]),
-      icon: <RemixIcon name="global-line" size={13} />,
-    };
-  }), [locale, t, trendsSnapshot.regionSamples]);
+  const regionOptions = useMemo<SelectOption[]>(() => MARKET_TREND_REGIONS.map(id => ({
+    value: id,
+    label: t(REGION_LABELS[id]),
+    icon: <RemixIcon name="global-line" size={13} />,
+  })), [t]);
+
+  const hasRegionSamples = (trendsSnapshot.regionSamples?.[region] ?? 0) > 0;
 
   const boardsRef = useRef<HTMLElement>(null);
   const scroller = useRef<HTMLDivElement>(null);
@@ -322,11 +312,12 @@ export function GameLeaderboards({
     </div>
 
     <div ref={scroller} className="om-game-boards-scroll">
-      {visibleBoards.map(board => (
+      {visibleBoards.map((board, columnIndex) => (
         board.id === 'opportunities'
           ? <OpportunityColumn
               key={board.id}
               board={board as OpportunityLeaderboard}
+              columnIndex={columnIndex}
               createsOriginal={Boolean(onCreateFromTrend)}
               guidedItemKey={guidedTarget?.boardId === board.id ? guidedTarget.itemKey : null}
               onCreate={entry => {
@@ -337,6 +328,7 @@ export function GameLeaderboards({
           : <LeaderboardColumn
               key={board.id}
               board={board as GameLeaderboard}
+              columnIndex={columnIndex}
               getTitle={getTitle}
               remixingGameId={remixingGameId}
               guidedItemKey={guidedTarget?.boardId === board.id ? guidedTarget.itemKey : null}
@@ -367,6 +359,9 @@ export function GameLeaderboards({
             />
       ))}
     </div>
+    {hasRegionSamples && (
+      <p className="om-game-boards-footnote">{t('Based on public chart samples')}</p>
+    )}
   </section>;
 }
 
@@ -380,6 +375,7 @@ function PointingHandCue() {
 
 function LeaderboardColumn({
   board,
+  columnIndex,
   getTitle,
   remixingGameId,
   guidedItemKey,
@@ -387,6 +383,7 @@ function LeaderboardColumn({
   onRemix,
 }: {
   board: GameLeaderboard;
+  columnIndex: number;
   getTitle: (game: GameCard) => string;
   remixingGameId: string | null;
   guidedItemKey: string | null;
@@ -407,6 +404,7 @@ function LeaderboardColumn({
       {board.entries.map(entry => <li key={entry.game.id}>
         <LeaderboardRow
           entry={entry}
+          columnIndex={columnIndex}
           title={getTitle(entry.game)}
           remixing={remixingGameId === entry.game.id}
           remixBusy={Boolean(remixingGameId)}
@@ -416,12 +414,27 @@ function LeaderboardColumn({
         />
       </li>)}
     </ol>
-    <p className="om-game-board-formula">{t(copy.formula)}</p>
   </section>;
+}
+
+const distinctFallbackCoverPool: string[] = Array.from(
+  new Set(
+    [...Object.values(genreCovers), ...Object.values(settingCovers)].filter((url): url is string => Boolean(url)),
+  ),
+);
+
+function fallbackCoverForGame(game: GameCard): string | null {
+  if (!game.external?.embeddable || distinctFallbackCoverPool.length === 0) {
+    return genreCovers[game.genre] ?? null;
+  }
+  let hash = 2166136261;
+  for (const ch of game.id) hash = Math.imul(hash ^ ch.charCodeAt(0), 16777619);
+  return distinctFallbackCoverPool[(hash >>> 0) % distinctFallbackCoverPool.length];
 }
 
 function LeaderboardRow({
   entry,
+  columnIndex,
   title,
   remixing,
   remixBusy,
@@ -430,6 +443,7 @@ function LeaderboardRow({
   onRemix,
 }: {
   entry: LeaderboardEntry;
+  columnIndex: number;
   title: string;
   remixing: boolean;
   remixBusy: boolean;
@@ -438,15 +452,40 @@ function LeaderboardRow({
   onRemix?: () => void;
 }) {
   const { t, locale } = useI18n();
-  const fallbackCover = genreCovers[entry.game.genre];
-  const resolvedCover = coverUrl(entry.game) ?? fallbackCover;
-  const [coverFailed, setCoverFailed] = useState(false);
-  useEffect(() => {
-    setCoverFailed(false);
-  }, [resolvedCover]);
-  const cover = coverFailed ? fallbackCover : resolvedCover;
-  const metric = formatMetric(entry.metric, locale, t, entry.trendMeta);
   const externalMeta = getExternalPlayableMetaById(entry.game.id);
+  const fallbackCover = fallbackCoverForGame(entry.game);
+  const resolvedCover = coverUrl(entry.game);
+  const directRemoteCover =
+    externalMeta && isAllowedExternalCoverUrl(externalMeta.coverUrl, externalMeta.provider)
+      ? externalMeta.coverUrl
+      : resolvedCover && /^https:\/\//i.test(resolvedCover)
+        ? resolvedCover
+        : null;
+  const coverKey = directRemoteCover ?? resolvedCover;
+  const { directDegraded, proxyDegraded } = useExternalCoverOriginHealth(directRemoteCover);
+  const proxyCover =
+    externalMeta && isAllowedExternalCoverUrl(externalMeta.coverUrl, externalMeta.provider)
+      ? externalCoverProxyUrl(entry.game.id)
+      : null;
+  const coverCandidates = useMemo(() => {
+    const list: string[] = [];
+    if (directRemoteCover && !directDegraded) list.push(directRemoteCover);
+    if (proxyCover && !proxyDegraded) list.push(proxyCover);
+    if (!directRemoteCover && !proxyCover && resolvedCover) list.push(resolvedCover);
+    if (fallbackCover && !list.includes(fallbackCover)) list.push(fallbackCover);
+    return list;
+  }, [directDegraded, directRemoteCover, fallbackCover, proxyCover, proxyDegraded, resolvedCover]);
+  const [coverFailures, setCoverFailures] = useState<{ key: string | null; failed: string[] }>({
+    key: coverKey,
+    failed: [],
+  });
+  const failedCovers = coverFailures.key === coverKey ? coverFailures.failed : [];
+  const cover = coverCandidates.find(candidate => !failedCovers.includes(candidate)) ?? fallbackCover ?? null;
+  const isRemoteCover = Boolean(cover && directRemoteCover && cover === directRemoteCover);
+  const isProxyCover = Boolean(cover && proxyCover && cover === proxyCover);
+  const eagerThumb = columnIndex < 3 && entry.rank <= 5;
+  const highPriorityThumb = columnIndex < 2 && entry.rank <= 3;
+  const metric = formatMetric(entry.metric, locale, t, entry.trendMeta);
   const remixBlocked = isExternalEmbedRemixBlocked(entry.game.id);
   const subtitle = entry.trendMeta
     ? `${t(MECHANIC_DESCRIPTORS[entry.trendMeta.mechanicId]?.title ?? entry.trendMeta.mechanicId)} · ${t('{value} chart hits', { value: entry.trendMeta.marketHits })}`
@@ -478,10 +517,25 @@ function LeaderboardRow({
           <img
             src={cover}
             alt=""
-            loading={entry.rank <= 6 ? 'eager' : 'lazy'}
+            width={56}
+            height={56}
+            loading={eagerThumb ? 'eager' : 'lazy'}
+            fetchPriority={highPriorityThumb ? 'high' : undefined}
             decoding="async"
+            referrerPolicy={isRemoteCover ? 'no-referrer' : undefined}
+            onLoad={() => {
+              if (isRemoteCover) reportExternalCoverOriginSuccess(directRemoteCover, 'direct');
+              else if (isProxyCover) reportExternalCoverOriginSuccess(directRemoteCover, 'proxy');
+            }}
             onError={() => {
-              if (!coverFailed && fallbackCover && cover !== fallbackCover) setCoverFailed(true);
+              if (isRemoteCover) reportExternalCoverOriginFailure(directRemoteCover, 'direct');
+              else if (isProxyCover) reportExternalCoverOriginFailure(directRemoteCover, 'proxy');
+              if (cover) {
+                setCoverFailures(prev => {
+                  const base = prev.key === coverKey ? prev.failed : [];
+                  return base.includes(cover) ? prev : { key: coverKey, failed: [...base, cover] };
+                });
+              }
             }}
           />
         )}
@@ -538,11 +592,13 @@ function LeaderboardRow({
 
 function OpportunityColumn({
   board,
+  columnIndex,
   createsOriginal,
   guidedItemKey,
   onCreate,
 }: {
   board: OpportunityLeaderboard;
+  columnIndex: number;
   createsOriginal: boolean;
   guidedItemKey: string | null;
   onCreate: (entry: OpportunityEntry) => void;
@@ -570,6 +626,7 @@ function OpportunityColumn({
         });
         const keywords = entry.seoKeywords.slice(0, 2).join(' · ');
         const ctaLabel = createsOriginal ? t('Create original') : t('Play now');
+        const eagerThumb = columnIndex < 3 && entry.rank <= 5;
         return <li key={entry.mechanicId}>
           <div className="om-game-board-row" data-top={entry.rank <= 3 || undefined} data-guided-row={guidedItemKey === entry.mechanicId || undefined} data-opportunity={entry.mechanicId}>
             <Button
@@ -581,7 +638,7 @@ function OpportunityColumn({
             >
               <span className="om-game-board-rank" aria-hidden="true">{entry.rank}</span>
               <span className="om-game-board-thumb" aria-hidden="true">
-                {cover && <img src={cover} alt="" loading="lazy" decoding="async" />}
+                {cover && <img src={cover} alt="" width={56} height={56} loading={eagerThumb ? 'eager' : 'lazy'} decoding="async" />}
                 <span className="om-game-board-thumb-badge" data-kind="mechanic">
                   <RemixIcon name="puzzle-fill" size={11} />
                 </span>
@@ -612,7 +669,6 @@ function OpportunityColumn({
         </li>;
       })}
     </ol>
-    <p className="om-game-board-formula">{t(copy.formula)}</p>
   </section>;
 }
 

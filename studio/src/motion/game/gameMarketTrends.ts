@@ -146,10 +146,131 @@ export const MECHANIC_DESCRIPTORS: Record<MechanicId, MechanicDescriptor> = {
 
 export const bundledMarketTrendsSnapshot: MarketTrendsSnapshot = rawSnapshot as MarketTrendsSnapshot;
 
+const CHINA_TIME_ZONES = new Set([
+  'Asia/Shanghai',
+  'Asia/Chongqing',
+  'Asia/Chungking',
+  'Asia/Harbin',
+  'Asia/Urumqi',
+  'Asia/Kashgar',
+  'Asia/Hong_Kong',
+  'Asia/Macau',
+  'Asia/Macao',
+  'PRC',
+  'Hongkong',
+]);
+
+const JP_KR_TIME_ZONES = new Set([
+  'Asia/Tokyo',
+  'Asia/Seoul',
+  'Japan',
+  'ROK',
+]);
+
+const US_TIME_ZONES = new Set([
+  'America/New_York',
+  'America/Detroit',
+  'America/Kentucky/Louisville',
+  'America/Kentucky/Monticello',
+  'America/Indiana/Indianapolis',
+  'America/Indiana/Vincennes',
+  'America/Indiana/Winamac',
+  'America/Indiana/Marengo',
+  'America/Indiana/Petersburg',
+  'America/Indiana/Vevay',
+  'America/Indiana/Tell_City',
+  'America/Indiana/Knox',
+  'America/Chicago',
+  'America/Menominee',
+  'America/North_Dakota/Center',
+  'America/North_Dakota/New_Salem',
+  'America/North_Dakota/Beulah',
+  'America/Denver',
+  'America/Boise',
+  'America/Phoenix',
+  'America/Los_Angeles',
+  'America/Anchorage',
+  'America/Juneau',
+  'America/Sitka',
+  'America/Metlakatla',
+  'America/Yakutat',
+  'America/Nome',
+  'America/Adak',
+  'Pacific/Honolulu',
+  'EST5EDT',
+  'CST6CDT',
+  'MST7MDT',
+  'PST8PDT',
+]);
+
+const GENERIC_UTC_ZONES = new Set(['UTC', 'Etc/UTC', 'Etc/GMT', 'GMT', 'Etc/Universal', 'Etc/Zulu', 'Universal', 'Zulu']);
+
+function trendRegionFromTimeZone(timeZone: string | null | undefined): MarketTrendRegion | null {
+  const tz = timeZone?.trim();
+  if (!tz || GENERIC_UTC_ZONES.has(tz)) return null;
+  if (CHINA_TIME_ZONES.has(tz)) return 'cn';
+  if (JP_KR_TIME_ZONES.has(tz)) return 'jp-kr';
+  if (US_TIME_ZONES.has(tz) || tz.startsWith('US/')) return 'us';
+  // Any other explicit geographic IANA zone (e.g. Europe/Berlin, Asia/Singapore) maps to global trends.
+  return tz.includes('/') ? 'global' : null;
+}
+
+function trendRegionFromCountryCode(country: string): MarketTrendRegion {
+  const code = country.toUpperCase();
+  if (code === 'CN' || code === 'HK' || code === 'MO') return 'cn';
+  if (code === 'US') return 'us';
+  if (code === 'JP' || code === 'KR') return 'jp-kr';
+  return 'global';
+}
+
+function extractBcp47Region(tag: string): string | null {
+  const parts = tag.trim().split(/[-_]/);
+  for (let i = 1; i < parts.length; i += 1) {
+    if (/^[a-z]{2}$/i.test(parts[i])) return parts[i].toUpperCase();
+  }
+  return null;
+}
+
 export function defaultTrendRegionForLocale(locale: string): MarketTrendRegion {
   if (locale === 'zh-CN') return 'cn';
   if (locale === 'ja' || locale === 'ko') return 'jp-kr';
   return 'global';
+}
+
+/**
+ * Infer the user's default trend region locally with zero network requests:
+ * 1. System IANA timezone (physical region independent of UI language).
+ * 2. Browser BCP-47 region subtag (`navigator.languages`, e.g. `en-US`, `zh-CN`, `ja-JP`).
+ * 3. UI locale fallback (`defaultTrendRegionForLocale`).
+ */
+export function detectDefaultTrendRegion(
+  locale: string,
+  env?: { timeZone?: string | null; languages?: readonly string[] | null },
+): MarketTrendRegion {
+  let timeZone = env?.timeZone;
+  if (timeZone === undefined) {
+    try {
+      timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    } catch {
+      timeZone = null;
+    }
+  }
+  const byZone = trendRegionFromTimeZone(timeZone);
+  if (byZone) return byZone;
+
+  const languages = env?.languages !== undefined
+    ? env.languages
+    : (typeof navigator !== 'undefined'
+        ? (navigator.languages?.length ? navigator.languages : (navigator.language ? [navigator.language] : []))
+        : []);
+  if (languages) {
+    for (const tag of languages) {
+      const country = extractBcp47Region(tag);
+      if (country) return trendRegionFromCountryCode(country);
+    }
+  }
+
+  return defaultTrendRegionForLocale(locale);
 }
 
 export function opportunityPromptForLocale(mechanicId: MechanicId, locale: string, seoKeywords: string[]): string {

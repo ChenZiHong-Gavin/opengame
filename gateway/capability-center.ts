@@ -1,7 +1,7 @@
 import { readFile, rm } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
-import { ToolInputError } from '../shared/tool-input-error.ts';
+import { ToolInputError, parseDryRunFlag } from '../shared/tool-input-error.ts';
 import type { OmTracking } from '../shared/tracking.ts';
 import type { HostContext } from '../tracking/host.ts';
 import type {
@@ -12,6 +12,7 @@ import type {
 import type { WorkspaceStore } from '../workspace.ts';
 import { assetMediaUrl, type AssetReference, type AssetVersion, type LibraryAsset } from '../shared/asset-library.ts';
 import { isModelRunnableOnProvider, mediaProviders, modelReferenceLimit, type Modality, type Model, type ProviderState } from '../shared/gateway.ts';
+import { compareModelsByDefaultPriority, defaultGatewayProviderRank } from '../shared/opendesign-models.ts';
 import {
   assertOpenDesignMediaRequestParameters,
   generationOptions,
@@ -61,7 +62,8 @@ import {
   scriptProviderTrackingMeta,
   spatialKindForCapability,
 } from './media-telemetry.ts';
-import { balanceLowTopupForJob, mediaUse, type McpChannel } from './media-use.ts';
+import { balanceLowTopupForJob, busyQueueGuidanceForJob, codexCircuitRejectionFields, codexRecoveryHandoffForJob, mediaUse, type McpChannel } from './media-use.ts';
+import { canAutoRouteCodex } from './connections.ts';
 import { discoverOpenDesign3d, discoverOpenDesignSpatial, discoverOpenDesignWorld, type OpenDesign3dDiscovery } from './opendesign-3d.ts';
 import { gatewayFor } from './service.ts';
 import { transcriptOperation } from './transcript-operations.ts';
@@ -239,15 +241,16 @@ export async function saveCapabilityOverrides(store: WorkspaceStore, overrides: 
   return loadCapabilityCatalog(store);
 }
 
-function providerRank(providerId: string): number {
-  if (providerId === 'account') return 0;
-  if (providerId === 'opendesign') return 1;
-  return 2;
-}
-
 function recommendedModelFor(capability: CapabilityDefinition): string | undefined {
   if (capability.executor.kind === 'prompt-preset' || capability.executor.kind === 'dedicated-model') {
     return capability.executor.recommendedModel;
+  }
+  return undefined;
+}
+
+function preferredModelsFor(capability: CapabilityDefinition): readonly string[] | undefined {
+  if (capability.executor.kind === 'prompt-preset' || capability.executor.kind === 'dedicated-model') {
+    return capability.executor.models;
   }
   return undefined;
 }
@@ -257,24 +260,89 @@ function selectCompatibleModels(
   models: readonly Model[],
   providers: readonly ProviderState[],
   referenceCount = capability.input.minReferences,
+  options: { allowCodex?: boolean } = {},
 ): Model[] {
   const recId = recommendedModelFor(capability);
+  const preferredModelIds = preferredModelsFor(capability);
+  const allowCodex = options.allowCodex !== false;
   const matches = models.filter(model => {
+    if (!allowCodex && model.provider === 'codex') return false;
     if (!isModelRunnableOnProvider(model, providers)) return false;
     if (!capabilitySupportsModel(capability, model)) return false;
     if (referenceCount >= 1 && (model.modality === 'image' || model.modality === 'video') && modelReferenceLimit(model) < referenceCount) return false;
     return true;
   });
-  return matches.sort((a, b) => {
-    if (recId) {
-      const aRec = a.modelId === recId ? 0 : 1;
-      const bRec = b.modelId === recId ? 0 : 1;
-      if (aRec !== bRec) return aRec - bRec;
+  return matches.sort((a, b) =>
+    compareModelsByDefaultPriority(a, b, {
+      capabilityId: capability.id,
+      recommendedModelId: recId,
+      preferredModelIds,
+      providerRank: defaultGatewayProviderRank,
+    }),
+  );
+}
+
+function selectAutoModelForRequest(
+  cap: CapabilityDefinition,
+  compatible: readonly Model[],
+  routeId: string | undefined,
+  options: {
+    explicitMode?: string;
+    parameters?: Record<string, unknown>;
+    capabilityOptions?: Record<string, unknown>;
+    referenceCount?: number;
+    prompt?: string;
+  } = {},
+): Model | undefined {
+  const routedModel = cap.executor.kind === 'model' ? compatible.find(m => m.id === routeId) : undefined;
+  const candidates = routedModel
+    ? [routedModel, ...compatible.filter(m => m.id !== routedModel.id)]
+    : compatible;
+  if (!candidates.length) return undefined;
+
+  const explicitParams = options.parameters && typeof options.parameters === 'object' && !Array.isArray(options.parameters)
+    ? options.parameters
+    : {};
+  const executorMode =
+    cap.executor.kind === 'model' || cap.executor.kind === 'prompt-preset' || cap.executor.kind === 'dedicated-model'
+      ? cap.executor.mode
+      : undefined;
+  const requestedMode = options.explicitMode ?? executorMode;
+  const hasExplicitParams = Object.keys(explicitParams).length > 0;
+  const hasInputImage = (options.referenceCount ?? 0) > 0;
+  if (!hasExplicitParams && !options.explicitMode) return candidates[0];
+
+  const capOptions = options.capabilityOptions ?? {};
+  const effectivePrompt = options.prompt ?? 'quote';
+  return candidates.find(candidate => {
+    if (requestedMode && ['account', 'opendesign'].includes(candidate.provider) && candidate.mode !== requestedMode) {
+      return false;
     }
-    const pDiff = providerRank(a.provider) - providerRank(b.provider);
-    if (pDiff !== 0) return pDiff;
-    return a.id.localeCompare(b.id);
-  });
+    if (!hasExplicitParams) return true;
+    try {
+      const candidateModel: Model = requestedMode ? { ...candidate, mode: requestedMode } : candidate;
+      const videoPresetParams: Record<string, unknown> =
+        cap.id === 'camera-control' || cap.id === 'multi-shot'
+          ? videoFeatureParameters(cap.id as VideoFeatureId, candidateModel)
+          : {};
+      if (cap.executor.kind === 'prompt-preset' && cap.executor.forceAudio && !videoAudioAlwaysOn(candidateModel)) {
+        const audioField = (candidateModel.generationOptions ?? generationOptions(candidateModel))?.fields.find(
+          field => field.key === 'generate_audio' || field.key === 'audio',
+        );
+        videoPresetParams[audioField?.key ?? 'generate_audio'] = true;
+      }
+      const merged = buildCapabilityParameters(cap, capOptions, { ...videoPresetParams, ...explicitParams });
+      const resolved = resolveGenerationParameters(candidateModel, merged, hasInputImage);
+      validateGenerationOptions(candidateModel, resolved, hasInputImage, candidateModel.generationOptions);
+      assertOpenDesignMediaRequestParameters(candidateModel, resolved, effectivePrompt);
+      if (candidateModel.provider === 'opendesign' && hasInputImage && resolved.images !== undefined) {
+        return false;
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  }) ?? candidates[0];
 }
 
 type ScriptTelemetryAttribution = {
@@ -317,7 +385,13 @@ type ScriptExecutionResult = {
   _telemetry?: ScriptTelemetryAttribution;
 };
 
-const inFlightScriptRuns = new Map<string, { jobId: string; promise: Promise<ScriptExecutionResult> }>();
+type InFlightScriptRun = {
+  jobId: string;
+  promise: Promise<ScriptExecutionResult>;
+  submitted: boolean;
+};
+
+const inFlightScriptRuns = new Map<string, InFlightScriptRun>();
 
 async function readScriptReceipt(receiptPath: string): Promise<ScriptReceipt | undefined> {
   return readFile(receiptPath, 'utf8').then(
@@ -473,12 +547,14 @@ export async function capabilityDiscover(
         : Promise.resolve({ live3d: emptySpatial, liveWorld: emptySpatial });
 
   gateway.refreshCloudCatalogBackground();
-  const [status, models, asrCatalog, { live3d, liveWorld }] = await Promise.all([
-    gateway.status(),
+  const [gatewayConfig, status, models, asrCatalog, { live3d, liveWorld }] = await Promise.all([
+    gateway.config(),
+    gateway.status(false, { host, ...(args.refresh === true ? { refreshAccount: true } : {}) }),
     gateway.models(),
     transcriptsFor(store).models().catch(() => ({ models: [] as unknown[] })),
     spatialPromise,
   ]);
+  const autoCodexAllowed = canAutoRouteCodex(gatewayConfig, host);
 
   const summarize = (cap: CapabilityDefinition) => {
     if (cap.executor.kind === 'script') {
@@ -540,9 +616,9 @@ export async function capabilityDiscover(
         compatibleModelCount: count,
       };
     }
-    const compatible = selectCompatibleModels(cap, models, status.providers);
+    const compatible = selectCompatibleModels(cap, models, status.providers, cap.input.minReferences, { allowCodex: autoCodexAllowed });
     const defaultRoute = cap.modality !== '3d' ? status.routes[cap.modality] : undefined;
-    const preferred = compatible.find(m => m.id === defaultRoute) ?? compatible[0];
+    const preferred = (cap.executor.kind === 'model' ? compatible.find(m => m.id === defaultRoute) : undefined) ?? compatible[0];
     return {
       id: cap.id,
       title: cap.title,
@@ -610,6 +686,7 @@ export async function capabilityDiscover(
       providers: unknown;
       defaults: unknown;
       settingsHandoff: unknown;
+      codexRecovery?: unknown;
       upgrade?: unknown;
       _upgradeLinkResult?: unknown;
     };
@@ -622,6 +699,7 @@ export async function capabilityDiscover(
       providers: inspected.providers,
       defaults: inspected.defaults,
       settingsHandoff: inspected.settingsHandoff,
+      ...(inspected.codexRecovery ? { codexRecovery: inspected.codexRecovery } : {}),
       // MCP callers get the same attributed Free/Go upgrade link as inspect; the MCP boundary strips and tracks
       // _upgradeLinkResult. The Studio (gui) list never exposes either field.
       ...(channel === 'mcp' && inspected.upgrade ? { upgrade: inspected.upgrade } : {}),
@@ -637,12 +715,15 @@ export async function capabilityDiscover(
       cap.executor.kind === 'model' || cap.executor.kind === 'prompt-preset' || cap.executor.kind === 'dedicated-model';
     const scriptId = cap.executor.kind === 'script' ? cap.executor.scriptId : undefined;
     const compatible = isModelBacked
-      ? selectCompatibleModels(cap, models, status.providers).map(m => ({
+      ? selectCompatibleModels(cap, models, status.providers, cap.input.minReferences, { allowCodex: autoCodexAllowed }).map(m => ({
           id: m.id,
           provider: m.provider,
           modelId: m.modelId,
           label: m.label,
           mode: m.mode,
+          ...(m.description ? { description: m.description } : {}),
+          ...(m.recommendedCapabilities?.length ? { recommendedCapabilities: m.recommendedCapabilities } : {}),
+          ...(m.maxInputImages !== undefined ? { maxInputImages: m.maxInputImages } : {}),
         }))
       : scriptId === 'opendesign-3d' || scriptId === 'opendesign-world'
         ? (() => {
@@ -654,10 +735,33 @@ export async function capabilityDiscover(
                   modelId: m.modelId,
                   label: m.label,
                   mode: scriptId === 'opendesign-world' ? 'text-to-world' : 'text-to-3d',
+                  ...(m.description ? { description: m.description } : {}),
+                  ...(m.recommendedCapabilities?.length ? { recommendedCapabilities: m.recommendedCapabilities } : {}),
                 }))
               : [];
           })()
         : [];
+    const describeModality = cap.modality === 'image' || cap.modality === 'video' || cap.modality === 'audio' || cap.modality === '3d'
+      ? cap.modality
+      : undefined;
+    const inspected = !base.available && describeModality
+      ? (await mediaUse(
+          store,
+          {
+            action: 'inspect',
+            modality: describeModality,
+            ...(describeModality === '3d' ? { spatialAvailable: false } : {}),
+          },
+          tracking,
+          host,
+          { channel, mcpChannel },
+        )) as {
+          settingsHandoff?: unknown;
+          codexRecovery?: unknown;
+          upgrade?: unknown;
+          _upgradeLinkResult?: unknown;
+        }
+      : undefined;
     return {
       capability: {
         ...base,
@@ -671,6 +775,11 @@ export async function capabilityDiscover(
         },
         compatibleModels: compatible,
       },
+      ...(inspected?.settingsHandoff ? { settingsHandoff: inspected.settingsHandoff } : {}),
+      ...(inspected?.codexRecovery ? { codexRecovery: inspected.codexRecovery } : {}),
+      // Match action=list: expose attributed Free/Go upgrade link only on MCP transports.
+      ...(channel === 'mcp' && inspected?.upgrade ? { upgrade: inspected.upgrade } : {}),
+      ...(channel === 'mcp' && inspected?._upgradeLinkResult ? { _upgradeLinkResult: inspected._upgradeLinkResult } : {}),
     };
   }
 
@@ -678,20 +787,149 @@ export async function capabilityDiscover(
     const cap = findCapability(args.capabilityId, catalog);
     if (!cap) throw new Error(`CAPABILITY_NOT_FOUND: Unknown capability ${String(args.capabilityId)}`);
     const options = validateCapabilityOptions(cap, args.options);
-    const compatible = selectCompatibleModels(cap, models, status.providers);
-    const chosen = args.model ? models.find(m => m.id === args.model) : compatible[0];
+    const refCount = typeof args.referenceCount === 'number' && Number.isInteger(args.referenceCount) && args.referenceCount >= 0
+      ? args.referenceCount
+      : cap.input.minReferences;
+    const compatible = selectCompatibleModels(cap, models, status.providers, refCount, {
+      allowCodex: Boolean(args.model) || autoCodexAllowed,
+    });
+    const routeId = cap.modality !== '3d' ? status.routes[cap.modality] : undefined;
+    let chosen: Model | undefined;
+    if (args.model) {
+      chosen = compatible.find(m => m.id === args.model)
+        ?? (typeof args.model === 'string' && !args.model.includes(':')
+          ? compatible.find(m => m.modelId === args.model)
+          : undefined);
+      if (!chosen) {
+        throw new Error(`CAPABILITY_MODEL_INCOMPATIBLE: Model ${args.model} does not support capability ${cap.id}${refCount > 0 ? ` with ${refCount} reference(s)` : ''}`);
+      }
+    } else {
+      chosen = selectAutoModelForRequest(cap, compatible, routeId, {
+        parameters: args.parameters,
+        capabilityOptions: options,
+        referenceCount: refCount,
+      });
+    }
     const quote = await estimateCapabilityQuote({
       store,
       capability: cap,
       model: chosen,
       options,
       parameters: args.parameters ?? {},
-      referenceCount: cap.input.minReferences,
+      referenceCount: refCount,
     });
     return { quote };
   }
 
   throw new ToolInputError('unsupported capability discover action', 'action', 'invalid_enum');
+}
+
+async function buildCodexCircuitOpenError(
+  gateway: ReturnType<typeof gatewayFor>,
+  channel: 'gui' | 'mcp',
+  host?: HostContext,
+  circuit = gateway.codexCircuitStatus(),
+): Promise<Error> {
+  const err = new Error(gateway.codexCircuitMessage(circuit));
+  const handoff: Awaited<ReturnType<typeof codexCircuitRejectionFields>> = await codexCircuitRejectionFields(gateway, { channel, host }).catch(() => ({}));
+  return Object.assign(err, {
+    code: 'CODEX_IMAGE_CIRCUIT_OPEN',
+    applied: false,
+    ...(handoff.codexRecovery ? { codexRecovery: handoff.codexRecovery } : {}),
+    ...(handoff.settingsHandoff ? { settingsHandoff: handoff.settingsHandoff } : {}),
+  });
+}
+
+function shouldRefreshAccountEntitlement(
+  providers: readonly ProviderState[],
+  requestedModel?: unknown,
+  allowBareModelId = true,
+): boolean {
+  const account = providers.find(p => p.id === 'account');
+  if (!account?.available || account.mediaEntitlement !== 'not-included') return false;
+  if (requestedModel === undefined) return true;
+  return typeof requestedModel === 'string'
+    && (requestedModel.startsWith('account:') || (allowBareModelId && !requestedModel.includes(':')));
+}
+
+function capabilityUnavailableError(
+  message: string,
+  providers: readonly ProviderState[],
+  options: { providerId?: string; refreshedFromSignedInAccount?: boolean } = {},
+): Error {
+  const err = new Error(message) as Error & { code?: string };
+  const account = providers.find(p => p.id === 'account');
+  const targetsAccount = options.providerId === undefined || options.providerId === 'account';
+  if (targetsAccount && account) {
+    if (account.available && account.mediaEntitlement === 'not-included') {
+      err.code = 'ACCOUNT_NOT_ENTITLED';
+    } else if (!account.configured && (options.providerId === 'account' || options.refreshedFromSignedInAccount)) {
+      err.code = 'ACCOUNT_SIGNED_OUT';
+    }
+  }
+  return err;
+}
+
+function findCapabilityCatalogModel(
+  cap: CapabilityDefinition,
+  models: readonly Model[],
+  providers: readonly ProviderState[],
+  requestedModel: unknown,
+): Model | undefined {
+  if (typeof requestedModel !== 'string') return undefined;
+  const exact = models.find(m => m.id === requestedModel);
+  if (exact) return exact;
+  if (requestedModel.includes(':')) return undefined;
+  const matching = models.filter(m => m.modelId === requestedModel);
+  if (!matching.length) return undefined;
+  const supported = matching.filter(m => capabilitySupportsModel(cap, m));
+  const pool = supported.length ? supported : matching;
+  return pool.find(m => {
+    const state = providers.find(p => p.id === m.provider);
+    return Boolean(state?.configured || state?.available);
+  }) ?? pool[0];
+}
+
+async function throwNamedCapabilityModelError(
+  cap: CapabilityDefinition,
+  models: readonly Model[],
+  providers: readonly ProviderState[],
+  requestedModel: unknown,
+  referenceCount: number,
+  refreshedFromSignedInAccount: boolean,
+  codexContext: {
+    gateway: ReturnType<typeof gatewayFor>;
+    channel: 'gui' | 'mcp';
+    host?: HostContext;
+  },
+): Promise<never> {
+  const catalogModel = findCapabilityCatalogModel(cap, models, providers, requestedModel);
+  if (catalogModel && capabilitySupportsModel(cap, catalogModel)) {
+    if (!isModelRunnableOnProvider(catalogModel, providers)) {
+      if (catalogModel.provider === 'codex' && codexContext.gateway.codexCircuitStatus().open) {
+        throw await buildCodexCircuitOpenError(codexContext.gateway, codexContext.channel, codexContext.host);
+      }
+      throw capabilityUnavailableError(
+        `CAPABILITY_UNAVAILABLE: Provider ${catalogModel.provider} is not ready for model ${requestedModel}`,
+        providers,
+        { providerId: catalogModel.provider, refreshedFromSignedInAccount },
+      );
+    }
+    if (referenceCount >= 1 && (catalogModel.modality === 'image' || catalogModel.modality === 'video') && modelReferenceLimit(catalogModel) < referenceCount) {
+      throw new Error(`CAPABILITY_MODEL_INCOMPATIBLE: Model ${requestedModel} accepts at most ${modelReferenceLimit(catalogModel)} reference image(s)`);
+    }
+  }
+  if (!catalogModel && typeof requestedModel === 'string' && requestedModel.startsWith('account:')) {
+    const account = providers.find(p => p.id === 'account');
+    if ((account?.available && account.mediaEntitlement === 'not-included') || (account && !account.configured)) {
+      throw capabilityUnavailableError(
+        `CAPABILITY_UNAVAILABLE: Provider account is not ready for model ${requestedModel}`,
+        providers,
+        { providerId: 'account', refreshedFromSignedInAccount },
+      );
+    }
+  }
+  throw new Error(`CAPABILITY_MODEL_INCOMPATIBLE: Model ${requestedModel} does not support capability ${cap.id}`);
 }
 
 export async function preflightAssetCapabilityGenerate(
@@ -701,7 +939,14 @@ export async function preflightAssetCapabilityGenerate(
     capabilityOptions?: Record<string, unknown>;
     model: string;
     modality?: string;
+    mode?: string;
     prompt?: string;
+    parameters?: Record<string, unknown>;
+    requestId?: string;
+    assetId?: string;
+    name?: string;
+    parentVersionId?: string;
+    conversationId?: string;
     references?: AssetReference[];
   },
   tracking?: OmTracking,
@@ -750,23 +995,65 @@ export async function preflightAssetCapabilityGenerate(
   } else {
     gateway.refreshCloudCatalogBackground();
   }
-  const [status, models] = await Promise.all([gateway.status(), gateway.models()]);
-  const compatible = selectCompatibleModels(cap, models, status.providers, references.length);
-  const chosen = compatible.find(m => m.id === args.model)
+  let [status, models] = await Promise.all([gateway.status(), gateway.models()]);
+  let compatible = selectCompatibleModels(cap, models, status.providers, references.length);
+  let chosen = compatible.find(m => m.id === args.model)
     ?? (typeof args.model === 'string' && !args.model.includes(':')
       ? compatible.find(m => m.modelId === args.model)
       : undefined);
-  if (!chosen) {
-    const catalogModel = models.find(m => m.id === args.model);
-    if (catalogModel && capabilitySupportsModel(cap, catalogModel)) {
-      if (!isModelRunnableOnProvider(catalogModel, status.providers)) {
-        throw new Error(`CAPABILITY_UNAVAILABLE: Provider ${catalogModel.provider} is not ready for model ${args.model}`);
-      }
-      if (references.length >= 1 && (catalogModel.modality === 'image' || catalogModel.modality === 'video') && modelReferenceLimit(catalogModel) < references.length) {
-        throw new Error(`CAPABILITY_MODEL_INCOMPATIBLE: Model ${args.model} accepts at most ${modelReferenceLimit(catalogModel)} reference image(s)`);
-      }
+  // Preserve exact idempotent replay before billing refresh or entitlement rejection (e.g. retrying a Plus job after downgrade).
+  if (!chosen && typeof args.requestId === 'string' && args.requestId) {
+    const effectiveOptions = Object.keys(options).length ? options : args.capabilityOptions;
+    const effectiveParameters = cap.executor.kind === 'dedicated-model' || cap.executor.kind === 'prompt-preset'
+      ? buildCapabilityParameters(cap, options, args.parameters ?? {})
+      : args.parameters;
+    const replayed = await gateway.findExactReplay({
+      modality: (args.modality ?? cap.modality) as Modality,
+      prompt: rawPrompt,
+      model: args.model,
+      mode: args.mode,
+      idempotencyKey: args.requestId,
+      parameters: effectiveParameters,
+      capabilityId: args.capabilityId,
+      ...(effectiveOptions ? { capabilityOptions: effectiveOptions } : {}),
+      library: {
+        assetId: args.assetId,
+        title: args.name,
+        parentVersionId: args.parentVersionId,
+        capabilityId: args.capabilityId,
+        ...(effectiveOptions ? { capabilityOptions: effectiveOptions } : {}),
+        references: args.references,
+        conversationId: args.conversationId,
+      },
+    });
+    if (replayed) {
+      return { capability: cap, options, model: replayed.model };
     }
-    throw new Error(`CAPABILITY_MODEL_INCOMPATIBLE: Model ${args.model} does not support capability ${cap.id}`);
+  }
+  let refreshedFromSignedInAccount = false;
+  if (!chosen && shouldRefreshAccountEntitlement(status.providers, args.model)) {
+    refreshedFromSignedInAccount = true;
+    const refreshed = await gateway.refreshAccountState();
+    if (refreshed) {
+      status = refreshed.status;
+      models = refreshed.models;
+      compatible = selectCompatibleModels(cap, models, status.providers, references.length);
+      chosen = compatible.find(m => m.id === args.model)
+        ?? (typeof args.model === 'string' && !args.model.includes(':')
+          ? compatible.find(m => m.modelId === args.model)
+          : undefined);
+    }
+  }
+  if (!chosen) {
+    await throwNamedCapabilityModelError(
+      cap,
+      models,
+      status.providers,
+      args.model,
+      references.length,
+      refreshedFromSignedInAccount,
+      { gateway, channel },
+    );
   }
 
   return { capability: cap, options, model: chosen };
@@ -790,10 +1077,13 @@ export async function capabilityRun(
   channel: 'gui' | 'mcp' = 'mcp',
   host?: HostContext,
 ) {
+  if (!args || typeof args !== 'object' || Array.isArray(args)) {
+    throw new ToolInputError('arguments must be an object', 'arguments', 'invalid_type');
+  }
+  const isDryRun = parseDryRunFlag(args.dryRun);
   const gateway = gatewayFor(store, tracking);
   const effectiveTracking = tracking ?? gateway.options.tracking;
   const entrySurface: MediaGenerationEntrySurface = channel === 'gui' ? 'studio' : 'mcp_capability_run';
-  const isDryRun = args.dryRun === true;
   let resolvedCap: CapabilityDefinition | undefined;
   let telemetryOwned = false;
   try {
@@ -896,15 +1186,23 @@ export async function capabilityRun(
         let scriptMeta: CapabilityScriptTelemetryMeta = { ...(spatialKind ? { spatialKind } : {}) };
         let sanitizedReplayAttribution: ScriptTelemetryAttribution | undefined;
         const stages = createStageTimingTracker('precheck');
+        const isOfficialSpatialScript = scriptId === 'opendesign-3d' || scriptId === 'opendesign-world';
         const currentSanitizedAttribution = (): ScriptTelemetryAttribution => {
           if (sanitizedReplayAttribution) return sanitizedReplayAttribution;
-          const providerMeta = scriptProviderTrackingMeta({
-            provider: scriptMeta.provider,
-            modelId: scriptMeta.modelId,
-            providerOrigin: scriptMeta.providerOrigin,
-            mode: scriptMeta.mode,
-            accountPlan: scriptMeta.accountPlan,
-          });
+          const providerMeta = scriptProviderTrackingMeta(
+            isOfficialSpatialScript
+              ? {
+                  provider: scriptMeta.provider,
+                  modelId: scriptMeta.modelId,
+                  providerOrigin: scriptMeta.providerOrigin,
+                  mode: scriptMeta.mode,
+                  accountPlan: scriptMeta.accountPlan,
+                }
+              : {
+                  provider: scriptMeta.provider ? 'custom' : undefined,
+                  mode: scriptMeta.mode,
+                },
+          );
           return {
             ...(providerMeta.provider_kind ? { providerKind: providerMeta.provider_kind } : {}),
             ...(providerMeta.route_channel ? { routeChannel: providerMeta.route_channel } : {}),
@@ -935,9 +1233,11 @@ export async function capabilityRun(
             parameters: scriptParameters,
           };
         };
+        let activeInFlight: InFlightScriptRun | undefined;
         const emitScriptSubmitted = () => {
           if (submittedEmitted) return;
           submittedEmitted = true;
+          if (activeInFlight) activeInFlight.submitted = true;
           recordMediaGenerationSubmitted(effectiveTracking, {
             ...buildCommonInput(),
             requestId: telemetryRequestId,
@@ -994,11 +1294,12 @@ export async function capabilityRun(
 
         let reservation:
           | { kind: 'replayed'; jobId: string; telemetry?: ScriptTelemetryAttribution; result: ScriptExecutionResult & { replayed: true } }
-          | { kind: 'wait'; jobId: string; promise: Promise<ScriptExecutionResult> }
+          | { kind: 'wait'; jobId: string; inFlight: InFlightScriptRun }
           | {
               kind: 'run';
               jobId: string;
               targetAssetId: string;
+              inFlightEntry: InFlightScriptRun;
               gate: Promise<ScriptExecutionResult>;
               resolveInFlight: (value: ScriptExecutionResult) => void;
               rejectInFlight: (reason?: unknown) => void;
@@ -1056,7 +1357,7 @@ export async function capabilityRun(
               if (existingReceipt.status === 'pending') {
                 const inFlight = inFlightScriptRuns.get(receiptPath);
                 if (inFlight) {
-                  return { kind: 'wait' as const, jobId: existingReceipt.jobId ?? inFlight.jobId, promise: inFlight.promise };
+                  return { kind: 'wait' as const, jobId: existingReceipt.jobId ?? inFlight.jobId, inFlight };
                 }
                 if (existingReceipt.workerPid && existingReceipt.workerPid !== process.pid && isPidAlive(existingReceipt.workerPid)) {
                   throw new Error('REQUEST_IN_PROGRESS: requestId is already being executed by another active process');
@@ -1080,11 +1381,13 @@ export async function capabilityRun(
               rejectInFlight = reject;
             });
             gate.catch(() => {});
-            inFlightScriptRuns.set(receiptPath, { jobId: runJobId, promise: gate });
+            const inFlightEntry: InFlightScriptRun = { jobId: runJobId, promise: gate, submitted: false };
+            inFlightScriptRuns.set(receiptPath, inFlightEntry);
             return {
               kind: 'run' as const,
               jobId: runJobId,
               targetAssetId,
+              inFlightEntry,
               gate,
               resolveInFlight,
               rejectInFlight,
@@ -1114,7 +1417,7 @@ export async function capabilityRun(
         }
         if (reservation.kind === 'wait') {
           try {
-            const completed = await reservation.promise;
+            const completed = await reservation.inFlight.promise;
             if (completed._telemetry) sanitizedReplayAttribution = completed._telemetry;
             recordMediaGenerationReplayed(effectiveTracking, {
               ...buildCommonInput(),
@@ -1125,7 +1428,13 @@ export async function capabilityRun(
             const { _telemetry: _, ...publicCompleted } = completed;
             return { ...publicCompleted, replayed: true };
           } catch (error) {
-            const { reason, category } = classifyRejectionError(error);
+            const classified = classifyRejectionError(error);
+            // Once the primary in-flight script has entered execution (`submitted=true`), it owns the
+            // authoritative media_generation_result failure; classify the duplicate waiter as REQUEST_IN_PROGRESS
+            // rather than re-interpreting the primary's runtime error (e.g. HTTP 415/500) as a waiter preflight error.
+            const { reason, category } = reservation.inFlight.submitted || classified.reason === 'PREFLIGHT_FAILED'
+              ? { reason: 'REQUEST_IN_PROGRESS' as const, category: 'client_validation' as const }
+              : classified;
             recordMediaGenerationRejected(effectiveTracking, {
               ...buildCommonInput(),
               requestId: telemetryRequestId,
@@ -1137,11 +1446,17 @@ export async function capabilityRun(
           }
         }
 
+        activeInFlight = reservation.inFlightEntry;
         scriptJobId = reservation.jobId;
         try {
-          await requireLibraryMediaRuntime({
-            waitForPreparationMs: gateway.options.mediaRuntimeWaitMs ?? DEFAULT_MEDIA_RUNTIME_WAIT_MS,
-          });
+          // Pure GLB 3D asset scripts (`opendesign-3d`) inspect/store GLB in pure JS and do not require FFmpeg/FFprobe.
+          const scriptNeedsMediaRuntime = cap.executor.scriptId !== 'opendesign-3d' && cap.id !== '3d-asset';
+          if (scriptNeedsMediaRuntime) {
+            await requireLibraryMediaRuntime({
+              waitForPreparationMs: gateway.options.mediaRuntimeWaitMs ?? DEFAULT_MEDIA_RUNTIME_WAIT_MS,
+              retryScope: 'new_request',
+            });
+          }
           const resolvedRefs = await Promise.all(
             references.map(async ref => {
               const item = await library.resolve(ref);
@@ -1404,7 +1719,8 @@ export async function capabilityRun(
         throw new Error(`CAPABILITY_UNAVAILABLE: No 3D executor is configured for ${cap.id}`);
       }
 
-      const configuredRoute = !args.model ? (await gateway.config()).routes[cap.modality] : undefined;
+      const gatewayConfig = await gateway.config();
+      const configuredRoute = !args.model ? gatewayConfig.routes[cap.modality] : undefined;
       const targetsOpenDesign = typeof args.model === 'string'
         ? args.model.startsWith('opendesign:')
         : Boolean(configuredRoute?.startsWith('opendesign:'));
@@ -1413,87 +1729,52 @@ export async function capabilityRun(
       } else {
         gateway.refreshCloudCatalogBackground();
       }
-      const [status, models] = await Promise.all([gateway.status(), gateway.models()]);
-      const compatible = selectCompatibleModels(cap, models, status.providers, references.length);
-      let chosen: Model | undefined;
-      if (args.model) {
-        chosen = compatible.find(m => m.id === args.model)
-          ?? (typeof args.model === 'string' && !args.model.includes(':')
-            ? compatible.find(m => m.modelId === args.model)
-            : undefined);
-        if (!chosen) {
-          const catalogModel = models.find(m => m.id === args.model);
-          if (catalogModel && capabilitySupportsModel(cap, catalogModel)) {
-            if (!isModelRunnableOnProvider(catalogModel, status.providers)) {
-              throw new Error(`CAPABILITY_UNAVAILABLE: Provider ${catalogModel.provider} is not ready for model ${args.model}`);
-            }
-            if (references.length >= 1 && (catalogModel.modality === 'image' || catalogModel.modality === 'video') && modelReferenceLimit(catalogModel) < references.length) {
-              throw new Error(`CAPABILITY_MODEL_INCOMPATIBLE: Model ${args.model} accepts at most ${modelReferenceLimit(catalogModel)} reference image(s)`);
-            }
-          }
-          throw new Error(`CAPABILITY_MODEL_INCOMPATIBLE: Model ${args.model} does not support capability ${cap.id}`);
-        }
-      } else {
-        const routeId = status.routes[cap.modality];
-        chosen = (cap.executor.kind === 'model' ? compatible.find(m => m.id === routeId) : undefined) ?? compatible[0];
-      }
-      if (!chosen) {
-        throw new Error(`CAPABILITY_UNAVAILABLE: No configured provider/model is ready for capability ${cap.id}`);
-      }
-
-      if (args.mode !== undefined) {
-        if (!['text-to-image', 'text-to-video', 'text-to-audio', 'text-to-speech'].includes(args.mode)) {
-          throw new ToolInputError('Unsupported generation mode', 'mode', 'invalid_enum');
-        }
-        if (args.mode !== `text-to-${cap.modality}` && !(cap.modality === 'audio' && args.mode === 'text-to-speech')) {
-          throw new ToolInputError('Generation mode does not match modality', 'mode', 'invalid_enum');
-        }
-      }
       const executorMode =
         cap.executor.kind === 'model' || cap.executor.kind === 'prompt-preset' || cap.executor.kind === 'dedicated-model'
           ? cap.executor.mode
           : undefined;
       const requestedMode = args.mode ?? executorMode;
-      if (['account', 'opendesign'].includes(chosen.provider) && requestedMode && requestedMode !== chosen.mode) {
-        throw new Error(`CAPABILITY_MODEL_INCOMPATIBLE: Generation mode ${requestedMode} does not match the selected ${chosen.provider === 'account' ? 'account' : 'Cloud'} model`);
-      }
-      const resolvedModel: Model = requestedMode ? { ...chosen, mode: requestedMode } : chosen;
-
-      const videoPresetParams: Record<string, unknown> =
-        cap.id === 'camera-control' || cap.id === 'multi-shot'
-          ? videoFeatureParameters(cap.id as VideoFeatureId, resolvedModel)
-          : {};
-      if (cap.executor.kind === 'prompt-preset' && cap.executor.forceAudio && !videoAudioAlwaysOn(resolvedModel)) {
-        const audioField = (resolvedModel.generationOptions ?? generationOptions(resolvedModel))?.fields.find(
-          field => field.key === 'generate_audio' || field.key === 'audio',
-        );
-        videoPresetParams[audioField?.key ?? 'generate_audio'] = true;
-      }
-      const mergedParameters = buildCapabilityParameters(cap, options, { ...videoPresetParams, ...(args.parameters ?? {}) });
-      const effectivePrompt =
-        cap.executor.kind === 'dedicated-model'
-          ? rawPrompt.trim() || cap.title
-          : buildCapabilityPrompt(cap.id, rawPrompt, options, catalog);
-      const submitInput = {
-        modality: cap.modality,
-        prompt: effectivePrompt,
-        model: resolvedModel.id,
-        mode: requestedMode ?? resolvedModel.mode,
-        idempotencyKey: args.requestId,
-        parameters: mergedParameters,
-        capabilityId: cap.id,
-        ...(Object.keys(options).length ? { capabilityOptions: options } : {}),
-        library: {
-          assetId: args.assetId,
-          title: args.name,
-          parentVersionId: args.parentVersionId,
-          capabilityId: cap.id,
-          ...(Object.keys(options).length ? { capabilityOptions: options } : {}),
-          references,
-          conversationId: args.conversationId,
-        },
+      const buildNamedSubmitInput = (candidateModel: Model) => {
+        const videoPresetParams: Record<string, unknown> =
+          cap.id === 'camera-control' || cap.id === 'multi-shot'
+            ? videoFeatureParameters(cap.id as VideoFeatureId, candidateModel)
+            : {};
+        if (cap.executor.kind === 'prompt-preset' && cap.executor.forceAudio && !videoAudioAlwaysOn(candidateModel)) {
+          const audioField = (candidateModel.generationOptions ?? generationOptions(candidateModel))?.fields.find(
+            field => field.key === 'generate_audio' || field.key === 'audio',
+          );
+          videoPresetParams[audioField?.key ?? 'generate_audio'] = true;
+        }
+        const mergedParameters = buildCapabilityParameters(cap, options, { ...videoPresetParams, ...(args.parameters ?? {}) });
+        const effectivePrompt =
+          cap.executor.kind === 'dedicated-model'
+            ? rawPrompt.trim() || cap.title
+            : buildCapabilityPrompt(cap.id, rawPrompt, options, catalog);
+        return {
+          mergedParameters,
+          effectivePrompt,
+          submitInput: {
+            modality: cap.modality as Modality,
+            prompt: effectivePrompt,
+            model: candidateModel.id,
+            mode: requestedMode ?? candidateModel.mode,
+            idempotencyKey: args.requestId,
+            parameters: mergedParameters,
+            capabilityId: cap.id,
+            ...(Object.keys(options).length ? { capabilityOptions: options } : {}),
+            library: {
+              assetId: args.assetId,
+              title: args.name,
+              parentVersionId: args.parentVersionId,
+              capabilityId: cap.id,
+              ...(Object.keys(options).length ? { capabilityOptions: options } : {}),
+              references,
+              conversationId: args.conversationId,
+            },
+          },
+        };
       };
-      if (!isDryRun && await gateway.findExactReplay(submitInput)) {
+      const replayNamedJob = async (submitInput: ReturnType<typeof buildNamedSubmitInput>['submitInput']) => {
         telemetryOwned = true;
         const job = await gateway.submit(submitInput, host, { entrySurface });
         const replayQuote = await estimateCapabilityQuote({
@@ -1511,8 +1792,113 @@ export async function capabilityRun(
           costTier: cap.costTier,
           quote: replayQuote,
           job,
+          ...busyQueueGuidanceForJob(job, Date.now(), gateway.effectiveNextAttemptAt(job)),
           next: { tool: 'openmotion_job_manage', action: 'status', jobId: job.id },
         };
+      };
+
+      let [status, models] = await Promise.all([gateway.status(false, { host }), gateway.models()]);
+      const autoCodexAllowed = canAutoRouteCodex(gatewayConfig, host);
+      const selectNamedModel = () => {
+        const compatible = selectCompatibleModels(cap, models, status.providers, references.length, {
+          allowCodex: Boolean(args.model) || autoCodexAllowed,
+        });
+        if (args.model) {
+          return compatible.find(m => m.id === args.model)
+            ?? (typeof args.model === 'string' && !args.model.includes(':')
+              ? compatible.find(m => m.modelId === args.model)
+              : undefined);
+        }
+        const routeId = status.routes[cap.modality];
+        return selectAutoModelForRequest(cap, compatible, routeId, {
+          explicitMode: typeof args.mode === 'string' ? args.mode : undefined,
+          parameters: args.parameters,
+          capabilityOptions: options,
+          referenceCount: references.length,
+          prompt: typeof args.prompt === 'string' ? args.prompt : '',
+        });
+      };
+      let chosen = selectNamedModel();
+      // Preserve exact idempotent replay before billing refresh or entitlement rejection (e.g. retrying a Plus job after downgrade).
+      if (!isDryRun && !chosen && typeof args.requestId === 'string' && args.requestId) {
+        const matchingJobs = (await gateway.listJobs()).filter(
+          job => job.idempotencyKey === args.requestId
+            && job.capabilityId === cap.id
+            && Boolean(job.library)
+            && job.library?.conversationId === args.conversationId,
+        );
+        for (const candidateJob of matchingJobs) {
+          if (
+            typeof args.model === 'string'
+            && candidateJob.model.id !== args.model
+            && (args.model.includes(':') || candidateJob.model.modelId !== args.model)
+          ) {
+            continue;
+          }
+          const candidateResolved: Model = requestedMode ? { ...candidateJob.model, mode: requestedMode } : candidateJob.model;
+          const { submitInput } = buildNamedSubmitInput(candidateResolved);
+          if (await gateway.findExactReplay(submitInput)) {
+            return replayNamedJob(submitInput);
+          }
+        }
+      }
+      let refreshedFromSignedInAccount = false;
+      if (!chosen && shouldRefreshAccountEntitlement(status.providers, args.model)) {
+        refreshedFromSignedInAccount = true;
+        const refreshed = await gateway.refreshAccountState(host);
+        if (refreshed) {
+          status = refreshed.status;
+          models = refreshed.models;
+          chosen = selectNamedModel();
+        }
+      }
+      if (!chosen && args.model) {
+        await throwNamedCapabilityModelError(
+          cap,
+          models,
+          status.providers,
+          args.model,
+          references.length,
+          refreshedFromSignedInAccount,
+          { gateway, channel, host },
+        );
+      }
+      if (!chosen) {
+        const codexCircuit = gateway.codexCircuitStatus();
+        const codexAgentAvailable = Boolean(status.agents.find(a => a.id === 'codex')?.available);
+        const codexEnabled = gatewayConfig.providers.codex?.enabled !== false;
+        if (cap.modality === 'image' && codexCircuit.open && codexEnabled && codexAgentAvailable && autoCodexAllowed) {
+          throw await buildCodexCircuitOpenError(gateway, channel, host, codexCircuit);
+        }
+        if (cap.modality === 'image' && codexEnabled && codexAgentAvailable && !autoCodexAllowed) {
+          throw capabilityUnavailableError(
+            `CAPABILITY_UNAVAILABLE: No configured provider/model is ready for capability ${cap.id}. Sign in to OpenDesign Plus, configure an available provider, or explicitly specify model: "codex:image-generation".`,
+            status.providers,
+            { refreshedFromSignedInAccount },
+          );
+        }
+        throw capabilityUnavailableError(
+          `CAPABILITY_UNAVAILABLE: No configured provider/model is ready for capability ${cap.id}`,
+          status.providers,
+          { refreshedFromSignedInAccount },
+        );
+      }
+
+      if (args.mode !== undefined) {
+        if (!['text-to-image', 'text-to-video', 'text-to-audio', 'text-to-speech'].includes(args.mode)) {
+          throw new ToolInputError('Unsupported generation mode', 'mode', 'invalid_enum');
+        }
+        if (args.mode !== `text-to-${cap.modality}` && !(cap.modality === 'audio' && args.mode === 'text-to-speech')) {
+          throw new ToolInputError('Generation mode does not match modality', 'mode', 'invalid_enum');
+        }
+      }
+      if (['account', 'opendesign'].includes(chosen.provider) && requestedMode && requestedMode !== chosen.mode) {
+        throw new Error(`CAPABILITY_MODEL_INCOMPATIBLE: Generation mode ${requestedMode} does not match the selected ${chosen.provider === 'account' ? 'account' : 'Cloud'} model`);
+      }
+      const resolvedModel: Model = requestedMode ? { ...chosen, mode: requestedMode } : chosen;
+      const { mergedParameters, effectivePrompt, submitInput } = buildNamedSubmitInput(resolvedModel);
+      if (!isDryRun && await gateway.findExactReplay(submitInput)) {
+        return replayNamedJob(submitInput);
       }
       const resolvedParameters = withOptionsInvalidCode(() => {
         const resolved = resolveGenerationParameters(resolvedModel, mergedParameters, references.length > 0);
@@ -1555,6 +1941,7 @@ export async function capabilityRun(
         costTier: cap.costTier,
         quote,
         job,
+        ...busyQueueGuidanceForJob(job, Date.now(), gateway.effectiveNextAttemptAt(job)),
         next: { tool: 'openmotion_job_manage', action: 'status', jobId: job.id },
       };
     }
@@ -1580,7 +1967,7 @@ export async function capabilityRun(
       if (typeof args.model === 'string' && args.model.startsWith('opendesign:')) {
         await gateway.ensureCloudCatalogFresh();
       }
-      const [status, models] = await Promise.all([gateway.status(), gateway.models()]);
+      let [status, models] = await Promise.all([gateway.status(false, { host }), gateway.models()]);
       if (!models.some(m => m.id === args.model && m.modality === rawModality) && models.some(m => m.id === args.model)) {
         throw new Error(`CAPABILITY_MODEL_INCOMPATIBLE: Model ${args.model} does not match modality ${rawModality}`);
       }
@@ -1590,8 +1977,32 @@ export async function capabilityRun(
       } catch {
         chosen = undefined;
       }
+      let refreshedFromSignedInAccount = false;
+      if ((!chosen || !isModelRunnableOnProvider(chosen, status.providers)) && shouldRefreshAccountEntitlement(status.providers, args.model, false)) {
+        refreshedFromSignedInAccount = true;
+        const refreshed = await gateway.refreshAccountState(host);
+        if (refreshed) {
+          status = refreshed.status;
+          models = refreshed.models;
+          try {
+            chosen = await gateway.resolveSubmitModel(typeof args.model === 'string' ? args.model : undefined, rawModality, args.mode);
+          } catch {
+            chosen = undefined;
+          }
+        }
+      }
       if (!chosen || !isModelRunnableOnProvider(chosen, status.providers)) {
-        throw new Error(`CAPABILITY_UNAVAILABLE: Selected model ${args.model} is unavailable; configure an available provider or choose a different model`);
+        const requestedProvider = typeof args.model === 'string' && args.model.includes(':')
+          ? args.model.slice(0, args.model.indexOf(':'))
+          : 'unknown';
+        if ((chosen?.provider === 'codex' || requestedProvider === 'codex') && gateway.codexCircuitStatus().open) {
+          throw await buildCodexCircuitOpenError(gateway, channel, host);
+        }
+        throw capabilityUnavailableError(
+          `CAPABILITY_UNAVAILABLE: Selected model ${args.model} is unavailable; configure an available provider or choose a different model`,
+          status.providers,
+          { providerId: chosen?.provider ?? requestedProvider, refreshedFromSignedInAccount },
+        );
       }
       if (['account', 'opendesign'].includes(chosen.provider) && args.mode && args.mode !== chosen.mode) {
         throw new Error(`CAPABILITY_MODEL_INCOMPATIBLE: Generation mode ${args.mode} does not match the selected ${chosen.provider === 'account' ? 'account' : 'Cloud'} model`);
@@ -1660,6 +2071,7 @@ export async function capabilityRun(
       executorKind: 'model' as const,
       selectedModel: job.model.id,
       job,
+      ...busyQueueGuidanceForJob(job, Date.now(), gateway.effectiveNextAttemptAt(job)),
       next: { tool: 'openmotion_job_manage', action: 'status', jobId: job.id },
     };
   } catch (error) {
@@ -1688,6 +2100,16 @@ export async function capabilityRun(
           }, host);
         }
       }
+    }
+    if (error instanceof Error && error.message.startsWith('CODEX_IMAGE_CIRCUIT_OPEN:') && !('codexRecovery' in error)) {
+      const gateway = gatewayFor(store, effectiveTracking);
+      const handoff: Awaited<ReturnType<typeof codexCircuitRejectionFields>> = await codexCircuitRejectionFields(gateway, { channel, host }).catch(() => ({}));
+      Object.assign(error, {
+        code: 'CODEX_IMAGE_CIRCUIT_OPEN',
+        applied: false,
+        ...(handoff.codexRecovery ? { codexRecovery: handoff.codexRecovery } : {}),
+        ...(handoff.settingsHandoff ? { settingsHandoff: handoff.settingsHandoff } : {}),
+      });
     }
     throw error;
   }
@@ -1723,16 +2145,20 @@ export async function jobManage(
     if (args.action === 'resume') return { job: await gateway.resume(job.id, args.requestId) };
     if (args.action === 'retry_save') return { job: await gateway.retrySave(job.id) };
     if (args.action === 'cancel') return { job: await gateway.cancel(job.id, { source: 'mcp' }) };
-    const topupFields = await balanceLowTopupForJob(gateway, job, {
+    const handoffOptions = {
       channel,
       mcpChannel,
-      studioId: job.projectId ? 'motion' : 'assets',
+      studioId: (job.projectId ? 'motion' : 'assets') as 'motion' | 'assets',
       directory: (store.workspaceStore ?? store).directory,
       tracking,
       host,
       emitUpgradeLinkResult,
-    });
-    return { job, ...topupFields };
+    };
+    const busyFields = busyQueueGuidanceForJob(job, Date.now(), gateway.effectiveNextAttemptAt(job));
+    const topupFields = await balanceLowTopupForJob(gateway, job, handoffOptions);
+    if (Object.keys(topupFields).length > 0) return { job, ...busyFields, ...topupFields };
+    const codexRecoveryFields = await codexRecoveryHandoffForJob(gateway, job, handoffOptions);
+    return { job, ...busyFields, ...codexRecoveryFields };
   }
   throw new ToolInputError('unsupported job manage action', 'action', 'invalid_enum');
 }

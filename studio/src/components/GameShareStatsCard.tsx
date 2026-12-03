@@ -9,6 +9,7 @@ import { newTrackingId, send } from '../motion/reporting';
 import { buildShareOnXUrl } from './WebPublishPopover';
 import { formatPlayDuration } from './WebPublishStatsStrip';
 import { webPublishClient } from './webPublishClient';
+import { normalizeWebPublishStats } from './webPublishStats';
 import './webPublishPopover.css';
 
 export interface GameShareStatsCardProps {
@@ -161,7 +162,8 @@ export function GameShareStatsCard({
     );
   }
 
-  const stats = pub.stats;
+  // Cached records from older builds can miss counters; never format them unchecked.
+  const stats = normalizeWebPublishStats(pub.stats);
 
   // State 2: Published without recorded plays yet (zero or pending cloud stats) —
   // invite the creator to share their game while showing em-dash placeholders instead of 0.

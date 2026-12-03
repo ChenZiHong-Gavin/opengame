@@ -31,7 +31,7 @@ export const capabilityDiscoverTool = {
   name: 'openmotion_capability_discover',
   title: 'OpenMotion · Capability Discover',
   description:
-    'Discover the Unified Capability Center shared by Studio GUI and MCP. Call action=list for a compact menu of live atomic and generative capabilities (such as remove-background, image-blend, relight, camera-control, multi-shot, native-audio, text-to-image, text-to-video, music, sound-effects, speech, asr-transcribe, 3d-asset, 3d-world), provider availability, account mediaEntitlement and settingsHandoff; set includeComingSoon=true only when inspecting upcoming capabilities. Call action=describe with capabilityId to read its dynamic options schema, reference count limits, compatible configured models and cost/approval policy before running. Call action=quote with capabilityId (and optional options/parameters/model) to preview spend tier, estimated credits and approval requirements before submitting high-cost work. Call action=providers (with optional provider for its setup guide) or action=models to inspect raw BYOK/Cloud models when no dedicated capability applies. Prefer dedicated atomic capabilities over simulating edits with generic model prompts.',
+    'Discover the Unified Capability Center shared by Studio GUI and MCP. Call action=list for a compact menu of live atomic and generative capabilities (such as remove-background, image-blend, relight, camera-control, multi-shot, native-audio, text-to-image, text-to-video, music, sound-effects, speech, asr-transcribe, 3d-asset, 3d-world), provider availability, account mediaEntitlement and settingsHandoff; set includeComingSoon=true only when inspecting upcoming capabilities. Call action=describe with capabilityId to read its dynamic options schema, reference count limits, compatible configured models (including server-published description, recommendedCapabilities tags and maxInputImages so you can pick a task-specific or newly launched model directly, or omit model to use the fast/stable default fallback) and cost/approval policy before running. Call action=quote with capabilityId (and optional options/parameters/model) to preview spend tier, estimated credits and approval requirements before submitting high-cost work. Call action=providers (with optional provider for its setup guide) or action=models to inspect raw BYOK/Cloud models when no dedicated capability applies. Prefer dedicated atomic capabilities over simulating edits with generic model prompts.',
   inputSchema: {
     ...object(
       {
@@ -43,6 +43,7 @@ export const capabilityDiscoverTool = {
         model: { type: 'string', minLength: 1, maxLength: 300 },
         options: { type: 'object', additionalProperties: true },
         parameters: { type: 'object', additionalProperties: true },
+        referenceCount: { type: 'integer', minimum: 0, maximum: 20 },
         query: { type: 'string', maxLength: 200 },
         refresh: { type: 'boolean' },
         offset: { type: 'integer', minimum: 0 },

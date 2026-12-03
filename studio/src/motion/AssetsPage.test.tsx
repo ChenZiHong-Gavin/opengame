@@ -874,6 +874,55 @@ it('renders justified equal-height Generations flows for both Image and Video wi
   expect(videoLightbox.textContent).toContain('Slow dolly across studio table');
 });
 
+/** A pointer click: a bare `.click()` reads as keyboard activation to Base UI. */
+function mouseClick(target: Element) {
+  const init = { bubbles: true, cancelable: true, composed: true, detail: 1 };
+  act(() => {
+    target.dispatchEvent(new PointerEvent('pointerdown', { ...init, pointerType: 'mouse' }));
+    target.dispatchEvent(new MouseEvent('mousedown', init));
+    target.dispatchEvent(new PointerEvent('pointerup', { ...init, pointerType: 'mouse' }));
+    target.dispatchEvent(new MouseEvent('mouseup', init));
+    target.dispatchEvent(new MouseEvent('click', init));
+  });
+}
+
+it('routes the shared generation card menu to the card that opened it', async () => {
+  const { sceneDestination, studioScenes } = await import('./creativeStudios');
+  const studio = {
+    destination: sceneDestination(studioScenes.find(scene => scene.id === 'text-to-image')!),
+    catalog: { catalog: undefined, failed: false, retry: vi.fn() },
+    remember: vi.fn(),
+    chooseModel: vi.fn(),
+  };
+  await act(async () => root.render(<AssetsPage active studio={studio} />));
+  await flush();
+  const generationsTab = container.querySelectorAll<HTMLButtonElement>('.om-assets-heading .om-choice-tabs button')[1];
+  expect(generationsTab.textContent).toBe('Generations');
+  await act(async () => generationsTab.click());
+  await flush();
+
+  // Every card shares one payload-driven menu root, so the trigger's payload decides the target.
+  const cards = [...container.querySelectorAll<HTMLElement>('.om-gen-flow .om-gen-card')];
+  expect(cards).toHaveLength(2);
+  const secondTrigger = cards[1].querySelector<HTMLButtonElement>('[aria-label="More actions"]')!;
+  expect(secondTrigger.dataset.assetId).toBe('B');
+  expect(document.querySelector('[role="menu"]')).toBeNull();
+
+  mouseClick(secondTrigger);
+  // Fake timers: let Base UI's deferred popup mount run before asserting.
+  await act(async () => { await vi.advanceTimersByTimeAsync(32); });
+  const menu = document.querySelector<HTMLElement>('[role="menu"][aria-label="More actions"]');
+  expect(menu).not.toBeNull();
+  expect(menu!.textContent).toContain('Use as reference');
+
+  const details = [...menu!.querySelectorAll<HTMLElement>('[role="menuitem"]')]
+    .find(item => item.textContent === 'Asset details')!;
+  mouseClick(details);
+  await flush();
+  // The action resolved against the second card's asset, not the first one it shares a root with.
+  expect(previewName()).toBe('Picture B');
+});
+
 it('shows games made in Game Studio above the library and in their own category', async () => {
   vi.mocked(gameApi.catalog).mockResolvedValue({ games: [
     game('draft', { status: 'draft', title: 'Pixel art style, Shooter, Cyberpunk setting', style: 'pixel', setting: 'cyberpunk' }),
@@ -901,6 +950,33 @@ it('shows games made in Game Studio above the library and in their own category'
   await click('Open Station Defense in Game Studio');
   expect(new URL(location.href).pathname).toBe('/studios/game');
   expect(new URL(location.href).searchParams.get('game')).toBe('done');
+});
+
+it('keeps GameAssetsRow tile count aligned with the forced two-column rules on narrow gallery and workspace widths', async () => {
+  const fourGames = [
+    game('g1', { title: 'Game One', updatedAt: '2026-11-24T00:00:00.000Z' }),
+    game('g2', { title: 'Game Two', updatedAt: '2026-11-23T00:00:00.000Z' }),
+    game('g3', { title: 'Game Three', updatedAt: '2026-11-22T00:00:00.000Z' }),
+    game('g4', { title: 'Game Four', updatedAt: '2026-11-21T00:00:00.000Z' }),
+  ];
+  vi.mocked(gameApi.catalog).mockResolvedValue({ games: fourGames });
+  window.history.replaceState(null, '', '/?page=assets');
+
+  // Case 1: ~400px gallery (<= 520px asset-gallery breakpoint) renders 2 tiles instead of 1.
+  const widthSpy = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(400);
+  await render();
+  expect(container.querySelectorAll('.om-asset-games .om-asset-tile')).toHaveLength(2);
+
+  // Case 2: 660px gallery inside a <=700px .om-assets-host workspace renders 2 tiles instead of 3.
+  widthSpy.mockImplementation(function (this: HTMLElement) {
+    if (this.classList.contains('om-assets-host')) return 680;
+    return 660;
+  });
+  await act(async () => {
+    root.render(<div className="om-assets-host"><AssetsPage active /></div>);
+  });
+  await flush();
+  expect(container.querySelectorAll('.om-asset-games .om-asset-tile')).toHaveLength(2);
 });
 
 it('hides the games row without games and offers Game Studio from the empty category', async () => {

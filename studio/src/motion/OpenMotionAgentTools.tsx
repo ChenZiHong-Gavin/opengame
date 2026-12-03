@@ -1,11 +1,9 @@
 import { useEffect } from 'react';
-import { buildOpenMotionWebMcpTools } from '../../../shared/webmcp-tools';
 import { studioApiFetch } from '../utils/studioApiFetch';
 import { readStudioUiPreferences } from '../utils/studioUiPreferences';
 import { makeStudioDebugLogger } from '../utils/studioDebug';
 import { getModelContext } from '../webmcp/types';
 import { loadModelContextPolyfill } from '../webmcp/polyfill';
-import { registerStudioTools } from '../webmcp/registrar';
 
 const log = makeStudioDebugLogger('webmcp');
 
@@ -21,6 +19,11 @@ export function OpenMotionAgentTools() {
       void (async () => {
         const context = getModelContext() ?? await loadModelContextPolyfill();
         if (!context || controller.signal.aborted) return;
+        const [{ buildOpenMotionWebMcpTools }, { registerStudioTools }] = await Promise.all([
+          import('../../../shared/webmcp-tools'),
+          import('../webmcp/registrar'),
+        ]);
+        if (controller.signal.aborted) return;
         const report = await registerStudioTools(context,
           buildOpenMotionWebMcpTools(studioApiFetch), controller.signal);
         log('openmotion_registered', { ...report });

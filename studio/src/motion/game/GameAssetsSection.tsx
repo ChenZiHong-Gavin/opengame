@@ -1,3 +1,4 @@
+import '../assets.css';
 import { Button } from 'open-design-ui/button';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { GameCard } from '../../../../shared/game-contract';
@@ -6,6 +7,11 @@ import { findTechniqueStudio } from '../../../../shared/studio-catalog';
 import { useI18n } from '../../i18n/I18n';
 import { RemixIcon } from '../../icons/RemixIcons';
 import { Skeleton } from '../../components/ui/Skeleton';
+import {
+  ASSET_WORKSPACE_NARROW_MAX_WIDTH,
+  contentInlineSize,
+  resolveAssetGridLayout,
+} from '../../hooks/useVirtualGridRows';
 import { isClientCacheEnabled } from '../../utils/clientCacheMode';
 import { initializeWorkspaceHistory, workspaceHistoryIndex, writeWorkspaceHistory } from '../../utils/workspaceHistory';
 import { workspacePageHref } from '../workspacePageRouting';
@@ -148,15 +154,19 @@ export function GameAssetsGrid({ data, query }: { data: MyGames; query: string }
   return <div className="om-asset-grid">{shown.map(game => <GameAssetTile key={game.id} game={game} />)}</div>;
 }
 
-// Matches the gallery grid in assets.css: 200px minimum columns with a 20px gap.
-const tileMin = 200, tileGap = 20;
-
-function estimateGameRowColumns(): number {
+export function estimateGameRowColumns(): number {
   if (typeof window === 'undefined') return 4;
-  // Approximate .om-assets-main inner width (viewport minus desktop sidebar 248px and 48px horizontal padding).
+  // Approximate .om-assets-host (workspace) and .om-assets-main (gallery) content widths.
   const sidebarWidth = window.innerWidth >= 768 ? 248 : 0;
-  const approxWidth = Math.max(tileMin, window.innerWidth - sidebarWidth - 56);
-  return Math.max(1, Math.floor((approxWidth + tileGap) / (tileMin + tileGap)));
+  const workspaceWidth = Math.max(0, window.innerWidth - sidebarWidth);
+  const galleryPadding = workspaceWidth <= ASSET_WORKSPACE_NARROW_MAX_WIDTH ? 32 : 48;
+  const galleryWidth = Math.max(1, workspaceWidth - galleryPadding);
+  return resolveAssetGridLayout({
+    galleryWidth,
+    workspaceWidth,
+    inAssetsMain: true,
+    compact: false,
+  }).columns;
 }
 
 /** The All category: one row of the newest games above the library, hidden when there are none. */
@@ -170,14 +180,26 @@ export function GameAssetsRow({ data, onViewAll }: { data: MyGames; onViewAll: (
   useLayoutEffect(() => {
     const element = row.current;
     if (!element) return;
+    const main = element.closest<HTMLElement>('.om-assets-main');
+    const workspace = element.closest<HTMLElement>('.om-assets-host');
     const measure = () => {
-      if (element.clientWidth <= 0) return;
-      const next = Math.max(1, Math.floor((element.clientWidth + tileGap) / (tileMin + tileGap)));
+      const mainWidth = main ? contentInlineSize(main) : 0;
+      const galleryWidth = mainWidth > 0 ? mainWidth : Math.round(element.clientWidth);
+      const workspaceWidth = workspace ? contentInlineSize(workspace) : 0;
+      if (galleryWidth <= 0 && workspaceWidth <= 0) return;
+      const next = resolveAssetGridLayout({
+        galleryWidth,
+        workspaceWidth,
+        inAssetsMain: Boolean(main) || galleryWidth > 0,
+        compact: false,
+      }).columns;
       setColumns(prev => (prev === next ? prev : next));
     };
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(element);
+    if (main && main !== element) observer.observe(main);
+    if (workspace && workspace !== element && workspace !== main) observer.observe(workspace);
     return () => observer.disconnect();
   }, [visible]);
   if (!visible) return null;

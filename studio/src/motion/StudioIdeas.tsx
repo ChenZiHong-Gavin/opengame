@@ -12,6 +12,7 @@ import { isXVideoUrl, xVideoDocument } from './xVideoEmbed';
 import sofaCutout from './scene-art/sofa-cutout.webp';
 import sofaEdit from './scene-art/sofa-edit.webp';
 import sofaRelight from './scene-art/sofa-relight.webp';
+import '../../../packages/design-system/studio/discovery.css';
 
 function SceneComparisonGuide({ src, width, height, alt, title, description, wide }: {
   src: string; width: number; height: number; alt: string; title: string; description: string; wide?: boolean;

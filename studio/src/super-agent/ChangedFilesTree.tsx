@@ -6,6 +6,7 @@ import { detectGameAssetPreview } from '../../../shared/game-asset-preview';
 import { Tooltip } from '../components/ui/Tooltip';
 import { useI18n } from '../i18n/I18n';
 import { RemixIcon } from '../icons/RemixIcons';
+import { isInternalManagedStorageDir } from './changedFilePaths';
 
 export type ChangedTreeNode =
   | {
@@ -48,12 +49,6 @@ export function normalizeChangedFilePath(raw: string): string {
     .replace(/^\/+/, '')
     .trim();
   return cleaned || raw;
-}
-
-export function compactDirLabel(dir: string): string {
-  const parts = dir.split(/[\\/]+/).filter(Boolean);
-  if (parts.length <= 2) return parts.join('/') || dir;
-  return `${parts[parts.length - 2]}/${parts[parts.length - 1]}`;
 }
 
 function formatCompactBytes(bytes?: number): string {
@@ -365,11 +360,6 @@ function ChangedTreeNodeList({
       })}
     </>
   );
-}
-
-export function isInternalManagedStorageDir(rawDir?: string): boolean {
-  if (!rawDir) return false;
-  return /(?:Application Support[\\/]Open(?:Design|Motion)|AppData[\\/](?:Roaming|Local)[\\/]Open(?:Design|Motion)|\.config[\\/]open(?:design|motion)|[\\/]super-agent[\\/]work[\\/])/i.test(rawDir);
 }
 
 export function FilesChangedCard({

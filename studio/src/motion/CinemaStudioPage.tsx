@@ -2,6 +2,7 @@ import { Button } from 'open-design-ui/button';
 import { useI18n } from '../i18n/I18n';
 import { RemixIcon } from '../icons/RemixIcons';
 import { cinemaTemplates, type CinemaTemplate } from './cinemaTemplates';
+import '../../../packages/design-system/studio/discovery.css';
 import '../design/design.css';
 import './sceneDiscovery.css';
 

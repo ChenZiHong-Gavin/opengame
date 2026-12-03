@@ -124,6 +124,9 @@ export function formatLiveMediaStageLabel(
     case 'submitting':
       base = job.modality === '3d' ? t('Starting 3D model…') : t('Starting generation…');
       break;
+    case 'queued_busy':
+      base = t('Service busy · retrying automatically…');
+      break;
     case 'queued':
       base = t('Queued…');
       break;

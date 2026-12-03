@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { checkTransport } from '../scripts/check-installed-mcp.mjs';
 import { installedTool } from '../scripts/mcp-client.mjs';
 import { VERSION } from '../preview.ts';
@@ -115,4 +115,29 @@ for await(const line of createInterface({input:process.stdin})){
   const state = { appRoot: directory, dataDirectory: alias, version: '1.2.3' };
   assert.equal((await installedTool(state, connection, 'openmotion_get_project')).structuredContent.dataDirectory, actual);
   await assert.rejects(installedTool({ ...state, dataDirectory: other }, connection, 'openmotion_get_project'), /data directory mismatch/);
+});
+
+test('checkTransport works from an outer npm installer package without shared/mcp-profiles.json when expectedTools is provided', async t => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'motion-mcp-outer-pkg-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const outerScripts = path.join(directory, 'outer-pkg/scripts');
+  await mkdir(outerScripts, { recursive: true });
+  await cp(path.join(root, 'scripts/check-installed-mcp.mjs'), path.join(outerScripts, 'check-installed-mcp.mjs'));
+  const dataDirectory = path.join(directory, 'data');
+  await mkdir(dataDirectory);
+  const serverFile = path.join(directory, 'server.mjs');
+  await writeFile(serverFile, `import {createInterface} from 'node:readline';
+for await(const line of createInterface({input:process.stdin})){
+ const q=JSON.parse(line);if(q.id===undefined)continue;
+ const result=q.method==='initialize'?{serverInfo:{name:'opendesign',version:'1.2.3'}}:q.method==='tools/list'?{tools:[{name:'opendesign_discover'}]}:{structuredContent:{dataDirectory:${JSON.stringify(dataDirectory)}}};
+ console.log(JSON.stringify({jsonrpc:'2.0',id:q.id,result}));
+}`);
+  const { checkTransport: outerCheckTransport } = await import(pathToFileURL(path.join(outerScripts, 'check-installed-mcp.mjs')).href);
+  const checked = outerCheckTransport(
+    { transport: { type: 'stdio', command: process.execPath, args: [serverFile] } },
+    '1.2.3',
+    { expectedTools: ['opendesign_discover'], dataDirectory, kernelMode: 'v2' },
+  );
+  assert.equal(checked.version, '1.2.3');
+  assert.deepEqual(checked.tools, ['opendesign_discover']);
 });

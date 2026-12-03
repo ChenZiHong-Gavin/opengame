@@ -9,7 +9,9 @@ import { OpenDesignAccount } from '../gateway/account.ts';
 import { resetBalanceLowRecords } from '../gateway/media-use.ts';
 import { gatewayFor } from '../gateway/service.ts';
 import { pluginRoot } from '../hyperframes.ts';
+import { dispatchKernelTool } from '../kernel-dispatcher.ts';
 import { rpc } from '../mcp.ts';
+import { Phase1Service } from '../phase1.ts';
 import {
   buildPlacementId,
   cleanBillingUrl,
@@ -552,3 +554,151 @@ test('signed-out MCP game web_publish and design deploy preserve OPENDESIGN_SIGN
     tracking.close();
   }
 }));
+
+test('Kernel v2 opendesign_discover(describe) and opendesign_present(providers) emit attributed upgrade/topup links across Free, Go, signed-out, and balance-low paywalls', t => withTelemetryEnvUnlocked(() => fixture(async store => {
+  const events: PendingEvent[] = [];
+  const tracking = coreTracker(async batch => { events.push(...batch); return 'accepted'; });
+  store.tracking = tracking;
+  const gateway = gatewayFor(store, tracking);
+  const phase1 = new Phase1Service(store, pluginRoot, {
+    origin: () => 'http://127.0.0.1:43123',
+    nativeUrl: () => undefined,
+    openProject: async () => {},
+    mutation: async task => task(),
+    cancel: async () => ({}),
+    tracking,
+  });
+  const host = { host_agent: 'codex', host_agent_source: 'mcp_client_info' as const };
+  let accountState: { state: 'signed-in' | 'signed-out'; billingUnavailable: boolean; plan?: string; balance?: string } = {
+    state: 'signed-in',
+    billingUnavailable: false,
+    plan: 'free',
+    balance: '0',
+  };
+  // Simulate local Codex image generation available while audio/video remain unentitled.
+  t.mock.method(gateway, 'agents', async () => ([
+    { id: 'codex', label: 'Codex', installed: true, authenticated: true, imageGenerationEnabled: true, available: true },
+  ]));
+  t.mock.method(gateway.account, 'summary', async () => accountState as any);
+  t.mock.method(gateway, 'models', async () => ([
+    { id: 'codex:image-generation', provider: 'codex', modelId: 'image-generation', label: 'Codex Image', modality: 'image', mode: 'text-to-image', source: 'builtin' },
+  ] as any));
+
+  try {
+    // 1. Free user + Codex image available: audio list/describe/providers all return agent_media_upgrade_free + upgrade.url.
+    const audioList: any = await dispatchKernelTool(phase1, 'opendesign_discover', {
+      target: 'capabilities',
+      action: 'list',
+      modality: 'audio',
+    }, { channel: 'mcp', mcpChannel: 'mcp_stdio', host });
+    assert.equal(audioList.settingsHandoff?.arguments?.entry, 'agent_media_upgrade_free');
+    assert.ok(audioList.upgrade?.url, 'audio list should include upgrade.url for signed-in Free user');
+    const audioListUrl = new URL(audioList.upgrade.url);
+    assert.equal(`${audioListUrl.origin}${audioListUrl.pathname}`, 'https://open-design.ai/pricing/');
+    assert.equal(audioListUrl.searchParams.get('od_entry_source'), 'agent_media_upgrade_free');
+    assert.match(audioListUrl.searchParams.get('od_placement_id') ?? '', /__audio$/);
+    assert.equal(audioList._upgradeLinkResult?.entry_from, 'agent_media_upgrade_free');
+
+    const musicDescribe: any = await dispatchKernelTool(phase1, 'opendesign_discover', {
+      target: 'capabilities',
+      action: 'describe',
+      id: 'music',
+    }, { channel: 'mcp', mcpChannel: 'mcp_stdio', host });
+    assert.equal(musicDescribe.capability.available, false);
+    assert.equal(musicDescribe.settingsHandoff?.arguments?.entry, 'agent_media_upgrade_free');
+    assert.ok(musicDescribe.upgrade?.url, 'unavailable music describe should include upgrade.url');
+    assert.equal(new URL(musicDescribe.upgrade.url).pathname, '/pricing/');
+
+    const audioProviders: any = await dispatchKernelTool(phase1, 'opendesign_discover', {
+      target: 'providers',
+      modality: 'audio',
+    }, { channel: 'mcp', mcpChannel: 'mcp_stdio', host });
+    assert.equal(audioProviders.settingsHandoff?.arguments?.entry, 'agent_media_upgrade_free');
+    assert.ok(audioProviders.upgrade?.url, 'audio-scoped providers discover should include upgrade.url');
+
+    // Image modality is satisfied by local Codex -> no paywall or upgrade link.
+    const imageList: any = await dispatchKernelTool(phase1, 'opendesign_discover', {
+      target: 'capabilities',
+      action: 'list',
+      modality: 'image',
+    }, { channel: 'mcp', mcpChannel: 'mcp_stdio', host });
+    assert.equal(imageList.settingsHandoff?.arguments?.entry, undefined);
+    assert.equal(imageList.upgrade, undefined);
+
+    // 2. Go user: audio describe emits agent_media_upgrade_go + upgrade.url.
+    accountState = { state: 'signed-in', billingUnavailable: false, plan: 'go', balance: '0' };
+    const goDescribe: any = await dispatchKernelTool(phase1, 'opendesign_discover', {
+      target: 'capabilities',
+      action: 'describe',
+      id: 'music',
+    }, { channel: 'mcp', mcpChannel: 'mcp_http', host });
+    assert.equal(goDescribe.settingsHandoff?.arguments?.entry, 'agent_media_upgrade_go');
+    assert.equal(new URL(goDescribe.upgrade.url).searchParams.get('od_entry_source'), 'agent_media_upgrade_go');
+    assert.equal(goDescribe._upgradeLinkResult?.channel, 'mcp_http');
+
+    // 3. Signed-out user: audio describe emits agent_media_signed_out without upgrade.url.
+    accountState = { state: 'signed-out', billingUnavailable: false };
+    const signedOutDescribe: any = await dispatchKernelTool(phase1, 'opendesign_discover', {
+      target: 'capabilities',
+      action: 'describe',
+      id: 'music',
+    }, { channel: 'mcp', mcpChannel: 'mcp_stdio', host });
+    assert.equal(signedOutDescribe.settingsHandoff?.arguments?.entry, 'agent_media_signed_out');
+    assert.equal(signedOutDescribe.upgrade, undefined);
+
+    // 4. opendesign_present(surface=providers) attaches upgrade/topup URLs on MCP, and omits them on GUI or signed-out.
+    const presentUpgrade: any = await dispatchKernelTool(phase1, 'opendesign_present', {
+      target: 'workspace_surface',
+      surface: 'providers',
+      entry: 'agent_media_upgrade_free',
+    }, { channel: 'mcp', mcpChannel: 'mcp_stdio', host });
+    assert.match(presentUpgrade.previewUrl, /\/settings\/providers\?provider=account&entry_from=agent_media_upgrade_free/);
+    assert.ok(presentUpgrade.upgrade?.url);
+    assert.equal(new URL(presentUpgrade.upgrade.url).pathname, '/pricing/');
+
+    const presentTopup: any = await dispatchKernelTool(phase1, 'opendesign_present', {
+      target: 'workspace_surface',
+      surface: 'providers',
+      entry: 'agent_media_balance_low',
+    }, { channel: 'mcp', mcpChannel: 'mcp_stdio', host });
+    assert.ok(presentTopup.topup?.url);
+    assert.equal(new URL(presentTopup.topup.url).searchParams.get('billing'), 'recharge');
+
+    const presentSignedOut: any = await dispatchKernelTool(phase1, 'opendesign_present', {
+      target: 'workspace_surface',
+      surface: 'providers',
+      entry: 'agent_media_signed_out',
+    }, { channel: 'mcp', mcpChannel: 'mcp_stdio', host });
+    assert.equal(presentSignedOut.upgrade, undefined);
+    assert.equal(presentSignedOut.topup, undefined);
+
+    const presentGui: any = await dispatchKernelTool(phase1, 'opendesign_present', {
+      target: 'workspace_surface',
+      surface: 'providers',
+      entry: 'agent_media_upgrade_free',
+    }, { channel: 'gui', mcpChannel: 'mcp_stdio', host });
+    assert.equal(presentGui.upgrade, undefined);
+    assert.equal(presentGui._upgradeLinkResult, undefined);
+
+    // 5. Telemetry opt-out degrades upgrade/topup URLs to clean billing URLs without _upgradeLinkResult.
+    await saveTrackingPreference(store.directory, false);
+    const cleanUpgrade: any = await dispatchKernelTool(phase1, 'opendesign_present', {
+      target: 'workspace_surface',
+      surface: 'providers',
+      entry: 'agent_media_upgrade_free',
+    }, { channel: 'mcp', mcpChannel: 'mcp_stdio', host });
+    assert.equal(cleanUpgrade.upgrade?.url, 'https://open-design.ai/pricing/');
+    assert.equal(cleanUpgrade._upgradeLinkResult, undefined);
+
+    const cleanTopup: any = await dispatchKernelTool(phase1, 'opendesign_present', {
+      target: 'workspace_surface',
+      surface: 'providers',
+      entry: 'agent_media_balance_low',
+    }, { channel: 'mcp', mcpChannel: 'mcp_stdio', host });
+    assert.equal(cleanTopup.topup?.url, 'https://open-design.ai/cloud/dashboard?billing=recharge');
+    assert.equal(cleanTopup._upgradeLinkResult, undefined);
+  } finally {
+    await gateway.close();
+    tracking.close();
+  }
+})));

@@ -21,6 +21,33 @@
   mask: url("../brand/loading-mark.svg") center / contain no-repeat;
 }
 .om-cover-placeholder--fill { position: absolute; inset: 0; }
+/* Soften the artwork under an overlaid title within its clipped cover. */
+.om-story-cover-blur {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  -webkit-backdrop-filter: var(--motion-glass-backdrop);
+  backdrop-filter: var(--motion-glass-backdrop);
+  mask-image: linear-gradient(180deg, transparent 41%,
+    color-mix(in srgb, currentColor 19%, transparent) 53%,
+    color-mix(in srgb, currentColor 74%, transparent) 66%, currentColor 78%);
+}
+.om-cover-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--motion-space-4);
+  min-height: var(--motion-control);
+  max-inline-size: calc(100% - 2 * var(--motion-space-12));
+  padding: var(--motion-space-4) var(--motion-space-12);
+  border-radius: var(--motion-radius-md);
+  background: var(--motion-neutral-n0);
+  color: var(--motion-neutral-n11);
+  font-size: var(--motion-text-sm);
+  font-weight: var(--motion-weight-semibold);
+  pointer-events: none;
+}
+.om-cover-action > svg { flex: none; }
 .om-gallery-poster img { display: block; width: 100%; height: 100%; object-fit: cover; }
 /* Transparent website artwork needs the same neutral backing as brand avatars. */
 .om-gallery-poster-cover { position: absolute; inset: 0; background: var(--motion-asset-logo-bg); }
@@ -54,7 +81,8 @@
 .om-gallery-card-caption strong { font-size: var(--motion-text-md); font-weight: var(--motion-weight-medium); line-height: var(--motion-leading-body); }
 .om-gallery-card-caption small { font-size: var(--motion-text-xs); opacity: .75; }
 .om-gallery-card-arrow { flex: 0 0 28px; width: 28px; height: 28px; border-radius: var(--motion-radius-full); background: var(--motion-overlay-ink); color: var(--motion-video-ink); display: grid; place-items: center; opacity: 0; }
-.om-gallery-cover:is(:hover, :focus-visible) :is(.om-gallery-card-shade, .om-gallery-card-top, .om-gallery-card-caption, .om-gallery-card-arrow) { opacity: 1; transform: none; }
+.om-gallery-cover:is(:hover, :focus-visible) :is(.om-gallery-card-shade, .om-gallery-card-top, .om-gallery-card-caption) { opacity: 1; transform: none; }
+:is(.om-gallery-cover, .om-scene-tile):is(:hover, :focus-visible) .om-gallery-card-arrow { opacity: 1; }
 .om-gallery-cover:focus-visible { outline: 1px solid var(--motion-focus); outline-offset: 1px; }
 @media (prefers-reduced-motion: no-preference) {
   .om-gallery-cover > video, .om-gallery-poster img, .om-gallery-avatar img, .om-gallery-card-shade, .om-gallery-card-top, .om-gallery-card-caption { transition: opacity var(--motion-duration-normal), transform var(--motion-duration-normal); }

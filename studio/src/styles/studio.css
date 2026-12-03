@@ -5,6 +5,7 @@
 /* Explicit sources: Studio TypeScript, shared controls and the shell HTML. Automatic
  * detection would walk up to the repo root and scan `data/projects`, gitignored user content. */
 @source "../**/*.{ts,tsx}";
+@source not "../**/*.test.{ts,tsx}";
 @source "../../../packages/open-design-ui/*.tsx";
 @source "../../index.html";
 

@@ -3419,7 +3419,7 @@ export function ModeComposerTopBar({
             >
               <span key={selectedId ?? 'any'} className="om-sa-pill-swap">
                 {selectedCover ? (
-                  <img className="om-sa-game-pill-thumb" data-genre-figure={menuKey === 'game-genre' || undefined} src={selectedCover} alt="" />
+                  <img className="om-sa-game-pill-thumb" data-genre-figure={menuKey === 'game-genre' || undefined} src={selectedCover} alt="" decoding="async" />
                 ) : (
                   <RemixIcon name={fallbackIcon} size={13} />
                 )}
@@ -3466,7 +3466,7 @@ export function ModeComposerTopBar({
                     }}
                   >
                     {cover ? (
-                      <img src={cover} data-genre-figure={menuKey === 'game-genre' || undefined} alt="" />
+                      <img src={cover} data-genre-figure={menuKey === 'game-genre' || undefined} alt="" loading="lazy" decoding="async" />
                     ) : (
                       <span className="om-sa-game-art-fallback" aria-hidden="true">
                         <RemixIcon name={fallbackIcon} size={18} />

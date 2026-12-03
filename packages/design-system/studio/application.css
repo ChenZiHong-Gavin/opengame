@@ -472,9 +472,10 @@
 [data-motion-studio] .om-button.om-filter-pill { border-color: transparent; border-radius: var(--motion-radius-full); background: var(--motion-gallery-control); color: var(--motion-muted); }
 [data-motion-studio] .om-button.om-filter-pill:hover { background: var(--motion-hover); color: var(--motion-strong); }
 [data-motion-studio] .om-button.om-filter-pill[aria-pressed="true"] { background: var(--motion-accent-soft); color: var(--motion-accent); }
+[data-motion-studio] :is(.om-explore-shelf, .om-scenario-hub-tabs) .om-button.om-filter-pill:is([aria-pressed="false"], [aria-selected="false"]):not(:hover) { background: transparent; }
 [data-motion-studio] .om-app-header .om-creative-strip > [data-nav-slot] > .om-nav-item[aria-current="page"],
 [data-motion-studio] .om-app-header .om-creative-strip > [data-nav-slot] > .om-creative-split[data-active="true"],
-[data-motion-studio] .om-explore-shelf .om-button.om-filter-pill[aria-pressed="true"] {
+[data-motion-studio] :is(.om-explore-shelf, .om-scenario-hub-tabs) .om-button.om-filter-pill:is([aria-pressed="true"], [aria-selected="true"]) {
   background: light-dark(var(--motion-hover), var(--motion-chrome-active));
   color: var(--motion-accent);
 }

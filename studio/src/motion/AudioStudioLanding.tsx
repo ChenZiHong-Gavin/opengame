@@ -6,6 +6,7 @@ import { scenesForStudio, studioIconTone, type StudioDestination, type StudioSce
 import { studioExamples } from './sceneShowcase';
 import './skills.css';
 import './sceneDiscovery.css';
+import '../../../packages/design-system/studio/discovery.css';
 
 /** Sound Studio home with the technique-studio layout: the intro banner, then the template grid. */
 export function AudioStudioLanding({ destination, active, onPrompt, onCreate }: {

@@ -17,6 +17,12 @@ services:
       MOTION_ALLOWED_HOSTS: ${MOTION_ALLOWED_HOSTS:-}
       MOTION_MCP_REQUIRE_AUTH: ${MOTION_MCP_REQUIRE_AUTH:-1}
       MOTION_HEADLESS: ${MOTION_HEADLESS:-1}
+      # Design Studio visual export (pdf/png/pptx) renders with headless Chromium.
+      # An unprivileged container cannot create a Chromium sandbox: seccomp and
+      # no-new-privileges block the namespaces it needs. The container itself is the
+      # isolation boundary here, so default the renderer to unsandboxed mode on
+      # Linux. Set OPENDESIGN_ALLOW_UNSANDBOXED_EXPORT= (empty) or 0 to fail closed.
+      OPENDESIGN_ALLOW_UNSANDBOXED_EXPORT: ${OPENDESIGN_ALLOW_UNSANDBOXED_EXPORT-1}
       DO_NOT_TRACK: ${DO_NOT_TRACK:-}
     ports:
       # Put a TLS-terminating reverse proxy (Caddy, Nginx, Traefik, Cloudflare Tunnel) in front

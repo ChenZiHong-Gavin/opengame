@@ -195,8 +195,8 @@ test('serveEditorFile compresses static payloads (br/gzip), sets cache headers, 
   assert.ok(address && typeof address !== 'string');
 
   try {
-    const cssDisk = readFileSync(path.resolve('packages/design-system/studio.css'));
-    const brRes = await requestRaw(address.port, '/design-system/studio.css', {
+    const cssDisk = readFileSync(path.resolve('packages/design-system/studio/application.css'));
+    const brRes = await requestRaw(address.port, '/design-system/studio/application.css', {
       'Accept-Encoding': 'br, gzip',
     });
     assert.equal(brRes.statusCode, 200);
@@ -206,14 +206,14 @@ test('serveEditorFile compresses static payloads (br/gzip), sets cache headers, 
     assert.ok(typeof brRes.headers.etag === 'string' && brRes.headers.etag.length > 0);
     assert.equal(brotliDecompressSync(brRes.body).equals(cssDisk), true);
 
-    const gzRes = await requestRaw(address.port, '/design-system/studio.css', {
+    const gzRes = await requestRaw(address.port, '/design-system/studio/application.css', {
       'Accept-Encoding': 'gzip',
     });
     assert.equal(gzRes.statusCode, 200);
     assert.equal(gzRes.headers['content-encoding'], 'gzip');
     assert.equal(gunzipSync(gzRes.body).equals(cssDisk), true);
 
-    const notModified = await requestRaw(address.port, '/design-system/studio.css', {
+    const notModified = await requestRaw(address.port, '/design-system/studio/application.css', {
       'Accept-Encoding': 'br, gzip',
       'If-None-Match': String(brRes.headers.etag),
     });

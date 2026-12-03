@@ -316,7 +316,96 @@ ${designAnnotations ? DESIGN_ANNOTATION_BRIDGE + DESIGN_DECK_BRIDGE : ''}
     });
   }
 
+  var pendingTuning = Object.create(null);
+  var hasPendingTuning = false;
+  var tuningReadySent = false;
+
+  function getTuningHook() {
+    var g = window.__omGame;
+    return g && typeof g === 'object' && g.tuning && typeof g.tuning.set === 'function' ? g.tuning : null;
+  }
+
+  function applyTuningPair(id, value) {
+    var hook = getTuningHook();
+    if (!hook) {
+      pendingTuning[id] = value;
+      hasPendingTuning = true;
+      ensureTuningPoll();
+      return false;
+    }
+    if (hasPendingTuning || !tuningReadySent) {
+      flushPendingTuning();
+    }
+    try {
+      hook.set(id, value);
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  function flushPendingTuning() {
+    var hook = getTuningHook();
+    if (!hook) return false;
+    if (hasPendingTuning) {
+      var batch = pendingTuning;
+      var keys = Object.keys(batch);
+      pendingTuning = Object.create(null);
+      hasPendingTuning = false;
+      for (var i = 0; i < keys.length; i++) {
+        var k = keys[i];
+        try { hook.set(k, batch[k]); } catch (e) {}
+      }
+    }
+    if (!tuningReadySent) {
+      tuningReadySent = true;
+      var current;
+      try { current = typeof hook.get === 'function' ? hook.get() : undefined; } catch (e) {}
+      try {
+        window.parent.postMessage({ type: 'om:tuning-ready', token: TOKEN, ready: true, current: current }, '*');
+      } catch (e) {}
+    }
+    return true;
+  }
+
+  var tuningPollTimer = null;
+  var tuningPollTicks = 0;
+  function stopTuningPoll() {
+    if (tuningPollTimer !== null) {
+      clearTimeout(tuningPollTimer);
+      tuningPollTimer = null;
+    }
+  }
+  function scheduleTuningPoll() {
+    if (tuningPollTimer !== null) return;
+    var delay = tuningPollTicks < 30 ? 100 : 500;
+    tuningPollTimer = setTimeout(function() {
+      tuningPollTimer = null;
+      tuningPollTicks++;
+      if (flushPendingTuning() || tuningPollTicks >= 90) {
+        stopTuningPoll();
+        return;
+      }
+      scheduleTuningPoll();
+    }, delay);
+  }
+  function ensureTuningPoll() {
+    if (tuningReadySent && !hasPendingTuning) return;
+    if (tuningPollTicks >= 90) tuningPollTicks = 30;
+    scheduleTuningPoll();
+  }
+  window.addEventListener('pagehide', stopTuningPoll, { once: true });
+  if (document.readyState !== 'loading') {
+    if (!flushPendingTuning()) scheduleTuningPoll();
+  } else {
+    document.addEventListener('DOMContentLoaded', function() {
+      if (!flushPendingTuning()) scheduleTuningPoll();
+    });
+    scheduleTuningPoll();
+  }
+
   window.addEventListener('message', function(e) {
+    if (window.parent && e.source && e.source !== window.parent) return;
     var m = e.data;
     if (!m || typeof m !== 'object' || m.token !== TOKEN) return;
     if (m.type === 'om:preview-mode' || m.type === 'om:design-mode') {
@@ -326,6 +415,30 @@ ${designAnnotations ? DESIGN_ANNOTATION_BRIDGE + DESIGN_DECK_BRIDGE : ''}
     }
     if (m.type === 'om:preview-capture') {
       captureLargestCanvas(String(m.requestId || ''));
+      return;
+    }
+    if (m.type === 'om:tuning-set' && typeof m.id === 'string') {
+      applyTuningPair(m.id, m.value);
+      return;
+    }
+    if (m.type === 'om:tuning-batch' && m.values && typeof m.values === 'object') {
+      var batchKeys = Object.keys(m.values);
+      for (var bi = 0; bi < batchKeys.length; bi++) {
+        var bk = batchKeys[bi];
+        applyTuningPair(bk, m.values[bk]);
+      }
+      return;
+    }
+    if (m.type === 'om:tuning-probe') {
+      var hook = getTuningHook();
+      var current;
+      if (hook) {
+        flushPendingTuning();
+        try { current = typeof hook.get === 'function' ? hook.get() : undefined; } catch (e) {}
+      }
+      try {
+        window.parent.postMessage({ type: 'om:tuning-ready', token: TOKEN, ready: Boolean(hook), current: current }, '*');
+      } catch (e) {}
     }
   });
 })();

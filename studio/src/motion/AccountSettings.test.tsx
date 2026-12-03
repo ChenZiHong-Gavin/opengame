@@ -4,7 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { AccountSummary } from '../../../shared/provider-directory';
 import { I18nProvider, type Locale } from '../i18n/I18n';
-import { AccountSettings } from './AccountSettings';
+import { AccountSettings, fetchAccountSummary } from './AccountSettings';
 import { setPendingAttribution } from './entitlementAttribution';
 import { GITHUB_REPOSITORY } from './githubRepository';
 import { notifyProvidersChanged } from './useProviderDirectory';
@@ -102,7 +102,7 @@ it('says it is connecting until the link exists, then syncing with nothing left 
 });
 
 it('explains a missing sign-in component, offers Retry and a copyable command that installs it where the service looks', async () => {
-  const command = "npm install --prefix '/opt/openmotion/data/account/runtime' --ignore-scripts @powerformer/vela-cli@0.1.12";
+  const command = "npm install --prefix '/opt/openmotion/data/account/runtime' --ignore-scripts @powerformer/vela-cli@0.1.13";
   const writeText = vi.fn(async () => {}); Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
   const page = await open({ state: 'signed-out', errorCode: 'connector_unavailable', connectorInstall: { command },
     error: "OpenMotion couldn't find npm to set up the OpenDesign sign-in component. Run this command in a terminal, then select Retry:" }, 'zh-CN');
@@ -356,4 +356,54 @@ it('forwards pending studio/modality and URL entry_from attribution across login
   } finally {
     window.history.replaceState(null, '', originalUrl);
   }
+});
+
+it('coalesces simultaneous cold-start settings/account reads without caching settled responses', async () => {
+  let resolveFirst!: (value: AccountSummary) => void;
+  const firstResponse = new Promise<AccountSummary>(resolve => { resolveFirst = resolve; });
+  hooks.request.mockReturnValueOnce(firstResponse);
+
+  const a = fetchAccountSummary({ coalesce: true });
+  const b = fetchAccountSummary({ coalesce: true });
+  expect(hooks.request).toHaveBeenCalledTimes(1);
+  expect(a).toBe(b);
+
+  const freshAccount: AccountSummary = { state: 'signed-in', plan: 'plus', balance: '5.00', consoleUrl: 'https://open-design.ai/cloud' };
+  hooks.request.mockResolvedValueOnce(freshAccount);
+  const nonCoalesced = await fetchAccountSummary({ coalesce: false });
+  expect(hooks.request).toHaveBeenCalledTimes(2);
+  expect(nonCoalesced).toEqual(freshAccount);
+
+  const initialAccount: AccountSummary = { state: 'signed-out', consoleUrl: 'https://open-design.ai/cloud' };
+  resolveFirst(initialAccount);
+  expect(await a).toEqual(initialAccount);
+
+  hooks.request.mockResolvedValueOnce(freshAccount);
+  expect(await fetchAccountSummary({ coalesce: true })).toEqual(freshAccount);
+  expect(hooks.request).toHaveBeenCalledTimes(3);
+
+  // Rejection clears pendingAccountSummary so subsequent calls retry cleanly.
+  hooks.request.mockRejectedValueOnce(new Error('gateway down'));
+  const failedA = fetchAccountSummary({ coalesce: true });
+  const failedB = fetchAccountSummary({ coalesce: true });
+  expect(failedA).toBe(failedB);
+  await expect(failedA).rejects.toThrow('gateway down');
+  await expect(failedB).rejects.toThrow('gateway down');
+
+  hooks.request.mockResolvedValueOnce(freshAccount);
+  expect(await fetchAccountSummary({ coalesce: true })).toEqual(freshAccount);
+  expect(hooks.request).toHaveBeenCalledTimes(5);
+
+  // Billing refresh bypasses and clears any in-flight coalesced read.
+  let resolveStale!: (value: AccountSummary) => void;
+  hooks.request.mockReturnValueOnce(new Promise<AccountSummary>(resolve => { resolveStale = resolve; }));
+  const stalePending = fetchAccountSummary({ coalesce: true });
+  hooks.request.mockResolvedValueOnce(freshAccount);
+  expect(await fetchAccountSummary({ billing: true })).toEqual(freshAccount);
+  hooks.request.mockResolvedValueOnce(freshAccount);
+  const afterBilling = fetchAccountSummary({ coalesce: true });
+  expect(afterBilling).not.toBe(stalePending);
+  expect(await afterBilling).toEqual(freshAccount);
+  resolveStale(initialAccount);
+  await stalePending;
 });

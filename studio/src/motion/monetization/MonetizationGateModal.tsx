@@ -49,7 +49,9 @@ function gateHookId(kind: MonetizationGateRequest['kind']) {
   return 'concurrency_gate_upgrade' as const;
 }
 
-function gateEntrySource(gate: Pick<MonetizationGateRequest, 'kind' | 'reason'>) {
+function gateEntrySource(gate: Pick<MonetizationGateRequest, 'kind' | 'reason' | 'hookId'>) {
+  if (gate.hookId === 'failure_card_tier_upgrade') return 'opengame_agent_tier_upgrade' as const;
+  if (gate.reason === 'billing_past_due' || gate.hookId === 'failure_card_billing_attention') return 'opengame_agent_billing_attention' as const;
   if (gate.reason === 'plan_not_included') return 'opengame_studio_free_gate' as const;
   if (gate.kind === 'balance') return 'opengame_balance_gate' as const;
   if (gate.kind === 'resolution') return 'opengame_resolution_gate' as const;
@@ -414,6 +416,18 @@ export function MonetizationGateModal() {
             <Button variant="plain" type="button" className="om-mg-secondary" onClick={handleDismiss}>
               {t('Not now')}
             </Button>
+            {isPastDue && gate.onRecovered && !recovered && (
+              <Button
+                variant="plain"
+                type="button"
+                className="om-mg-secondary"
+                data-testid="monetization-gate-billing-continue"
+                disabled={retryingResume}
+                onClick={() => void runOnRecovered(gate)}
+              >
+                {t("I've updated payment — continue")}
+              </Button>
+            )}
             <a
               className="om-mg-primary"
               href={pricingHref}

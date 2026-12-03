@@ -28,6 +28,7 @@ import { mcpCapabilities, mcpScenarios, searchRecoveryExample, platformExportExa
 import { mcpClients as clients, supportsLocalConnection } from './mcpClients';
 import { readWorkspacePage, type WorkspacePage } from './workspacePageRouting';
 import * as tracking from './pageTracking';
+import '../../../packages/design-system/studio/mcp.css';
 import './McpConnectionPage.css';
 
 export function McpConnectionPage({ openLibrary: openLibraryRaw, openProviders: openProvidersRaw, previewsEnabled = true, route, onRouteChange, entry = 'direct_link', hasProject = false, projectId, breadcrumb, inSettings = false }: { openLibrary: WorkspaceChrome['openLibrary']; openProviders: () => void; previewsEnabled?: boolean; route?: WorkspacePage; onRouteChange?: (patch: Partial<WorkspacePage>) => void; entry?: tracking.McpEntry; hasProject?: boolean; projectId?: string; breadcrumb?: ReactNode; inSettings?: boolean }) {

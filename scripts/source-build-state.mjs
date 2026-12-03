@@ -67,18 +67,26 @@ export async function recordDependencies(root) {
   await writeFile(path.join(root, dependenciesReceipt), digest(await readFile(path.join(root, 'package-lock.json'))));
 }
 
+export async function sourceBuildInputsFingerprint(root) {
+  return fingerprint(root, inputs, true);
+}
+
+export async function sourceBuildOutputsFingerprint(root) {
+  return fingerprint(root, outputs);
+}
+
 export async function sourceBuildCurrent(root) {
   const stored = await readOptional(path.join(root, receipt));
   if (!stored || !await readOptional(path.join(root, 'studio/build/index.html'))) return false;
   let saved;
   try { saved = JSON.parse(stored); } catch { return false; }
-  return saved.inputs === await fingerprint(root, inputs, true) && saved.outputs === await fingerprint(root, outputs);
+  return saved.inputs === await sourceBuildInputsFingerprint(root) && saved.outputs === await sourceBuildOutputsFingerprint(root);
 }
 
 export async function recordSourceBuild(root) {
   await mkdir(path.join(root, '.artifacts/install'), { recursive: true });
   await writeFile(path.join(root, receipt), JSON.stringify({
-    inputs: await fingerprint(root, inputs, true), outputs: await fingerprint(root, outputs),
+    inputs: await sourceBuildInputsFingerprint(root), outputs: await sourceBuildOutputsFingerprint(root),
   }) + '\n');
 }
 

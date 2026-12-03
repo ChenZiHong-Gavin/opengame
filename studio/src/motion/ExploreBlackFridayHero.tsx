@@ -434,7 +434,16 @@ const CorridorStage = memo(function CorridorStage({
   );
 });
 
-export function ExploreBlackFridayHero({ active = true, onExpire }: { active?: boolean; onExpire?: () => void } = {}) {
+/**
+ * `onMarkCheckoutReturn` is supplied by the Explore owner that stays mounted outside React 19.2
+ * `<Activity>`, so a claim made here still refreshes after Explore is hidden. Without it the hero
+ * owns its own listener, which keeps standalone usage and tests working.
+ */
+export function ExploreBlackFridayHero({ active = true, onExpire, onMarkCheckoutReturn }: {
+  active?: boolean;
+  onExpire?: () => void;
+  onMarkCheckoutReturn?: (entryId: string) => void;
+} = {}) {
   const { locale, t } = useI18n();
   const script = locale.startsWith('zh') ? 'zh' : (locale === 'ja' || locale === 'ko') ? 'cjk' : 'latin';
   const [entryId, setEntryId] = useState(newCampaignEntryId);
@@ -874,7 +883,10 @@ export function ExploreBlackFridayHero({ active = true, onExpire }: { active?: b
     interactionRef.current.hoveringTile = false;
   };
 
-  const markHeroCheckoutReturn = useCheckoutReturnRefresh('explore', 'explore_bf_hero');
+  const localMarkHeroCheckoutReturn = useCheckoutReturnRefresh('explore', 'explore_bf_hero', undefined, {
+    enabled: !onMarkCheckoutReturn,
+  });
+  const markHeroCheckoutReturn = onMarkCheckoutReturn ?? localMarkHeroCheckoutReturn;
   const heroReportedRef = useRef(false);
   useEffect(() => {
     if (!active || heroReportedRef.current) return;

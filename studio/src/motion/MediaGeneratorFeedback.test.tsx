@@ -118,6 +118,18 @@ it('keeps confirmed cancellation when an older running poll arrives', async () =
   expect(document.querySelector('.motion-generation-results')!.textContent).toContain('cancelled');
   expect(button('Cancel')).toBeUndefined(); expect(messages()).toEqual([]);
 });
+it('shows distinct busy-queue retry status in EN and ZH while keeping cancellation available', async () => {
+  const busyJob = { ...initialJob, state: 'queued', phase: 'queued_busy', assets: [] } as GenerationJob;
+  await mount({ job: busyJob });
+  expect(document.querySelector('.motion-generation-results')!.textContent).toContain('Service busy · retrying automatically…');
+  expect(button('Cancel')).toBeTruthy();
+
+  act(() => root?.unmount());
+  document.body.innerHTML = '';
+  await mount({ zh: true, job: busyJob });
+  expect(document.querySelector('.motion-generation-results')!.textContent).toContain('服务较忙，正在自动排队重试…');
+  expect(button('取消')).toBeTruthy();
+});
 it('does not claim cancellation when the server still returns a running job', async () => {
   const running = { ...initialJob, state: 'running' as const, assets: [], updatedAt: 20 };
   await mount({ job: running, cancel: async () => Response.json({ job: running }) });

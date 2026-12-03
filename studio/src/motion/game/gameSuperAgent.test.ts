@@ -304,6 +304,7 @@ describe('editing a playable remix copy', () => {
     const adPrompt = buildDirectGamePrompt(game({ playableAd: true }), 'Build it');
     expect(adPrompt).toContain('neutral UI metadata, non-binding');
     expect(adPrompt).toContain('openmotion_game_update_meta');
+    expect(adPrompt).toContain('references/game-portrait-minigame.md');
     expect(adPrompt).not.toContain('format=playable ad (follow the openmotion-game playable-ad recipe');
     const prefix = formatModePromptPrefix(
       { id: 'game', label: 'Game', placeholder: '', icon: 'gamepad-line', tone: 'agent' } as any,

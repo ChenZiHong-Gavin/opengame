@@ -204,3 +204,180 @@ it('renders a required Voice ID input in SoundParameters for compatible custom a
     container.remove();
   }
 });
+
+const gptImage2ProfiledModel: Model = (() => {
+  const base: Model = {
+    id: 'account:gpt-image-2',
+    provider: 'account',
+    modelId: 'gpt-image-2',
+    label: 'GPT Image 2',
+    modality: 'image',
+    mode: 'text-to-image',
+    source: 'live',
+    nativeOptions: {
+      profiles: {
+        generations: {
+          profiles: [
+            { aspect_ratio: '16:9', resolution: '2k' },
+            { aspect_ratio: '1:1', resolution: '1k' },
+            { aspect_ratio: '1:1', resolution: '2k' },
+          ],
+          default: { aspect_ratio: '16:9', resolution: '2k' },
+        },
+      },
+    },
+  };
+  return { ...base, generationOptions: generationOptions(base) };
+})();
+
+const seedanceQuickPickerModel: Model = (() => {
+  const base: Model = {
+    id: 'account:doubao-seedance-2-5-260628',
+    provider: 'account',
+    modelId: 'doubao-seedance-2-5-260628',
+    label: 'Seedance 2.5',
+    modality: 'video',
+    mode: 'text-to-video',
+    source: 'live',
+    maxInputImages: 1,
+    nativeOptions: {
+      resolutions: { values: ['720p', '1080p', '2k'], default: '720p' },
+      ratios: { values: ['16:9', '9:16'], default: '16:9' },
+      durations: { values: [4, 5, 6], default: 5 },
+      generateAudio: { default: true },
+    },
+  };
+  return { ...base, generationOptions: generationOptions(base) };
+})();
+
+it('re-triggers locked resolution from an already-selected Select option and cleanly dismisses both Select and settings popover', async () => {
+  const container = document.createElement('div');
+  document.body.append(container);
+  const root = createRoot(container);
+  const onChange = vi.fn();
+  const onLocked = vi.fn();
+  try {
+    await act(async () => root.render(
+      <GenerationParameters
+        model={gptImage2ProfiledModel}
+        draft={emptyParameters}
+        appearance="boxed"
+        isLockedResolution={value => value === '2k'}
+        onLockedResolutionClick={onLocked}
+        onChange={onChange}
+      />,
+    ));
+    expect(container.querySelector('.om-generation-summary')?.textContent).toBe('16:9 · 2K');
+    await act(async () => container.querySelector<HTMLButtonElement>('.om-generation-summary')!.click());
+    expect(document.querySelector('.om-generation-popover')).not.toBeNull();
+    const resTrigger = document.querySelector<HTMLButtonElement>('.om-generation-popover [aria-label="Resolution"]')!;
+    await act(async () => resTrigger.click());
+    const lockedOption = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find(el => el.textContent === '2K · Pro')!;
+    expect(lockedOption).toBeTruthy();
+    await act(async () => lockedOption.click());
+
+    expect(onLocked).toHaveBeenCalledExactlyOnceWith('2k', '2K');
+    expect(onChange).not.toHaveBeenCalled();
+    expect(document.querySelector('.om-generation-popover')).toBeNull();
+    expect(document.querySelector('[role="listbox"]')).toBeNull();
+    expect(document.body.style.overflow).not.toBe('hidden');
+    expect(document.documentElement.style.overflow).not.toBe('hidden');
+    expect(container.hasAttribute('inert')).toBe(false);
+    expect(container.getAttribute('aria-hidden')).not.toBe('true');
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+  }
+});
+
+it('auto-closes video resolution/ratio quick pickers, supports direct switching, and keeps Reset and Duration open', async () => {
+  const container = document.createElement('div');
+  document.body.append(container);
+  const root = createRoot(container);
+  const onChange = vi.fn();
+  const onLocked = vi.fn();
+  try {
+    await act(async () => root.render(
+      <GenerationParameters
+        model={seedanceQuickPickerModel}
+        draft={{ values: { ratio: '9:16' }, advanced: '{}' }}
+        isLockedResolution={value => value === '2k'}
+        onLockedResolutionClick={onLocked}
+        onChange={onChange}
+      />,
+    ));
+    const ratioTrigger = container.querySelector<HTMLButtonElement>('button[aria-label="Aspect ratio"]')!;
+    const videoResTrigger = container.querySelector<HTMLButtonElement>('button[aria-label="Resolution"]')!;
+    const durationTrigger = container.querySelector<HTMLButtonElement>('button[aria-label="Duration"]')!;
+
+    // Reset inside a quick picker clears the override without closing the popover.
+    await act(async () => ratioTrigger.click());
+    expect(document.querySelector('.om-ratio-popover')).not.toBeNull();
+    const resetRatio = [...document.querySelectorAll<HTMLButtonElement>('.om-ratio-popover button')].find(el => el.textContent === 'Reset')!;
+    await act(async () => resetRatio.click());
+    expect(onChange).toHaveBeenLastCalledWith({ values: {}, advanced: '{}' });
+    expect(document.querySelector('.om-ratio-popover')).not.toBeNull();
+
+    // Switching directly from ratio popover to resolution popover leaves only the resolution popover mounted.
+    await act(async () => videoResTrigger.click());
+    expect(document.querySelector('.om-ratio-popover')).toBeNull();
+    expect(document.querySelector('.om-choice-popover')).not.toBeNull();
+
+    // Picking an unlocked resolution commits and auto-closes.
+    const pill1080 = [...document.querySelectorAll<HTMLButtonElement>('.om-choice-popover .om-option-pill')].find(el => el.textContent?.trim() === '1080p')!;
+    await act(async () => pill1080.click());
+    expect(onChange).toHaveBeenLastCalledWith({ values: { ratio: '9:16', resolution: '1080p' }, advanced: '{}' });
+    expect(document.querySelector('.om-choice-popover')).toBeNull();
+
+    // Picking a locked resolution triggers the gate and closes the quick picker.
+    await act(async () => videoResTrigger.click());
+    const pill2k = [...document.querySelectorAll<HTMLButtonElement>('.om-choice-popover .om-option-pill')].find(el => el.textContent?.includes('2K'))!;
+    await act(async () => pill2k.click());
+    expect(onLocked).toHaveBeenCalledExactlyOnceWith('2k', '2K');
+    expect(document.querySelector('.om-choice-popover')).toBeNull();
+
+    // Picking an aspect ratio tile commits and auto-closes.
+    await act(async () => ratioTrigger.click());
+    const landscapeTile = [...document.querySelectorAll<HTMLButtonElement>('.om-ratio-popover .om-option-tile')].find(el => el.textContent?.includes('16:9'))!;
+    await act(async () => landscapeTile.click());
+    expect(onChange).toHaveBeenLastCalledWith({ values: { ratio: '16:9' }, advanced: '{}' });
+    expect(document.querySelector('.om-ratio-popover')).toBeNull();
+
+    // DurationControl commit keeps its quick picker open for iterative adjustment.
+    await act(async () => durationTrigger.click());
+    expect(document.querySelector('.om-duration-popover')).not.toBeNull();
+    const dur6 = [...document.querySelectorAll<HTMLButtonElement>('.om-duration-popover .om-option-pill')].find(el => el.textContent?.trim() === '6s')!;
+    await act(async () => dur6.click());
+    expect(onChange).toHaveBeenLastCalledWith({ values: { ratio: '9:16', duration: 6 }, advanced: '{}' });
+    expect(document.querySelector('.om-duration-popover')).not.toBeNull();
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+  }
+});
+
+it('clears stale popover state when a quick picker field disappears and later returns', async () => {
+  const container = document.createElement('div');
+  document.body.append(container);
+  const root = createRoot(container);
+  const onChange = vi.fn();
+  try {
+    await act(async () => root.render(
+      <GenerationParameters model={seedanceQuickPickerModel} draft={emptyParameters} onChange={onChange} />,
+    ));
+    const ratioTrigger = container.querySelector<HTMLButtonElement>('button[aria-label="Aspect ratio"]')!;
+    await act(async () => ratioTrigger.click());
+    expect(document.querySelector('.om-ratio-popover')).not.toBeNull();
+    await act(async () => root.render(
+      <GenerationParameters model={seedanceQuickPickerModel} draft={emptyParameters} hasInputImage onChange={onChange} />,
+    ));
+    expect(document.querySelector('.om-ratio-popover')).toBeNull();
+    await act(async () => root.render(
+      <GenerationParameters model={seedanceQuickPickerModel} draft={emptyParameters} hasInputImage={false} onChange={onChange} />,
+    ));
+    expect(document.querySelector('.om-ratio-popover')).toBeNull();
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+  }
+});

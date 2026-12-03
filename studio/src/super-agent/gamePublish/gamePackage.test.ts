@@ -1,17 +1,20 @@
 // @vitest-environment happy-dom
 import { parse } from 'acorn';
-import { inflateRawSync } from 'node:zlib';
+import { gzipSync, inflateRawSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
 import {
   buildPlatformPackage,
   buildPlatformZip,
   buildPlayable,
   buildPlayablePackage,
+  findUnresolvedStudioUrls,
   loadGameDirectory,
+  loadGameExport,
   loadGameHtml,
   reassemblePartFiles,
   rewritePlayableHtml,
   splitInlineScripts,
+  unzipArchive,
   zipDeflate,
   zipStore,
 } from './gamePackage';
@@ -55,6 +58,7 @@ function moduleFixture(absent?: string) {
   const reads: string[] = [];
   const fetcher: typeof fetch = async input => {
     const path = String(input).split('/play/')[1];
+    if (!path) return new Response('', { status: 404 });
     reads.push(path);
     if (path === absent) throw new TypeError('File unavailable');
     return path in files ? new Response(files[path], { headers: { 'content-type': path.endsWith('.png') ? 'image/png' : 'text/javascript' } }) : new Response('', { status: 404 });
@@ -524,5 +528,255 @@ describe('gamePackage', () => {
     expect(entries.get('script-2.js')?.text).toContain('var MAP={};');
     expect(entries.get('index.html')?.text).toContain('src="script-2.js"');
     expect(entries.get('assets/internal/0f.json')?.text).toBe('{"mesh":[1,2,3]}');
+  });
+
+  it('unzips stored and deflated archives with UTF-8 names and rejects corrupt or traversal archives', async () => {
+    const repetitive = JSON.stringify({ tiles: Array.from({ length: 120 }, (_, i) => ({ id: i, kind: 'wall' })) });
+    const binary = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    const deflated = await zipDeflate([
+      { name: 'assets/', data: new Uint8Array() },
+      { name: 'assets/角色/level.json', data: repetitive },
+      { name: 'assets/icon.png', data: binary },
+    ]);
+    // Append a valid ZIP archive comment to exercise backwards EOCD scanning.
+    const comment = new TextEncoder().encode('openmotion export');
+    const withComment = new Uint8Array(deflated.byteLength + comment.byteLength);
+    withComment.set(deflated, 0);
+    withComment.set(comment, deflated.byteLength);
+    new DataView(withComment.buffer).setUint16(deflated.byteLength - 2, comment.byteLength, true);
+
+    const extracted = await unzipArchive(withComment);
+    expect([...extracted.keys()].sort()).toEqual(['assets/icon.png', 'assets/角色/level.json']);
+    expect(new TextDecoder().decode(extracted.get('assets/角色/level.json'))).toBe(repetitive);
+    expect(extracted.get('assets/icon.png')).toEqual(binary);
+
+    // Corrupt a payload byte to verify CRC-32 detection.
+    const stored = zipStore([{ name: 'index.html', data: 'hello world' }]);
+    const corrupted = stored.slice();
+    corrupted[30 + 'index.html'.length] ^= 0xff;
+    await expect(unzipArchive(corrupted)).rejects.toThrow(/CRC mismatch/i);
+
+    // Reject path traversal entries.
+    const traversal = zipStore([{ name: '../escape.txt', data: 'nope' }]);
+    await expect(unzipArchive(traversal)).rejects.toThrow(/unsafe entry path/i);
+    await expect(unzipArchive(new Uint8Array([1, 2, 3]))).rejects.toThrow(/truncated/i);
+  });
+
+  it('loads platform packages from /export with _shared-assets, strips injected offline helpers, and keeps game-owned helpers', async () => {
+    const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    const exportArchive = zipStore([
+      { name: 'index.html', data: '<!DOCTYPE html><html><head><title>AI Game</title></head><body><img src="./_shared-assets/a1-v1.png"><script src="./game.js"></script></body></html>' },
+      { name: 'game.js', data: 'window.hero = "./_shared-assets/a1-v1.png";' },
+      { name: '_shared-assets/a1-v1.png', data: pngBytes },
+      { name: 'serve.mjs', data: '// custom game server helper' },
+      { name: 'Start-Mac.command', data: '#!/bin/bash\nnode serve.mjs --open\n' },
+      { name: 'Start-Windows.bat', data: '@echo off\r\nnode serve.mjs --open\r\n' },
+      { name: 'PLAY-README.txt', data: 'Play this game locally\n======================\nBrowsers block ES modules\n' },
+    ]);
+    const requestedUrls: string[] = [];
+    const fetchMock: typeof fetch = async input => {
+      const url = String(input);
+      requestedUrls.push(url);
+      if (url.endsWith('/export')) {
+        return new Response(exportArchive, { status: 200, headers: { 'content-type': 'application/zip' } });
+      }
+      if (url.endsWith('/files')) {
+        return new Response(JSON.stringify({
+          files: [{ path: 'index.html' }, { path: 'game.js' }, { path: 'serve.mjs' }],
+        }), { headers: { 'content-type': 'application/json' } });
+      }
+      throw new Error(`Unexpected raw file read: ${url}`);
+    };
+
+    const taptap = await buildPlatformPackage('g-ai', 'taptap', 'ai-hero', fetchMock, { orientation: 'landscape' });
+    expect(taptap.checks.some(c => c.tone === 'fail')).toBe(false);
+    const taptapEntries = readZipEntries(new Uint8Array(await taptap.blob.arrayBuffer()));
+    expect([...taptapEntries.keys()].sort()).toEqual([
+      'ai-hero/',
+      'ai-hero/_shared-assets/a1-v1.png',
+      'ai-hero/game.js',
+      'ai-hero/index.html',
+      'ai-hero/serve.mjs',
+    ]);
+    expect(taptapEntries.get('ai-hero/_shared-assets/a1-v1.png')?.bytes).toEqual(pngBytes);
+    expect(taptapEntries.get('ai-hero/serve.mjs')?.text).toBe('// custom game server helper');
+    expect(requestedUrls.some(url => url.includes('/play/'))).toBe(false);
+
+    // Other platform targets (itch / douyin / xiaohongshu) also consume /export and keep _shared-assets/.
+    const itch = await buildPlatformPackage('g-ai', 'itch', 'ai-hero', fetchMock);
+    const itchEntries = readZipEntries(new Uint8Array(await itch.blob.arrayBuffer()));
+    expect(itchEntries.get('_shared-assets/a1-v1.png')?.bytes).toEqual(pngBytes);
+    expect(itchEntries.has('Start-Mac.command')).toBe(false);
+    expect(itchEntries.has('PLAY-README.txt')).toBe(false);
+  });
+
+  it('strips generated offline helpers by signature when /files is unavailable or when a game-owned path was replaced by the generated helper', async () => {
+    const generatedMac = '#!/bin/bash\ncd "$(dirname "$0")"\nnode serve.mjs --open\npython3 -m http.server 8765 --bind 127.0.0.1\n';
+    const generatedReadme = 'Play this game locally\n======================\nBrowsers block ES modules\n- macOS: double-click Start-Mac.command\n';
+    const exportArchive = zipStore([
+      { name: 'index.html', data: '<!DOCTYPE html><html><head><title>T</title></head><body></body></html>' },
+      { name: 'serve.mjs', data: 'export const customGameLogic = true;' },
+      { name: 'Start-Mac.command', data: generatedMac },
+      { name: 'PLAY-README.txt', data: generatedReadme },
+    ]);
+    const fetchNoFiles: typeof fetch = async input => String(input).endsWith('/export')
+      ? new Response(exportArchive, { status: 200, headers: { 'content-type': 'application/zip' } })
+      : new Response('', { status: 404 });
+
+    const dir = await loadGameExport('g-sig', fetchNoFiles);
+    expect(dir).not.toBeNull();
+    expect([...dir!.files.keys()].sort()).toEqual(['index.html', 'serve.mjs']);
+
+    // Even when `/files` lists PLAY-README.txt (e.g. VFS packed the game's own copy and exportZip
+    // injected OpenGame's generated one at root), the generated helper is still stripped while
+    // the custom serve.mjs stays intact.
+    const fetchWithOwned: typeof fetch = async input => {
+      const url = String(input);
+      if (url.endsWith('/export')) return new Response(exportArchive, { status: 200, headers: { 'content-type': 'application/zip' } });
+      if (url.endsWith('/files')) return new Response(JSON.stringify({ files: [{ path: 'index.html' }, { path: 'serve.mjs' }, { path: 'PLAY-README.txt' }] }));
+      return new Response('', { status: 404 });
+    };
+    const dirOwned = await loadGameExport('g-sig', fetchWithOwned);
+    expect([...dirOwned!.files.keys()].sort()).toEqual(['index.html', 'serve.mjs']);
+  });
+
+  it('never falls back to raw /files when /export responds with 413, 500, or a real JSON 404 error', async () => {
+    const seen: string[] = [];
+    const fetch413: typeof fetch = async input => {
+      const url = String(input);
+      seen.push(url);
+      if (url.endsWith('/export')) {
+        return new Response(JSON.stringify({ error: 'Game export exceeds 64 MiB limit' }), {
+          status: 413,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      return new Response('should never be reached', { status: 200 });
+    };
+    await expect(buildPlatformPackage('g-big', 'taptap', 'big-game', fetch413)).rejects.toThrow(/64 MiB/i);
+    expect(seen).toEqual(['/motion-api/games/g-big/export']);
+
+    const seen500: string[] = [];
+    const fetch500: typeof fetch = async input => {
+      const url = String(input);
+      seen500.push(url);
+      if (url.endsWith('/export')) {
+        return new Response(JSON.stringify({ error: 'Export bundler crashed' }), {
+          status: 500,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      return new Response('should never be reached', { status: 200 });
+    };
+    await expect(buildPlatformPackage('g-err', 'taptap', 'err-game', fetch500)).rejects.toThrow('Export bundler crashed');
+    expect(seen500).toEqual(['/motion-api/games/g-err/export']);
+
+    // Real 404 JSON errors (GAME_NOT_FOUND or server-side ENOENT) must throw instead of falling back.
+    const seen404: string[] = [];
+    const fetchMissingGame: typeof fetch = async input => {
+      const url = String(input);
+      seen404.push(url);
+      if (url.endsWith('/export')) {
+        return new Response(JSON.stringify({ error: 'Game not found', code: 'GAME_NOT_FOUND' }), {
+          status: 404,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      return new Response('should never be reached', { status: 200 });
+    };
+    await expect(buildPlatformPackage('g-gone', 'taptap', 'gone', fetchMissingGame)).rejects.toThrow('Game not found');
+    expect(seen404).toEqual(['/motion-api/games/g-gone/export']);
+
+    // Older servers returning `{ error: "Unknown game endpoint" }` still fall back cleanly.
+    const fetchOldServer: typeof fetch = async input => String(input).endsWith('/export')
+      ? new Response(JSON.stringify({ error: 'Unknown game endpoint' }), { status: 404, headers: { 'content-type': 'application/json' } })
+      : new Response('', { status: 404 });
+    await expect(loadGameExport('g-old', fetchOldServer)).resolves.toBeNull();
+  });
+
+  it('preserves VFS chunk maps when /export contains _om_packs/vfs.js and scans packed text files for unresolved Studio URLs', async () => {
+    const html = '<!DOCTYPE html><html><head><script src="./_om_packs/vfs.js"></script></head><body><script>var MAP={"assets/a.json":["a.json.part0"]};</script></body></html>';
+    const packedJson = new TextEncoder().encode('{"bg":"/motion-api/assets/packed_missing/versions/v2/media"}');
+    const gzPack = new Uint8Array(gzipSync(packedJson));
+    const manifest = {
+      packs: [['p0.ompack', gzPack.byteLength, 1, 0]],
+      mimes: ['application/json'],
+      dirs: ['assets'],
+      entries: [[0, 'level.json', 0, 0, packedJson.byteLength, 0]],
+    };
+    const vfsJs = `(function(){\n"use strict";\nvar V=${JSON.stringify(manifest)};\nvar P=V.packs,M=V.mimes,D=V.dirs,E=V.entries;\n})();`;
+    const exportArchive = zipStore([
+      { name: 'index.html', data: html },
+      { name: '_om_packs/vfs.js', data: vfsJs },
+      { name: '_om_packs/p0.ompack', data: gzPack },
+      { name: 'extra.js.part0', data: 'console.log(1);' },
+    ]);
+    const fetchMock: typeof fetch = async input => String(input).endsWith('/export')
+      ? new Response(exportArchive, { status: 200 })
+      : new Response('', { status: 404 });
+
+    const dir = await loadGameExport('g-vfs', fetchMock);
+    expect(dir!.html).toContain('var MAP={"assets/a.json":["a.json.part0"]};');
+    expect(dir!.files.has('_om_packs/vfs.js')).toBe(true);
+    expect(dir!.files.has('extra.js.part0')).toBe(true);
+    expect(dir!.missing).toEqual(['/motion-api/assets/packed_missing/versions/v2/media']);
+
+    const pkg = await buildPlatformPackage('g-vfs', 'taptap', 'vfs-game', fetchMock, { orientation: 'landscape' });
+    expect(pkg.checks.find(c => c.label === 'Local files')).toMatchObject({
+      tone: 'fail',
+      vars: { count: 1, files: '/motion-api/assets/packed_missing/versions/v2/media' },
+    });
+  });
+
+  it('flags unresolved static and interpolated Studio URLs while ignoring JS comments and third-party HTTPS URLs', async () => {
+    expect(findUnresolvedStudioUrls([
+      { name: 'game.js', data: '// old: /motion-api/assets/a1/versions/v1/media\nconst ok = "./_shared-assets/a1-v1.png";' },
+      // Classic sloppy-mode script with commented-out Studio URL and legitimate third-party HTTPS /api/ URLs.
+      {
+        name: 'legacy.js',
+        data: `with (window) {
+          /* /motion-api/assets/commented/versions/v1/media */
+          var remote1 = "https://backend.example.com/api/games/chess/play/start";
+          var remote2 = "https://cdn.example.com/api/assets/hero/versions/v1/media";
+        }`,
+      },
+    ])).toEqual([]);
+
+    expect(findUnresolvedStudioUrls([
+      {
+        name: 'game.js',
+        data: [
+          'const broken = "/motion-api/assets/a1/versions/v1/media";',
+          'const dynAsset = `/motion-api/assets/${id}/versions/${ver}/media`;',
+          'const dynQuery = `/motion-api/assets/a2/versions/v2/media?t=${Date.now()}`;',
+          'const dynPlay = `/motion-api/games/${gameId}/play/assets/hero.png`;',
+          'const ignoredComment = `ok-${/* /motion-api/assets/c1/versions/v1/media */ 1}`;',
+        ].join('\n'),
+      },
+      { name: 'index.html', data: '<img src="/api/games/g1/play/assets/hero.png">' },
+    ])).toEqual([
+      '/motion-api/assets/a1/versions/v1/media',
+      '/motion-api/assets/${id}/versions/${ver}/media',
+      '/motion-api/assets/a2/versions/v2/media?t=${Date.now()}',
+      '/motion-api/games/${gameId}/play/assets/hero.png',
+      '/api/games/g1/play/assets/hero.png',
+    ]);
+
+    // Even if a legacy server lacks /export (404) and falls back to /files, raw Studio asset URLs fail preflight.
+    const disk: Record<string, string> = {
+      'index.html': '<!DOCTYPE html><html><body><img src="/motion-api/assets/missing1/versions/v1/media"></body></html>',
+    };
+    const fetchMock: typeof fetch = async input => {
+      const url = String(input);
+      if (url.endsWith('/files')) return new Response(JSON.stringify({ files: [{ path: 'index.html' }] }));
+      const rel = decodeURIComponent(url.split('/play/')[1] ?? '');
+      return rel in disk ? new Response(disk[rel]) : new Response('', { status: 404 });
+    };
+    const pkg = await buildPlatformPackage('g-raw', 'taptap', 'raw-game', fetchMock, { orientation: 'portrait' });
+    const localFiles = pkg.checks.find(check => check.label === 'Local files');
+    expect(localFiles).toMatchObject({
+      tone: 'fail',
+      vars: { count: 1, files: '/motion-api/assets/missing1/versions/v1/media' },
+    });
   });
 });

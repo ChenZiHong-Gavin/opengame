@@ -4,19 +4,19 @@ import { CategoryStrip } from './CategoryStrip';
 import { useI18n } from '../i18n/I18n';
 import { RemixIcon } from '../icons/RemixIcons';
 
-export function ExploreShelf<T extends string>({ title, categoriesLabel, categories, selected, onCategory, action, onOpen, renderCategory, filters, extraAction, plainCategoryArrows, children }: {
+export function ExploreShelf<T extends string>({ title, categoriesLabel, categories, selected, onCategory, action, onOpen, renderCategory, filters, extraAction, plainCategoryArrows, animateSelection, children }: {
   title: string; categoriesLabel: string; categories: readonly (readonly [T, string])[]; selected: T;
-  renderCategory?: (id: T) => ReactNode; onCategory: (id: T) => void; action: string; onOpen: (trigger: HTMLButtonElement) => void;
-  filters?: ReactNode; extraAction?: ReactNode; plainCategoryArrows?: boolean; children: ReactNode;
+  renderCategory?: (id: T) => ReactNode; onCategory: (id: T) => void; action?: string; onOpen?: (trigger: HTMLButtonElement) => void;
+  filters?: ReactNode; extraAction?: ReactNode; plainCategoryArrows?: boolean; animateSelection?: boolean; children: ReactNode;
 }) {
   const { t } = useI18n();
   return <section className="om-explore-shelf" aria-label={t(title)}>
     <header className="om-discovery-heading">
       <h2>{t(title)}</h2>
-      <div className="om-control-row">
-        <Button type="button" variant="secondary" className="om-button" onClick={event => onOpen(event.currentTarget)}>{t(action)}<RemixIcon name="arrow-right-line" size={16} /></Button>
+      {(action && onOpen || extraAction) && <div className="om-control-row">
+        {action && onOpen && <Button type="button" variant="secondary" className="om-button" onClick={event => onOpen(event.currentTarget)}>{t(action)}<RemixIcon name="arrow-right-line" size={16} /></Button>}
         {extraAction}
-      </div>
+      </div>}
     </header>
     <div className="om-shelf-toolbar">
       <CategoryStrip label={categoriesLabel} selection={selected} plainArrows={plainCategoryArrows}>
@@ -25,6 +25,6 @@ export function ExploreShelf<T extends string>({ title, categoriesLabel, categor
       </CategoryStrip>
       {filters}
     </div>
-    {children}
+    {animateSelection ? <div key={selected} className="om-route-surface">{children}</div> : children}
   </section>;
 }

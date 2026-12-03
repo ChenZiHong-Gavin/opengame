@@ -1985,3 +1985,308 @@ it('unlocks live AMR-entitled account models like Magi-2 on Go in Cinema Studio 
   expect(container.querySelector('button[aria-label="Generation model"]')!.textContent).toContain('Requires upgrade to Plus');
   expect(container.querySelector('.om-creation-submit-button')!.hasAttribute('disabled')).toBe(true);
 });
+
+it.each(['guest', 'free'] as const)('shows interactive image and video generation parameters for %s users while keeping submission gated', async state => {
+  const { mediaEditorDestination } = await import('./creativeStudios');
+  gatewayRequest.mockResolvedValue({ state: state === 'guest' ? 'signed-out' : 'signed-in' });
+  const providers = [
+    {
+      id: 'account',
+      label: 'OpenDesign',
+      available: state === 'free',
+      ...(state === 'free' ? { plan: 'free', mediaEntitlement: 'not-included' as const } : {}),
+    },
+    { id: 'opendesign', label: 'OpenDesign Cloud', available: false, configured: false },
+  ];
+  const emptyCatalog = { models: [] as Model[], status: { routes: {}, providers } };
+
+  // 1. Video Studio preview exposes Duration, Resolution (480p/720p/1080p, default 720p), Aspect ratio, and Generate audio.
+  const setVideoDraft = vi.fn();
+  await act(async () => root.render(<AssetComposer
+    {...props}
+    setDraft={setVideoDraft}
+    draft={{ modality: 'video', prompt: 'Ocean sunset drone shot', references: [] }}
+    studio={{
+      catalog: { catalog: emptyCatalog, failed: false, retry: vi.fn() },
+      chooseModel: vi.fn(),
+      remember: vi.fn(),
+      destination: mediaEditorDestination('text-to-video'),
+    }}
+  />));
+  const resTrigger = container.querySelector<HTMLButtonElement>('.om-param-card[aria-label="Resolution"], button[aria-label="Resolution"]')!;
+  expect(resTrigger).toBeTruthy();
+  expect(resTrigger.textContent).toContain('720p');
+  expect(container.querySelector('button[aria-label="Duration"]')).toBeTruthy();
+  expect(container.querySelector('button[aria-label="Aspect ratio"]')).toBeTruthy();
+  expect(container.querySelector('button[role="switch"][aria-label="Generate audio"]')).toBeTruthy();
+  expect(container.querySelector<HTMLButtonElement>('.om-creation-submit-button')!.disabled).toBe(true);
+
+  await act(async () => resTrigger.click());
+  const resPills = [...document.querySelectorAll<HTMLButtonElement>('.om-option-pill')];
+  expect(resPills.map(node => node.textContent?.trim())).toEqual(['480p', '720p', '1080p']);
+  await act(async () => resPills.find(node => node.textContent?.trim() === '1080p')!.click());
+  expect(resTrigger.textContent).toContain('1080p');
+  expect(setVideoDraft).toHaveBeenCalled();
+  const updater = setVideoDraft.mock.calls.at(-1)?.[0] as ((current: AssetDraft) => AssetDraft);
+  const nextVideoDraft = updater({ modality: 'video', prompt: 'Ocean sunset drone shot', references: [] });
+  expect(nextVideoDraft.parameters).toMatchObject({ resolution: '1080p' });
+  // Preview edits must not pin draft.model to an unready account placeholder ID.
+  expect(nextVideoDraft.model).toBeUndefined();
+  expect(generate).not.toHaveBeenCalled();
+  await act(async () => root.unmount()); root = createRoot(container);
+
+  // 2. Image Studio preview exposes Generation settings (Quality low/medium/high) while keeping submit gated.
+  const setImageDraft = vi.fn();
+  await act(async () => root.render(<AssetComposer
+    {...props}
+    setDraft={setImageDraft}
+    draft={{ modality: 'image', prompt: 'Porcelain cup', references: [] }}
+    studio={{
+      catalog: { catalog: emptyCatalog, failed: false, retry: vi.fn() },
+      chooseModel: vi.fn(),
+      remember: vi.fn(),
+      destination: mediaEditorDestination('text-to-image'),
+    }}
+  />));
+  const settingsTrigger = container.querySelector<HTMLButtonElement>('.om-generation-summary')!;
+  expect(settingsTrigger).toBeTruthy();
+  expect(settingsTrigger.textContent).toBe('Quality medium');
+  expect(container.querySelector<HTMLButtonElement>('.om-creation-submit-button')!.disabled).toBe(true);
+  await act(async () => settingsTrigger.click());
+  const qualitySelect = document.querySelector<HTMLButtonElement>('[role="combobox"][aria-label="Quality"]')!;
+  expect(qualitySelect).toBeTruthy();
+  await act(async () => qualitySelect.click());
+  const qualityOptions = [...document.querySelectorAll<HTMLElement>('[role="option"]')].map(node => node.textContent?.trim());
+  expect(qualityOptions).toEqual(['low', 'medium', 'high']);
+  await act(async () => document.querySelectorAll<HTMLElement>('[role="option"]')[2]!.click());
+  expect(settingsTrigger.textContent).toBe('Quality high');
+  const imgUpdater = setImageDraft.mock.calls.at(-1)?.[0] as ((current: AssetDraft) => AssetDraft);
+  const nextImageDraft = imgUpdater({ modality: 'image', prompt: 'Porcelain cup', references: [] });
+  expect(nextImageDraft.parameters).toMatchObject({ quality: 'high' });
+  expect(nextImageDraft.model).toBeUndefined();
+  expect(generate).not.toHaveBeenCalled();
+});
+
+it('retains compatible preview parameters across account-to-Cloud activation, prunes narrowed live options, and enforces Plus high-res lock at submit', async () => {
+  const { mediaEditorDestination } = await import('./creativeStudios');
+  const { generationOptions } = await import('../../../shared/generation-options');
+  const { closeMonetizationGate, getMonetizationGateSnapshot } = await import('./monetization/monetizationGateBus');
+  const { withOpenDesignModels } = await import('./imageMenuModels');
+  closeMonetizationGate();
+  gatewayRequest.mockResolvedValue({ state: 'signed-out' });
+
+  // 1. withOpenDesignModels populates video placeholder options without overriding an existing live model.
+  const customLiveSeedance: Model = {
+    id: 'account:doubao-seedance-2-5-260628',
+    provider: 'account',
+    modelId: 'doubao-seedance-2-5-260628',
+    label: 'Seedance 2.5 Custom Live',
+    modality: 'video',
+    mode: 'text-to-video',
+    source: 'live',
+    maxInputImages: 1,
+    nativeOptions: {
+      resolutions: { values: ['720p', '480p'], default: '720p' },
+      ratios: { values: ['16:9'], default: '16:9' },
+      durations: { values: [4, 5], default: 5 },
+    },
+  };
+  customLiveSeedance.generationOptions = generationOptions(customLiveSeedance);
+  const previewWithLive = withOpenDesignModels([customLiveSeedance], [
+    { id: 'account', label: 'OpenDesign', available: false },
+    { id: 'opendesign', label: 'OpenDesign Cloud', available: false },
+  ]);
+  expect(previewWithLive.find(m => m.id === customLiveSeedance.id)?.label).toBe('Seedance 2.5 Custom Live');
+  const wanPlaceholder = previewWithLive.find(m => m.id === 'account:wan-2.7')!;
+  expect(wanPlaceholder.generationOptions?.fields.find(f => f.key === 'resolution')?.choices?.map(c => c.value)).toEqual(['720p', '1080p']);
+  expect(wanPlaceholder.generationOptions?.fields.find(f => f.key === 'ratio')?.choices?.map(c => c.value)).toEqual(['16:9', '9:16', '1:1', '4:3', '3:4', 'adaptive']);
+
+  // 2. Guest picks 1080p on account:doubao-seedance-2-5-260628, then activates Cloud API key (opendesign:doubao-seedance-2-5-260628).
+  const guestCatalog = {
+    models: [] as Model[],
+    status: {
+      routes: {},
+      providers: [
+        { id: 'account', label: 'OpenDesign', available: false },
+        { id: 'opendesign', label: 'OpenDesign Cloud', available: false, configured: false },
+      ],
+    },
+  };
+  const renderComposer = (catalog: { models: Model[]; status: { routes: Record<string, string>; providers: Array<Record<string, unknown>> } }, destination = mediaEditorDestination('text-to-video')) => act(async () => root.render(<AssetComposer
+    {...props}
+    draft={{ modality: 'video', prompt: 'Ocean cliff', references: [] }}
+    studio={{
+      catalog: { catalog: catalog as never, failed: false, retry: vi.fn() },
+      chooseModel: vi.fn(),
+      remember: vi.fn(),
+      destination,
+    }}
+  />));
+
+  await renderComposer(guestCatalog);
+  const resTrigger = () => container.querySelector<HTMLButtonElement>('.om-param-card[aria-label="Resolution"], button[aria-label="Resolution"]')!;
+  await act(async () => resTrigger().click());
+  await act(async () => [...document.querySelectorAll<HTMLButtonElement>('.om-option-pill')].find(node => node.textContent?.trim() === '1080p')!.click());
+  expect(resTrigger().textContent).toContain('1080p');
+
+  // Switch to ready Cloud model with full 480p/720p/1080p support: 1080p survives across account -> opendesign provider switch.
+  const cloudSeedance: Model = {
+    id: 'opendesign:doubao-seedance-2-5-260628',
+    provider: 'opendesign',
+    modelId: 'doubao-seedance-2-5-260628',
+    label: 'Seedance 2.5',
+    modality: 'video',
+    mode: 'text-to-video',
+    source: 'live',
+    maxInputImages: 1,
+    nativeOptions: {
+      resolutions: { values: ['720p', '480p', '1080p'], default: '720p' },
+      ratios: { values: ['16:9', '9:16'], default: '16:9' },
+      durations: { values: [4, 5, 6, 7, 8], default: 5 },
+    },
+  };
+  cloudSeedance.generationOptions = generationOptions(cloudSeedance);
+  generate.mockResolvedValue({ job: { id: 'cloud-job-1' } });
+  await renderComposer({
+    models: [cloudSeedance],
+    status: {
+      routes: { video: cloudSeedance.id },
+      providers: [
+        { id: 'account', label: 'OpenDesign', available: false },
+        { id: 'opendesign', label: 'OpenDesign Cloud', available: true, configured: true },
+      ],
+    },
+  });
+  expect(resTrigger().textContent).toContain('1080p');
+  await act(async () => container.querySelector<HTMLButtonElement>('.om-creation-submit-button')!.click());
+  expect(generate).toHaveBeenCalledWith(expect.objectContaining({
+    model: cloudSeedance.id,
+    parameters: expect.objectContaining({ resolution: '1080p' }),
+  }));
+  generate.mockClear();
+
+  // If the activated live catalog only permits 480p/720p, the previewed 1080p is pruned back to 720p instead of submitting an invalid value.
+  await renderComposer({
+    models: [customLiveSeedance],
+    status: {
+      routes: { video: customLiveSeedance.id },
+      providers: [
+        { id: 'account', label: 'OpenDesign', available: true, plan: 'plus', mediaEntitlement: 'included' },
+        { id: 'opendesign', label: 'OpenDesign Cloud', available: false, configured: false },
+      ],
+    },
+  });
+  expect(resTrigger().textContent).toContain('720p');
+  await act(async () => container.querySelector<HTMLButtonElement>('.om-creation-submit-button')!.click());
+  expect(generate).toHaveBeenCalledWith(expect.objectContaining({
+    model: customLiveSeedance.id,
+    parameters: expect.not.objectContaining({ resolution: '1080p' }),
+  }));
+  generate.mockClear();
+  await act(async () => root.unmount()); root = createRoot(container);
+
+  // 3. Selecting 2K while in preview cannot bypass Plus high-res lock when submitting after upgrading to Plus.
+  const hiResVideo: Model = {
+    id: 'account:demo-hi-res-video',
+    provider: 'account',
+    modelId: 'demo-hi-res-video',
+    label: 'Demo Hi-Res Video',
+    modality: 'video',
+    mode: 'text-to-video',
+    source: 'live',
+    generationOptions: {
+      delivery: 'provider',
+      fields: [{
+        key: 'resolution',
+        label: 'Resolution',
+        kind: 'choice',
+        default: '1080p',
+        choices: [{ value: '1080p', label: '1080p' }, { value: '2k', label: '2K' }],
+      }],
+    },
+  };
+  const lockedDest = mediaEditorDestination('video-camera-control');
+  await renderComposer({
+    models: [hiResVideo],
+    status: {
+      routes: { video: hiResVideo.id },
+      providers: [{ id: 'account', label: 'OpenDesign', available: true, plan: 'go', mediaEntitlement: 'not-included' }],
+    },
+  }, { ...lockedDest, model: hiResVideo.id });
+  await act(async () => resTrigger().click());
+  await act(async () => [...document.querySelectorAll<HTMLButtonElement>('.om-option-pill')].find(node => node.textContent?.includes('2K'))!.click());
+  expect(resTrigger().textContent).toContain('2K');
+
+  await renderComposer({
+    models: [hiResVideo],
+    status: {
+      routes: { video: hiResVideo.id },
+      providers: [{ id: 'account', label: 'OpenDesign', available: true, plan: 'plus', mediaEntitlement: 'included' }],
+    },
+  }, { ...lockedDest, model: hiResVideo.id });
+  await act(async () => container.querySelector<HTMLButtonElement>('.om-creation-submit-button')!.click());
+  expect(generate).not.toHaveBeenCalled();
+  expect(getMonetizationGateSnapshot()).toMatchObject({ kind: 'resolution', resolutionLabel: '2K' });
+  closeMonetizationGate();
+});
+
+it('opens the 2K Pro gate and closes Generation settings when a Plus user re-clicks a preselected locked 2K option', async () => {
+  const { mediaEditorDestination } = await import('./creativeStudios');
+  const { generationOptions } = await import('../../../shared/generation-options');
+  const { closeMonetizationGate, getMonetizationGateSnapshot } = await import('./monetization/monetizationGateBus');
+  closeMonetizationGate();
+
+  const gptImage2Base: Model = {
+    id: 'account:gpt-image-2',
+    provider: 'account',
+    modelId: 'gpt-image-2',
+    label: 'GPT Image 2',
+    modality: 'image',
+    mode: 'text-to-image',
+    source: 'live',
+    nativeOptions: {
+      profiles: {
+        generations: {
+          profiles: [
+            { aspect_ratio: '16:9', resolution: '2k' },
+            { aspect_ratio: '1:1', resolution: '1k' },
+            { aspect_ratio: '1:1', resolution: '2k' },
+          ],
+          default: { aspect_ratio: '16:9', resolution: '2k' },
+        },
+      },
+    },
+  };
+  const gptImage2: Model = { ...gptImage2Base, generationOptions: generationOptions(gptImage2Base) };
+  const plusCatalog = {
+    models: [gptImage2],
+    status: {
+      routes: { image: gptImage2.id },
+      providers: [{ id: 'account', label: 'OpenDesign', available: true, plan: 'plus', mediaEntitlement: 'included' as const }],
+    },
+  };
+
+  await act(async () => root.render(<AssetComposer
+    {...props}
+    draft={{ modality: 'image', model: gptImage2.id, prompt: 'Porcelain cup', references: [] }}
+    studio={{
+      catalog: { catalog: plusCatalog, failed: false, retry: vi.fn() },
+      chooseModel: vi.fn(),
+      remember: vi.fn(),
+      destination: mediaEditorDestination('text-to-image'),
+    }}
+  />));
+
+  await act(async () => container.querySelector<HTMLButtonElement>('.om-generation-summary')!.click());
+  expect(document.querySelector('.om-generation-popover')).not.toBeNull();
+  const resTrigger = document.querySelector<HTMLButtonElement>('.om-generation-popover [aria-label="Resolution"]')!;
+  await act(async () => resTrigger.click());
+  const locked2k = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find(el => el.textContent === '2K · Pro')!;
+  expect(locked2k).toBeTruthy();
+  await act(async () => locked2k.click());
+
+  expect(getMonetizationGateSnapshot()).toMatchObject({ kind: 'resolution', resolutionLabel: '2K' });
+  expect(document.querySelector('.om-generation-popover')).toBeNull();
+  expect(generate).not.toHaveBeenCalled();
+  closeMonetizationGate();
+});

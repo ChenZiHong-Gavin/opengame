@@ -1786,7 +1786,17 @@
     white-space: nowrap;
   }
 
-  .om-gf-rail-item[data-action="share"] {
+  .om-gf-rail:not([data-share-popover]) .om-gf-rail-item[data-action="share"] {
+    display: none;
+  }
+
+  :where(.om-gf-rail[data-share-popover]) .om-gf-action-btn:is([data-variant="like"], [data-variant="remix"]) {
+    width: 36px;
+    min-width: 36px;
+    padding: 0;
+  }
+
+  .om-gf-rail[data-share-popover] :is([data-action="like"], [data-action="remix"]) .om-gf-dock-inline-label {
     display: none;
   }
 
@@ -1879,7 +1889,7 @@
     width: auto;
   }
 
-  .om-gf-rail-item[data-action="share"] {
+  .om-gf-rail:not([data-share-popover]) .om-gf-rail-item[data-action="share"] {
     display: flex;
   }
 

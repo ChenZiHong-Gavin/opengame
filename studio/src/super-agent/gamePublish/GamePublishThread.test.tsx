@@ -225,6 +225,44 @@ describe('GamePublish right-panel consolidation', () => {
     expect(handoff).not.toHaveBeenCalled();
   });
 
+  it('asks before the TapTap tile starts the Agent, and sends nothing when the user only wants the steps', async () => {
+    gamePublishActions.open({ artifactId: 'game:tap', chatId: 'chat-1', gameId: 'tap', gameTitle: 'Runner' });
+    gamePublishActions.setLinkToo('game:tap', false);
+    gamePublishActions.choose('game:tap', 'taptap', { signedIn: false });
+
+    await act(async () => {
+      root.render(
+        <I18nProvider initialLocale="en">
+          <GamePublishPanel artifactId="game:tap" />
+        </I18nProvider>,
+      );
+    });
+    const button = (label: string) => [...host.querySelectorAll('button')].find(btn => btn.textContent?.trim() === label);
+
+    // Choosing the tile opens the confirmation card; the conversation is untouched.
+    const offer = host.querySelector('[data-testid="game-publish-agent-offer"]');
+    expect(offer?.textContent).toContain('Let the Agent publish this to TapTap?');
+    expect(offer?.textContent).toContain('Publish “Runner” to TapTap');
+    expect(offer?.querySelectorAll('ol li')).toHaveLength(3);
+    expect(host.querySelectorAll('.om-gp-stepper-item')).toHaveLength(5);
+    expect(handoff).not.toHaveBeenCalled();
+
+    // "Just show me the steps": the first step shows and nothing is sent.
+    await act(async () => button('Just show me the steps')!.click());
+    expect(host.querySelector('[data-testid="game-publish-agent-offer"]')).toBeNull();
+    expect(host.querySelector('.om-gp-step-card')).toBeTruthy();
+    expect(handoff).not.toHaveBeenCalled();
+
+    // The offer stays one click away, and only confirming it starts the Agent.
+    await act(async () => button('Let the Agent publish it for me')!.click());
+    expect(handoff).not.toHaveBeenCalled();
+    await act(async () => button('Start with the Agent')!.click());
+    expect(handoff).toHaveBeenCalledTimes(1);
+    expect(handoff).toHaveBeenCalledWith(expect.objectContaining({ prompt: 'Publish “Runner” to TapTap', existingChatId: 'chat-1', autoSend: true }));
+    expect(host.querySelector('[data-testid="game-publish-agent-offer"]')).toBeNull();
+    expect(button('Let the Agent publish it for me')).toBeUndefined();
+  });
+
   it('runs WeChat Mini Game as a 3-step workflow inside the right-hand panel without polluting the conversation', async () => {
     const blockedStatus = {
       gameId: 'wx-game',

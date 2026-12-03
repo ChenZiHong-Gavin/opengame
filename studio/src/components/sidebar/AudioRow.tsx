@@ -1,3 +1,4 @@
+import "../../../../packages/design-system/studio/audio-assets.css";
 import { IconButton } from "open-design-ui/icon-button";
 import { Button } from "open-design-ui/button";
 import { AssetQuickAdd } from "./AssetQuickAdd";

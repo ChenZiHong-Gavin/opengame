@@ -68,7 +68,11 @@
     "Content has changed. This step cannot be undone.": "内容已变更，无法撤销这一步",
     "Content has changed. This step cannot be redone.": "内容已变更，无法重做这一步",
     "Supported image formats: PNG, JPG/JPEG, WebP, GIF and AVIF.": "支持的图片格式：PNG、JPG/JPEG、WebP、GIF、AVIF。",
-    "Switching projects. Please try again shortly.": "正在切换项目，请稍后重试。"
+    "Switching projects. Please try again shortly.": "正在切换项目，请稍后重试。",
+    "This page ran into a problem": "页面出错了",
+    "Logs are redacted and stay on your device. Still stuck? Send us the ZIP on {platform}.": "日志已脱敏，仅保存在本机。没解决？进{platform}群把 ZIP 发给我们。",
+    "Join us on {platform}": "加入{platform}用户群",
+    "Service busy · retrying automatically…": "服务较忙，正在自动排队重试…"
   },
   "ja": {
     "Uploaded {uploaded}.": "アップロード済み：{uploaded} 件。",
@@ -139,7 +143,11 @@
     "Content has changed. This step cannot be undone.": "内容が変更されたため、この操作は元に戻せません。",
     "Content has changed. This step cannot be redone.": "内容が変更されたため、この操作はやり直せません。",
     "Supported image formats: PNG, JPG/JPEG, WebP, GIF and AVIF.": "対応する画像形式：PNG、JPG/JPEG、WebP、GIF、AVIF。",
-    "Switching projects. Please try again shortly.": "プロジェクトを切り替え中です。しばらくしてからもう一度お試しください。"
+    "Switching projects. Please try again shortly.": "プロジェクトを切り替え中です。しばらくしてからもう一度お試しください。",
+    "This page ran into a problem": "このページで問題が発生しました",
+    "Logs are redacted and stay on your device. Still stuck? Send us the ZIP on {platform}.": "ログは秘匿化され、端末内にのみ保存されます。解決しない場合は {platform} で ZIP をお送りください。",
+    "Join us on {platform}": "{platform} に参加",
+    "Service busy · retrying automatically…": "サービスが混雑しています・自動で再試行中…"
   },
   "ko": {
     "Uploaded {uploaded}.": "업로드됨: {uploaded}개.",
@@ -210,7 +218,11 @@
     "Content has changed. This step cannot be undone.": "내용이 변경되어 이 단계를 실행 취소할 수 없습니다.",
     "Content has changed. This step cannot be redone.": "내용이 변경되어 이 단계를 다시 실행할 수 없습니다.",
     "Supported image formats: PNG, JPG/JPEG, WebP, GIF and AVIF.": "지원하는 이미지 형식: PNG, JPG/JPEG, WebP, GIF, AVIF.",
-    "Switching projects. Please try again shortly.": "프로젝트를 전환하는 중입니다. 잠시 후 다시 시도하세요."
+    "Switching projects. Please try again shortly.": "프로젝트를 전환하는 중입니다. 잠시 후 다시 시도하세요.",
+    "This page ran into a problem": "이 페이지에 문제가 발생했습니다",
+    "Logs are redacted and stay on your device. Still stuck? Send us the ZIP on {platform}.": "로그는 민감 정보가 가려져 기기에만 저장됩니다. 해결되지 않으면 {platform}에서 ZIP을 보내 주세요.",
+    "Join us on {platform}": "{platform} 참여하기",
+    "Service busy · retrying automatically…": "서비스가 혼잡합니다 · 자동 재시도 중…"
   },
   "de": {
     "Uploaded {uploaded}.": "Hochgeladen: {uploaded}.",
@@ -281,7 +293,11 @@
     "Content has changed. This step cannot be undone.": "Der Inhalt wurde geändert. Dieser Schritt kann nicht rückgängig gemacht werden.",
     "Content has changed. This step cannot be redone.": "Der Inhalt wurde geändert. Dieser Schritt kann nicht wiederholt werden.",
     "Supported image formats: PNG, JPG/JPEG, WebP, GIF and AVIF.": "Unterstützte Bildformate: PNG, JPG/JPEG, WebP, GIF und AVIF.",
-    "Switching projects. Please try again shortly.": "Projekt wird gewechselt. Bitte versuchen Sie es gleich noch einmal."
+    "Switching projects. Please try again shortly.": "Projekt wird gewechselt. Bitte versuchen Sie es gleich noch einmal.",
+    "This page ran into a problem": "Auf dieser Seite ist ein Problem aufgetreten",
+    "Logs are redacted and stay on your device. Still stuck? Send us the ZIP on {platform}.": "Protokolle werden geschwärzt und bleiben auf deinem Gerät. Weiterhin Probleme? Sende uns die ZIP auf {platform}.",
+    "Join us on {platform}": "Auf {platform} beitreten",
+    "Service busy · retrying automatically…": "Dienst ausgelastet · automatischer Neuversuch…"
   },
   "fr": {
     "Uploaded {uploaded}.": "Téléversés : {uploaded}.",
@@ -352,7 +368,11 @@
     "Content has changed. This step cannot be undone.": "Le contenu a changé. Cette étape ne peut pas être annulée.",
     "Content has changed. This step cannot be redone.": "Le contenu a changé. Cette étape ne peut pas être rétablie.",
     "Supported image formats: PNG, JPG/JPEG, WebP, GIF and AVIF.": "Formats d’image pris en charge : PNG, JPG/JPEG, WebP, GIF et AVIF.",
-    "Switching projects. Please try again shortly.": "Changement de projet en cours. Veuillez réessayer dans un instant."
+    "Switching projects. Please try again shortly.": "Changement de projet en cours. Veuillez réessayer dans un instant.",
+    "This page ran into a problem": "Cette page a rencontré un problème",
+    "Logs are redacted and stay on your device. Still stuck? Send us the ZIP on {platform}.": "Les journaux sont anonymisés et restent sur votre appareil. Toujours bloqué ? Envoyez-nous le ZIP sur {platform}.",
+    "Join us on {platform}": "Nous rejoindre sur {platform}",
+    "Service busy · retrying automatically…": "Service occupé · nouvelle tentative automatique…"
   },
   "es": {
     "Uploaded {uploaded}.": "Subidos: {uploaded}.",
@@ -423,7 +443,11 @@
     "Content has changed. This step cannot be undone.": "El contenido ha cambiado. No se puede deshacer este paso.",
     "Content has changed. This step cannot be redone.": "El contenido ha cambiado. No se puede rehacer este paso.",
     "Supported image formats: PNG, JPG/JPEG, WebP, GIF and AVIF.": "Formatos de imagen admitidos: PNG, JPG/JPEG, WebP, GIF y AVIF.",
-    "Switching projects. Please try again shortly.": "Cambiando de proyecto. Inténtalo de nuevo en unos momentos."
+    "Switching projects. Please try again shortly.": "Cambiando de proyecto. Inténtalo de nuevo en unos momentos.",
+    "This page ran into a problem": "Esta página tuvo un problema",
+    "Logs are redacted and stay on your device. Still stuck? Send us the ZIP on {platform}.": "Los registros se anonimizan y permanecen en tu dispositivo. ¿Sigue el problema? Envíanos el ZIP en {platform}.",
+    "Join us on {platform}": "Unirse en {platform}",
+    "Service busy · retrying automatically…": "Servicio ocupado · reintentando automáticamente…"
   },
   "pt-BR": {
     "Uploaded {uploaded}.": "Enviados: {uploaded}.",
@@ -494,7 +518,11 @@
     "Content has changed. This step cannot be undone.": "O conteúdo mudou. Não é possível desfazer esta etapa.",
     "Content has changed. This step cannot be redone.": "O conteúdo mudou. Não é possível refazer esta etapa.",
     "Supported image formats: PNG, JPG/JPEG, WebP, GIF and AVIF.": "Formatos de imagem compatíveis: PNG, JPG/JPEG, WebP, GIF e AVIF.",
-    "Switching projects. Please try again shortly.": "Alternando projetos. Tente novamente em instantes."
+    "Switching projects. Please try again shortly.": "Alternando projetos. Tente novamente em instantes.",
+    "This page ran into a problem": "Esta página encontrou um problema",
+    "Logs are redacted and stay on your device. Still stuck? Send us the ZIP on {platform}.": "Os logs são anonimizados e ficam no seu dispositivo. Ainda com problema? Envie o ZIP para nós no {platform}.",
+    "Join us on {platform}": "Entrar no {platform}",
+    "Service busy · retrying automatically…": "Serviço ocupado · tentando novamente automaticamente…"
   },
   "it": {
     "Uploaded {uploaded}.": "Caricati: {uploaded}.",
@@ -565,7 +593,11 @@
     "Content has changed. This step cannot be undone.": "Il contenuto è cambiato. Impossibile annullare questo passaggio.",
     "Content has changed. This step cannot be redone.": "Il contenuto è cambiato. Impossibile ripetere questo passaggio.",
     "Supported image formats: PNG, JPG/JPEG, WebP, GIF and AVIF.": "Formati immagine supportati: PNG, JPG/JPEG, WebP, GIF e AVIF.",
-    "Switching projects. Please try again shortly.": "Cambio progetto in corso. Riprova tra un momento."
+    "Switching projects. Please try again shortly.": "Cambio progetto in corso. Riprova tra un momento.",
+    "This page ran into a problem": "Si è verificato un problema in questa pagina",
+    "Logs are redacted and stay on your device. Still stuck? Send us the ZIP on {platform}.": "I log vengono anonimizzati e restano sul dispositivo. Problema non risolto? Inviaci lo ZIP su {platform}.",
+    "Join us on {platform}": "Unisciti su {platform}",
+    "Service busy · retrying automatically…": "Servizio occupato · nuovo tentativo automatico…"
   },
   "ru": {
     "Uploaded {uploaded}.": "Загружено: {uploaded}.",
@@ -636,7 +668,11 @@
     "Content has changed. This step cannot be undone.": "Содержимое изменилось. Этот шаг нельзя отменить.",
     "Content has changed. This step cannot be redone.": "Содержимое изменилось. Этот шаг нельзя повторить.",
     "Supported image formats: PNG, JPG/JPEG, WebP, GIF and AVIF.": "Поддерживаемые форматы изображений: PNG, JPG/JPEG, WebP, GIF и AVIF.",
-    "Switching projects. Please try again shortly.": "Переключение проекта. Повторите попытку чуть позже."
+    "Switching projects. Please try again shortly.": "Переключение проекта. Повторите попытку чуть позже.",
+    "This page ran into a problem": "На этой странице возникла ошибка",
+    "Logs are redacted and stay on your device. Still stuck? Send us the ZIP on {platform}.": "Журналы обезличены и остаются на устройстве. Не помогло? Отправьте нам ZIP в {platform}.",
+    "Join us on {platform}": "Присоединиться в {platform}",
+    "Service busy · retrying automatically…": "Сервис занят · автоматический повтор…"
   },
   "tr": {
     "Uploaded {uploaded}.": "Yüklenen: {uploaded}.",
@@ -707,6 +743,10 @@
     "Content has changed. This step cannot be undone.": "İçerik değişti. Bu adım geri alınamaz.",
     "Content has changed. This step cannot be redone.": "İçerik değişti. Bu adım yeniden uygulanamaz.",
     "Supported image formats: PNG, JPG/JPEG, WebP, GIF and AVIF.": "Desteklenen görüntü biçimleri: PNG, JPG/JPEG, WebP, GIF ve AVIF.",
-    "Switching projects. Please try again shortly.": "Proje değiştiriliyor. Lütfen birazdan tekrar deneyin."
+    "Switching projects. Please try again shortly.": "Proje değiştiriliyor. Lütfen birazdan tekrar deneyin.",
+    "This page ran into a problem": "Bu sayfada bir sorun oluştu",
+    "Logs are redacted and stay on your device. Still stuck? Send us the ZIP on {platform}.": "Günlükler gizlenir ve cihazınızda kalır. Sorun sürüyor mu? ZIP dosyasını bize {platform} üzerinden gönderin.",
+    "Join us on {platform}": "{platform} üzerinden katıl",
+    "Service busy · retrying automatically…": "Hizmet meşgul · otomatik olarak yeniden deneniyor…"
   }
 }

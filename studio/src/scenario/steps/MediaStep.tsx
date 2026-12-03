@@ -512,7 +512,9 @@ export function MediaStep(props: StepProps) {
 
   const formattedElapsed = `${Math.floor(elapsedSeconds / 60)}:${String(elapsedSeconds % 60).padStart(2, '0')}`;
   const activeJobPhaseTitle = activeIteration?.job?.state === 'queued'
-    ? t('Waiting in queue…')
+    ? (activeIteration.job.phase === 'queued_busy'
+      ? t('Service busy · retrying automatically…')
+      : t('Waiting in queue…'))
     : modality === 'image'
       ? t('Creating image…')
       : modality === 'video'

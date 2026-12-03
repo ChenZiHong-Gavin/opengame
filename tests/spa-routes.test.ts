@@ -106,7 +106,7 @@ test('standalone SPA paths skip native Studio pre-launch while editor paths extr
   assert.equal(isStandaloneSpaPath('/mcp-setup', '?project=project'), true);
   assert.equal(isStandaloneSpaPath('/model-hub/gemini-4', '?session=conversation'), true);
   assert.equal(isStandaloneSpaPath('/models/veo-3', '?session=conversation'), true);
-  assert.equal(isStandaloneSpaPath('/model-hub', '?session=conversation'), false);
+  assert.equal(isStandaloneSpaPath('/model-hub', '?session=conversation'), true);
   assert.equal(isStandaloneSpaPath('/models', '?session=conversation'), false);
   assert.equal(isStandaloneSpaPath('/audio/sfx', '?session=conversation'), true);
   assert.equal(isStandaloneSpaPath('/sound', '?session=conversation'), true);

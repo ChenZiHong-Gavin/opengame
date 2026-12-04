@@ -2,8 +2,8 @@
  * Native Meshy API client for the `3d-asset` capability.
  *
  * Meshy is reached directly with the user's own key (`MESHY_API_KEY`), not through the
- * OpenDesign media gateway. Protocol reference: https://docs.meshy.ai/en/api
- * (Text to 3D v2 preview/refine, Image to 3D, Multi-Image to 3D, Rigging, Animation).
+ * OpenDesign media gateway. Protocol reference: https://docs.meshy.ai/api/v2
+ * (API v2: Text to 3D, Image to 3D, Multi-Image to 3D, Rigging, Animation, and the Tasks routes).
  *
  * This module owns only the Meshy wire protocol: environment configuration, request
  * payloads, task submission/polling, animation id resolution and GLB URL selection.
@@ -12,7 +12,7 @@
  */
 import { existsSync, readFileSync } from 'node:fs';
 import type { CapabilityScriptStage, CapabilityScriptTelemetryMeta } from './capability-scripts.ts';
-import { ProviderError, retryRead, withErrorMeta, type Fetcher } from './network.ts';
+import { isTransientNetworkError, parseRetryAfterMs, ProviderError, withErrorMeta, type Fetcher } from './network.ts';
 import type { Cloud3dModelEntry } from './opendesign.ts';
 
 export const MESHY_PROVIDER = 'meshy';
@@ -85,22 +85,61 @@ export type MeshyTaskKind = 'text-to-3d' | 'image-to-3d' | 'multi-image-to-3d' |
 
 const TASK_PATHS: Record<MeshyTaskKind, string> = {
   'text-to-3d': '/openapi/v2/text-to-3d',
-  'image-to-3d': '/openapi/v1/image-to-3d',
-  'multi-image-to-3d': '/openapi/v1/multi-image-to-3d',
-  rigging: '/openapi/v1/rigging',
-  animations: '/openapi/v1/animations',
+  'image-to-3d': '/openapi/v2/image-to-3d',
+  'multi-image-to-3d': '/openapi/v2/multi-image-to-3d',
+  rigging: '/openapi/v2/rigging',
+  animations: '/openapi/v2/animations',
 };
+/** API v2 reads every task kind on one route. */
+const TASKS_PATH = '/openapi/v2/tasks';
+const ANIMATION_LIBRARY_PATH = '/openapi/v2/animations/library';
+/** Upper bound for a `Retry-After` wait between polls. */
+const MESHY_MAX_RETRY_AFTER_MS = 30_000;
 
+/** A Meshy API v2 task object. Results live in `output`, which is `null` until the task succeeds. */
 export type MeshyTask = {
   id: string;
   status: string;
-  model_urls?: Record<string, string>;
-  result?: Record<string, unknown>;
-  task_error?: { type?: string; message?: string; code?: string } | null;
+  progress?: number;
+  output?: Record<string, unknown> | null;
+  task_error?: { type?: string; message?: string; code?: string | null } | null;
   [key: string]: unknown;
 };
 
-async function meshyJson<T = any>(client: MeshyClient, endpoint: string, init: RequestInit = {}): Promise<T> {
+/** `task_error.type` values that a new attempt can fix without changing the input. */
+const TRANSIENT_TASK_ERROR_TYPES = new Set(['timeout', 'service_unavailable', 'server_error']);
+
+/** What to tell the user for a rejected request, by HTTP status and Meshy API v2 error `code`. */
+function meshyErrorHint(status: number, code: string, retryAfterMs?: number): string {
+  if (status === 401) return 'check MESHY_API_KEY';
+  if (status === 402) {
+    if (code === 'insufficient_credits') return 'the Meshy account does not have enough credits';
+    if (code === 'credit_limit_reached') return 'a Meshy member, workspace or API key credit limit was reached';
+    if (code === 'plan_upgrade_required') return 'the Meshy plan does not allow this request';
+    return 'not enough Meshy credits, a credit limit, or a plan without API access';
+  }
+  if (code.startsWith('moderation_blocked') && code !== 'moderation_blocked_ip_filtering') {
+    return 'blocked by Meshy content moderation; change the prompt or images';
+  }
+  if (status === 403) {
+    if (code === 'ip_not_authorized') return "the request came from outside the API key's IP allowlist";
+    if (code === 'moderation_blocked_ip_filtering') return "the organization's IP filtering blocked the input";
+    if (code === 'plan_upgrade_required') return 'the Meshy plan does not allow this request';
+    return '';
+  }
+  if (status === 429) {
+    if (code === 'pending_task_limit_reached') return 'too many Meshy tasks are queued or running; wait for one to finish, then retry';
+    if (code === 'concurrent_task_limit_reached') return 'the limit for tasks running without credits was reached; wait for a task to finish or add credits';
+    return retryAfterMs !== undefined
+      ? `Meshy rate limit; wait ${Math.ceil(retryAfterMs / 1000)}s and retry`
+      : 'Meshy rate limit; wait a moment and retry';
+  }
+  return '';
+}
+
+type MeshyResponse<T> = { data: T; retryAfterMs?: number };
+
+async function meshyRequest<T = any>(client: MeshyClient, endpoint: string, init: RequestInit = {}): Promise<MeshyResponse<T>> {
   const res = await client.fetcher(`${client.baseUrl}${endpoint}`, {
     ...init,
     redirect: 'error',
@@ -111,6 +150,7 @@ async function meshyJson<T = any>(client: MeshyClient, endpoint: string, init: R
     },
     signal: AbortSignal.timeout(MESHY_REQUEST_TIMEOUT_MS),
   });
+  const retryAfterMs = parseRetryAfterMs(res.headers?.get?.('retry-after'), MESHY_MAX_RETRY_AFTER_MS);
   const text = await res.text();
   let parsed: any;
   try {
@@ -119,22 +159,39 @@ async function meshyJson<T = any>(client: MeshyClient, endpoint: string, init: R
     parsed = {};
   }
   if (!res.ok) {
-    // Meshy error bodies are `{ "message": "..." }`; keep them short and never echo request input.
+    // API v2 error bodies are `{ type, code, message, doc_url }`; keep them short and never echo request input.
+    const code = typeof parsed?.code === 'string' ? parsed.code : '';
     const detail = typeof parsed?.message === 'string' ? parsed.message.slice(0, 300) : `HTTP ${res.status}`;
-    const hint = res.status === 401 ? ' (check MESHY_API_KEY)'
-      : res.status === 402 ? ' (Meshy credits exhausted or plan does not include API access)'
-        : '';
-    throw new ProviderError(`Meshy HTTP ${res.status} on ${endpoint}: ${detail}${hint}`, res.status, undefined, 'api');
+    const hint = meshyErrorHint(res.status, code, retryAfterMs);
+    throw new ProviderError(
+      `Meshy HTTP ${res.status}${code ? ` ${code}` : ''} on ${endpoint}: ${detail}${hint ? ` (${hint})` : ''}`,
+      res.status,
+      code || undefined,
+      'api',
+      retryAfterMs,
+    );
   }
-  return parsed as T;
+  return { data: parsed as T, retryAfterMs };
+}
+
+async function meshyJson<T = any>(client: MeshyClient, endpoint: string, init: RequestInit = {}): Promise<T> {
+  return (await meshyRequest<T>(client, endpoint, init)).data;
+}
+
+/** Only rate limits, server errors and network failures are worth another poll. */
+function isRetryableMeshyError(error: unknown): boolean {
+  const status = (error as { status?: number })?.status;
+  if (status === undefined) return isTransientNetworkError(error);
+  return status === 429 || (status >= 500 && status <= 599);
 }
 
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
 /**
- * Submit one Meshy task (unless `existingTaskId` resumes it) and poll until it reaches a terminal state.
- * Meshy documents no idempotency header, so callers persist the task id via `onSubmitted` before polling
- * and resume with `existingTaskId` instead of submitting again.
+ * Submit one Meshy task (unless `existingTaskId` resumes it) and read it on `GET /openapi/v2/tasks/{id}`
+ * until it reaches a terminal state, waiting `Retry-After` when Meshy sends it. Meshy documents no
+ * idempotency header, so callers persist the task id via `onSubmitted` before polling and resume with
+ * `existingTaskId` instead of submitting again.
  */
 export async function submitAndWaitMeshyTask(
   client: MeshyClient,
@@ -146,62 +203,89 @@ export async function submitAndWaitMeshyTask(
     telemetry?: CapabilityScriptTelemetryMeta;
   } = {},
 ): Promise<MeshyTask> {
-  const basePath = TASK_PATHS[kind];
   const meta = options.telemetry ?? {};
   let taskId = options.existingTaskId;
+  let waitMs = 0;
   if (!taskId) {
     client.report?.('submitting', meta);
-    const submitted = await meshyJson<any>(client, basePath, { method: 'POST', body: JSON.stringify(body) });
-    taskId = typeof submitted?.result === 'string' ? submitted.result : '';
+    const submitted = await meshyRequest<any>(client, TASK_PATHS[kind], { method: 'POST', body: JSON.stringify(body) });
+    // v2 creates return the task object; Text to 3D also repeats the id in `result`.
+    const created = submitted.data;
+    taskId = typeof created?.id === 'string' && created.id
+      ? created.id
+      : typeof created?.result === 'string' ? created.result : '';
     if (!taskId) {
       throw new Error(`Meshy ${kind} submit returned no task id`);
     }
     await options.onSubmitted?.(taskId);
+    waitMs = submitted.retryAfterMs ?? client.pollMs;
   }
 
   client.report?.('polling', { ...meta, remoteId: taskId });
+  const taskPath = `${TASKS_PATH}/${encodeURIComponent(taskId)}`;
   const deadline = Date.now() + client.taskTimeoutMs;
-  const controller = new AbortController();
-  while (Date.now() < deadline) {
-    const task = await retryRead(
-      () => meshyJson<MeshyTask>(client, `${basePath}/${encodeURIComponent(taskId)}`),
-      controller.signal,
-      4,
-      async () => { client.report?.('reconnecting', { ...meta, remoteId: taskId }); },
-      async () => { client.report?.('polling', { ...meta, remoteId: taskId }); },
-    );
+  let reconnecting = false;
+  for (;;) {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) break;
+    await sleep(Math.min(waitMs, remaining));
+    let read: MeshyResponse<MeshyTask>;
+    try {
+      read = await meshyRequest<MeshyTask>(client, taskPath);
+    } catch (error) {
+      if (!isRetryableMeshyError(error)) {
+        if (error instanceof Error) {
+          error.message = `${error.message} (while reading Meshy ${kind} task ${taskId}; the task may still finish and use credits)`;
+        }
+        throw error;
+      }
+      if (!reconnecting) {
+        reconnecting = true;
+        client.report?.('reconnecting', { ...meta, remoteId: taskId });
+      }
+      waitMs = (error as { retryAfterMs?: number }).retryAfterMs ?? client.pollMs;
+      continue;
+    }
+    if (reconnecting) {
+      reconnecting = false;
+      client.report?.('polling', { ...meta, remoteId: taskId });
+    }
+    const task = read.data;
     const status = String(task?.status ?? '').toUpperCase();
     if (status === 'SUCCEEDED') return { ...task, id: String(task.id ?? taskId), status };
     if (status === 'FAILED' || status === 'CANCELED') {
       const message = task?.task_error?.message || status.toLowerCase();
+      const type = typeof task?.task_error?.type === 'string' ? task.task_error.type : undefined;
       const code = typeof task?.task_error?.code === 'string' ? task.task_error.code : undefined;
+      const next = type && TRANSIENT_TASK_ERROR_TYPES.has(type)
+        ? ' (a temporary failure on Meshy\'s side; run again with a new requestId)'
+        : '';
       client.report?.('remote_failed', { ...meta, remoteId: taskId, remoteTerminal: true });
       throw withErrorMeta(
-        new Error(`Meshy ${kind} task ${taskId} ${status.toLowerCase()}: ${String(message)}`),
-        { ...(code ? { upstreamCode: code } : {}), errorSource: 'api' },
+        new Error(`Meshy ${kind} task ${taskId} ${status.toLowerCase()}: ${String(message)}${next}`),
+        { ...(code ?? type ? { upstreamCode: code ?? type } : {}), errorSource: 'api' },
       );
     }
-    await sleep(client.pollMs);
+    waitMs = read.retryAfterMs ?? client.pollMs;
   }
-  throw new Error(`Meshy ${kind} task ${taskId} timed out after ${Math.round(client.taskTimeoutMs / 1000)}s`);
+  throw new Error(`Meshy ${kind} task ${taskId} timed out after ${Math.round(client.taskTimeoutMs / 1000)}s; it may still finish and use credits, so retry the same requestId to resume it`);
 }
 
-/** Pick the downloadable GLB URL from a succeeded Meshy task of any kind. */
+/** Pick the downloadable GLB URL from a succeeded Meshy task of any kind (API v2 `output`). */
 export function meshyGlbUrl(task: MeshyTask, kind: MeshyTaskKind): string {
-  const result = (task.result && typeof task.result === 'object' ? task.result : {}) as Record<string, unknown>;
-  const candidates: unknown[] = kind === 'rigging'
-    ? [result.rigged_character_glb_url, task.rigged_character_glb_url]
+  const output = (task.output && typeof task.output === 'object' ? task.output : {}) as Record<string, any>;
+  const candidate: unknown = kind === 'rigging'
+    ? output.rigged_character_glb_url
     : kind === 'animations'
-      ? [result.animation_glb_url, task.animation_glb_url]
-      : [task.model_urls?.glb];
-  const url = candidates.find((value): value is string => typeof value === 'string' && value.trim().length > 0);
-  if (!url) {
+      ? output.animation_glb_url
+      : output.model_urls?.glb;
+  if (typeof candidate !== 'string' || !candidate.trim()) {
     throw new Error(`Meshy ${kind} task ${task.id} succeeded without a GLB download URL`);
   }
-  return url.trim();
+  return candidate.trim();
 }
 
-/** Build the mesh parameters shared by Text to 3D preview, Image to 3D and Multi-Image to 3D. */
+/** Build the mesh parameters shared by Text to 3D, Image to 3D and Multi-Image to 3D. */
 export function meshyMeshParameters(
   params: Record<string, unknown>,
   faceLimit: number,
@@ -223,10 +307,24 @@ export function meshyMeshParameters(
   return mesh;
 }
 
-/** Texture parameters shared by Text to 3D refine, Image to 3D and Multi-Image to 3D. */
+/**
+ * The texture model, which API v2 requires on every textured task: `parameters.texture_model` when
+ * set, otherwise Meshy 7, which every geometry model accepts on all three endpoints at the same price.
+ * Other values go to Meshy unchanged, so an unsupported pair fails with Meshy's own 400 before any
+ * credits are spent.
+ */
+export function meshyTextureModel(params: Record<string, unknown>): string {
+  const requested = typeof params.texture_model === 'string' ? params.texture_model.trim() : '';
+  return requested || 'meshy-7';
+}
+
+/** Texture parameters shared by Text to 3D, Image to 3D and Multi-Image to 3D. */
 export function meshyTextureParameters(params: Record<string, unknown>): Record<string, unknown> {
+  const textureModel = meshyTextureModel(params);
   const texture: Record<string, unknown> = {
-    enable_pbr: params.pbr !== undefined ? Boolean(params.pbr) : true,
+    texture_model: textureModel,
+    // Meshy N1 paints base color only, so `enable_pbr: true` would be rejected with it.
+    enable_pbr: textureModel === 'meshy-n1' ? false : params.pbr !== undefined ? Boolean(params.pbr) : true,
   };
   for (const key of ['texture_prompt', 'texture_image_url', 'texture_resolution', 'remove_lighting']) {
     if (params[key] !== undefined) texture[key] = params[key];
@@ -236,7 +334,7 @@ export function meshyTextureParameters(params: Record<string, unknown>): Record<
 
 /**
  * Verified Meshy animation library ids for the shared rig presets. Everything else is resolved
- * by name through the free `GET /openapi/v1/animations/library?search=` endpoint at run time.
+ * by name through the free `GET /openapi/v2/animations/library?search=` endpoint at run time.
  */
 const MESHY_BIPED_ACTION_IDS: Record<string, number> = {
   idle: 0,
@@ -274,11 +372,11 @@ export async function resolveMeshyActionIds(
     let id = rigType === 'biped' ? MESHY_BIPED_ACTION_IDS[name] : undefined;
     let label = name;
     if (id === undefined) {
-      const library = await meshyJson<any>(client, `/openapi/v1/animations/library?search=${encodeURIComponent(name)}`);
+      const library = await meshyJson<any>(client, `${ANIMATION_LIBRARY_PATH}?search=${encodeURIComponent(name)}`);
       const items: any[] = Array.isArray(library) ? library : Array.isArray(library?.result) ? library.result : Array.isArray(library?.items) ? library.items : [];
       const match = items.find(item => typeof item?.action_id === 'number' && (!item.rig_type || String(item.rig_type).toLowerCase() === rigType));
       if (!match) {
-        throw new Error(`Meshy animation "${String(entry)}" was not found in the Meshy animation library for ${rigType} rigs; pass a numeric parameters.action_ids entry from https://docs.meshy.ai/en/api/animation-library`);
+        throw new Error(`Meshy animation "${String(entry)}" was not found in the Meshy animation library for ${rigType} rigs; pass a numeric parameters.action_ids entry from https://docs.meshy.ai/api/animation-library`);
       }
       id = match.action_id as number;
       label = typeof match.name === 'string' ? match.name : name;

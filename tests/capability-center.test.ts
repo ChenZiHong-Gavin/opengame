@@ -1479,7 +1479,7 @@ test('3d-asset capability gates honestly on AMR 3d_generations and executes Trip
     }
   }, false));
 
-test('3d-asset runs on the native Meshy API from MESHY_API_KEY: text preview+refine, image rig+animation, library lookup, resume and failure', () =>
+test('3d-asset runs on the native Meshy API from MESHY_API_KEY: API v2 one-call text, image rig+animation, library lookup, resume and failure', () =>
   fixture(async store => {
     clearOpenDesign3dDiscoveryCache();
     const api = service(store);
@@ -1497,9 +1497,10 @@ test('3d-asset runs on the native Meshy API from MESHY_API_KEY: text preview+ref
     const submitted: { path: string; body: any }[] = [];
     const glbDownloads: { url: string; authorization: string | null }[] = [];
     const libraryQueries: string[] = [];
+    const polledPaths: string[] = [];
     let failNextImageTask = false;
-    let failNextPreview = false;
-    const failedPreviewIds = new Set<string>();
+    let failNextText = false;
+    const failedTextIds = new Set<string>();
     let taskCounter = 0;
     const json = (body: unknown, status = 200) =>
       new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
@@ -1514,7 +1515,7 @@ test('3d-asset runs on the native Meshy API from MESHY_API_KEY: text preview+ref
       assert.ok(url.startsWith('https://meshy-mock.example.com/openapi/'), `unexpected request ${url}`);
       assert.equal(new Headers(init?.headers).get('authorization'), 'Bearer msy_test_key');
       const pathname = new URL(url).pathname;
-      if (pathname === '/openapi/v1/animations/library') {
+      if (pathname === '/openapi/v2/animations/library') {
         const search = new URL(url).searchParams.get('search') ?? '';
         libraryQueries.push(search);
         if (search === 'hurt') return json([{ action_id: 178, name: 'Hit_Reaction', rig_type: 'biped' }]);
@@ -1525,27 +1526,38 @@ test('3d-asset runs on the native Meshy API from MESHY_API_KEY: text preview+ref
         const body = JSON.parse(String(init.body ?? '{}'));
         submitted.push({ path: pathname, body });
         taskCounter += 1;
-        const taskId = `${pathname.split('/').pop()}-${taskCounter}`;
-        if (body.mode === 'preview' && failNextPreview) {
-          failNextPreview = false;
-          failedPreviewIds.add(taskId);
+        const kind = pathname.split('/').pop()!;
+        const taskId = `${kind}-${taskCounter}`;
+        if (kind === 'text-to-3d' && failNextText) {
+          failNextText = false;
+          failedTextIds.add(taskId);
         }
-        return json({ result: taskId }, 202);
+        // API v2 creates return the task object; Text to 3D also repeats the id in `result`.
+        return json({
+          id: taskId,
+          status: 'PENDING',
+          progress: 0,
+          output: null,
+          ...(kind === 'text-to-3d' ? { result: taskId } : {}),
+        }, 202);
       }
+      // API v2 reads every task kind on the Tasks route.
+      polledPaths.push(pathname);
+      assert.match(pathname, /^\/openapi\/v2\/tasks\/[^/]+$/);
       const id = pathname.split('/').pop()!;
-      if (failedPreviewIds.has(id)) {
-        return json({ id, status: 'FAILED', progress: 0, task_error: { type: 'server_error', message: 'Preview interrupted' } });
+      if (failedTextIds.has(id)) {
+        return json({ id, status: 'FAILED', progress: 0, task_error: { type: 'server_error', code: null, message: 'Generation interrupted' } });
       }
       if (id.startsWith('image-to-3d') && failNextImageTask) {
         return json({ id, status: 'FAILED', progress: 0, task_error: { type: 'invalid_input', code: 'image_too_complex', message: 'Image is too complex' } });
       }
       if (id.startsWith('rigging')) {
-        return json({ id, status: 'SUCCEEDED', progress: 100, result: { rigged_character_glb_url: `https://assets.meshy-mock.example.com/${id}/rigged.glb?Expires=1` } });
+        return json({ id, status: 'SUCCEEDED', progress: 100, output: { rigged_character_glb_url: `https://assets.meshy-mock.example.com/${id}/rigged.glb?Expires=1` } });
       }
       if (id.startsWith('animations')) {
-        return json({ id, status: 'SUCCEEDED', progress: 100, result: { animation_glb_url: `https://assets.meshy-mock.example.com/${id}/animation.glb?Expires=1` } });
+        return json({ id, status: 'SUCCEEDED', progress: 100, output: { animation_glb_url: `https://assets.meshy-mock.example.com/${id}/animation.glb?Expires=1` } });
       }
-      return json({ id, status: 'SUCCEEDED', progress: 100, model_urls: { glb: `https://assets.meshy-mock.example.com/${id}/model.glb?Expires=1` } });
+      return json({ id, status: 'SUCCEEDED', progress: 100, output: { model_urls: { glb: `https://assets.meshy-mock.example.com/${id}/model.glb?Expires=1` } } });
     }) as typeof fetch;
 
     try {
@@ -1563,7 +1575,7 @@ test('3d-asset runs on the native Meshy API from MESHY_API_KEY: text preview+ref
         /CAPABILITY_MODEL_INCOMPATIBLE/,
       );
 
-      // Text to 3D: preview (mesh) then refine (PBR texture), downloaded without forwarding the Meshy key.
+      // Text to 3D: one textured task (no preview/refine mode), downloaded without forwarding the Meshy key.
       const textRun = await api.call('openmotion_capability_run', {
         action: 'run',
         requestId: 'meshy-text-1',
@@ -1573,24 +1585,26 @@ test('3d-asset runs on the native Meshy API from MESHY_API_KEY: text preview+ref
         options: { quality: 'prop-low' },
         parameters: { slim: false },
       });
-      assert.equal(submitted.length, 2);
+      assert.equal(submitted.length, 1);
       assert.equal(submitted[0].path, '/openapi/v2/text-to-3d');
       assert.deepEqual(submitted[0].body, {
-        mode: 'preview',
         prompt: 'Low-poly treasure chest',
         ai_model: 'meshy-7.1',
+        should_texture: true,
+        texture_model: 'meshy-7',
+        enable_pbr: true,
         should_remesh: true,
         topology: 'triangle',
         target_polycount: 5000,
         target_formats: ['glb'],
       });
-      assert.deepEqual(submitted[1].body, { mode: 'refine', preview_task_id: 'text-to-3d-1', enable_pbr: true, target_formats: ['glb'] });
+      assert.deepEqual(polledPaths, ['/openapi/v2/tasks/text-to-3d-1']);
       assert.equal(textRun.result.provider, 'meshy');
       assert.equal(textRun.result.operation, 'text_to_model');
-      assert.equal(textRun.result.taskId, 'text-to-3d-2');
+      assert.equal(textRun.result.taskId, 'text-to-3d-1');
       assert.equal(textRun.version.mimeType, 'model/gltf-binary');
       assert.equal(glbDownloads.length, 1);
-      assert.equal(glbDownloads[0].url, 'https://assets.meshy-mock.example.com/text-to-3d-2/model.glb?Expires=1');
+      assert.equal(glbDownloads[0].url, 'https://assets.meshy-mock.example.com/text-to-3d-1/model.glb?Expires=1');
       assert.equal(glbDownloads[0].authorization, null);
 
       // Image → Meshy rigging (Mixamo skeleton) → one merged animation task; unknown presets resolve via the library.
@@ -1612,18 +1626,19 @@ test('3d-asset runs on the native Meshy API from MESHY_API_KEY: text preview+ref
         references: [reference],
         parameters: { slim: false },
       });
-      const heroTasks = submitted.slice(2);
-      assert.deepEqual(heroTasks.map(task => task.path), ['/openapi/v1/image-to-3d', '/openapi/v1/rigging', '/openapi/v1/animations']);
+      const heroTasks = submitted.slice(1);
+      assert.deepEqual(heroTasks.map(task => task.path), ['/openapi/v2/image-to-3d', '/openapi/v2/rigging', '/openapi/v2/animations']);
       assert.match(heroTasks[0].body.image_url, /^data:image\/png;base64,/);
       assert.equal(heroTasks[0].body.ai_model, 'meshy-7.1');
       assert.equal(heroTasks[0].body.should_texture, true);
+      assert.equal(heroTasks[0].body.texture_model, 'meshy-7');
       assert.equal(heroTasks[0].body.enable_pbr, true);
       assert.equal(heroTasks[0].body.target_polycount, 10000);
-      assert.deepEqual(heroTasks[1].body, { input_task_id: 'image-to-3d-3', animation_type: 'biped', skeleton_template: 'mixamo' });
-      assert.deepEqual(heroTasks[2].body, { rig_task_id: 'rigging-4', action_ids: [0, 14, 97, 178, 8] });
+      assert.deepEqual(heroTasks[1].body, { input_task_id: 'image-to-3d-2', animation_type: 'biped', skeleton_template: 'mixamo' });
+      assert.deepEqual(heroTasks[2].body, { rig_task_id: 'rigging-3', action_ids: [0, 14, 97, 178, 8] });
       assert.deepEqual(libraryQueries, ['hurt', 'fall']);
-      assert.equal(rigRun.result.rigTaskId, 'rigging-4');
-      assert.equal(rigRun.result.baseTaskId, 'image-to-3d-3');
+      assert.equal(rigRun.result.rigTaskId, 'rigging-3');
+      assert.equal(rigRun.result.baseTaskId, 'image-to-3d-2');
       assert.deepEqual(rigRun.result.meshyAnimations, ['idle', 'run', 'slash', 'Hit_Reaction', 'Dead']);
       assert.equal(rigRun.result.skins, 1);
 
@@ -1639,7 +1654,7 @@ test('3d-asset runs on the native Meshy API from MESHY_API_KEY: text preview+ref
         parameters: { slim: false },
       });
       assert.equal(replay.asset.id, rigRun.asset.id);
-      assert.equal(submitted.length, 5);
+      assert.equal(submitted.length, 4);
 
       // 1-step retarget on an existing rig with explicit numeric action ids.
       await api.call('openmotion_capability_run', {
@@ -1648,9 +1663,9 @@ test('3d-asset runs on the native Meshy API from MESHY_API_KEY: text preview+ref
         capabilityId: '3d-asset',
         model: 'meshy:meshy-7.1',
         options: { operation: 'retarget' },
-        parameters: { original_model_task_id: 'rigging-4', action_ids: [92], slim: false },
+        parameters: { original_model_task_id: 'rigging-3', action_ids: [92], slim: false },
       });
-      assert.deepEqual(submitted.at(-1), { path: '/openapi/v1/animations', body: { rig_task_id: 'rigging-4', action_id: 92 } });
+      assert.deepEqual(submitted.at(-1), { path: '/openapi/v2/animations', body: { rig_task_id: 'rigging-3', action_id: 92 } });
 
       // Skeleton-only rig on an existing base mesh saves the rigged character GLB from a single rigging task.
       const beforeRigOnly = submitted.length;
@@ -1660,14 +1675,14 @@ test('3d-asset runs on the native Meshy API from MESHY_API_KEY: text preview+ref
         capabilityId: '3d-asset',
         model: 'meshy:meshy-7.1',
         options: { operation: 'rig' },
-        parameters: { original_model_task_id: 'image-to-3d-3', slim: false },
+        parameters: { original_model_task_id: 'image-to-3d-2', slim: false },
       });
-      assert.deepEqual(submitted.slice(beforeRigOnly).map(task => task.path), ['/openapi/v1/rigging']);
+      assert.deepEqual(submitted.slice(beforeRigOnly).map(task => task.path), ['/openapi/v2/rigging']);
       assert.equal(rigOnlyRun.result.taskId, rigOnlyRun.result.rigTaskId);
       assert.ok(rigOnlyRun.asset.id);
       assert.match(glbDownloads.at(-1)!.url, /\/rigging-\d+\/rigged\.glb/);
 
-      // texture=false on text_to_model returns the untextured preview task, and faceLimit reports target_polycount.
+      // texture=false on text_to_model submits one untextured task without a texture model, and faceLimit reports target_polycount.
       const beforeUntextured = submitted.length;
       const untexturedRun = await api.call('openmotion_capability_run', {
         action: 'run',
@@ -1679,7 +1694,9 @@ test('3d-asset runs on the native Meshy API from MESHY_API_KEY: text preview+ref
         parameters: { texture: false, target_polycount: 50000, slim: false },
       });
       const untexturedTasks = submitted.slice(beforeUntextured);
-      assert.deepEqual(untexturedTasks.map(task => task.body.mode), ['preview']);
+      assert.deepEqual(untexturedTasks.map(task => task.body.should_texture), [false]);
+      assert.equal(untexturedTasks[0].body.texture_model, undefined);
+      assert.equal(untexturedTasks[0].body.mode, undefined);
       assert.equal(untexturedTasks[0].body.target_polycount, 50000);
       assert.equal(untexturedRun.result.faceLimit, 50000);
       assert.match(glbDownloads.at(-1)!.url, /\/text-to-3d-\d+\/model\.glb/);
@@ -1705,13 +1722,14 @@ test('3d-asset runs on the native Meshy API from MESHY_API_KEY: text preview+ref
         parameters: { slim: false },
       });
       const multiviewTasks = submitted.slice(beforeMultiview);
-      assert.deepEqual(multiviewTasks.map(task => task.path), ['/openapi/v1/multi-image-to-3d']);
+      assert.deepEqual(multiviewTasks.map(task => task.path), ['/openapi/v2/multi-image-to-3d']);
       assert.equal(multiviewTasks[0].body.image_url, undefined);
       assert.equal(multiviewTasks[0].body.image_urls.length, 2);
       for (const image of multiviewTasks[0].body.image_urls) assert.match(image, /^data:image\/png;base64,/);
       assert.notEqual(multiviewTasks[0].body.image_urls[0], multiviewTasks[0].body.image_urls[1]);
       assert.equal(multiviewTasks[0].body.ai_model, 'meshy-7.1');
       assert.equal(multiviewTasks[0].body.should_texture, true);
+      assert.equal(multiviewTasks[0].body.texture_model, 'meshy-7');
       assert.equal(multiviewRun.result.operation, 'multiview_to_model');
       assert.match(multiviewRun.result.taskId, /^multi-image-to-3d-\d+$/);
       assert.match(glbDownloads.at(-1)!.url, /\/multi-image-to-3d-\d+\/model\.glb/);
@@ -1740,7 +1758,7 @@ test('3d-asset runs on the native Meshy API from MESHY_API_KEY: text preview+ref
           capabilityId: '3d-asset',
           model: 'meshy:meshy-7.1',
           options: { operation: 'decimate' },
-          parameters: { original_model_task_id: 'image-to-3d-3' },
+          parameters: { original_model_task_id: 'image-to-3d-2' },
         }),
         /Unsupported 3d-asset operation for Meshy: decimate/,
       );
@@ -1783,25 +1801,25 @@ test('3d-asset runs on the native Meshy API from MESHY_API_KEY: text preview+ref
         capabilityId: '3d-asset',
         model: 'meshy:meshy-7.1',
         options: { operation: 'retarget' },
-        parameters: { original_model_task_id: 'rigging-4', action_ids: [null, '', false, [], ' 92 '], slim: false },
+        parameters: { original_model_task_id: 'rigging-3', action_ids: [null, '', false, [], ' 92 '], slim: false },
       });
-      assert.deepEqual(submitted.at(-1), { path: '/openapi/v1/animations', body: { rig_task_id: 'rigging-4', action_id: 92 } });
+      assert.deepEqual(submitted.at(-1), { path: '/openapi/v2/animations', body: { rig_task_id: 'rigging-3', action_id: 92 } });
 
-      // A checkpoint holding only the preview task id still guards against changed inputs.
-      failNextPreview = true;
-      const previewGuardRun = {
+      // A checkpoint holding only a failed base task id still guards against changed inputs.
+      failNextText = true;
+      const failedBaseGuardRun = {
         action: 'run',
-        requestId: 'meshy-preview-guard-1',
+        requestId: 'meshy-failed-base-guard-1',
         capabilityId: '3d-asset',
         model: 'meshy:meshy-7.1',
         prompt: 'Wooden barrel',
         options: { operation: 'text_to_model' },
       };
-      await assert.rejects(api.call('openmotion_capability_run', previewGuardRun), /Preview interrupted/);
+      await assert.rejects(api.call('openmotion_capability_run', failedBaseGuardRun), /Generation interrupted \(a temporary failure on Meshy's side/);
       const beforeGuardRetry = submitted.length;
       await assert.rejects(
-        api.call('openmotion_capability_run', { ...previewGuardRun, prompt: 'Iron anvil' }),
-        /REQUEST_ID_CONFLICT: requestId "meshy-preview-guard-1" already has a saved 3D checkpoint for different inputs/,
+        api.call('openmotion_capability_run', { ...failedBaseGuardRun, prompt: 'Iron anvil' }),
+        /REQUEST_ID_CONFLICT: requestId "meshy-failed-base-guard-1" already has a saved 3D checkpoint for different inputs/,
       );
       assert.equal(submitted.length, beforeGuardRetry);
 

@@ -101,8 +101,6 @@ type SpatialTerminalFailure = {
 type SpatialCheckpoint = {
   inputFingerprint?: string;
   uploadAssetIds?: string[];
-  /** Meshy Text to 3D preview task, refined into `baseTaskId`. */
-  previewTaskId?: string;
   baseTaskId?: string;
   baseCompleted?: boolean;
   rigTaskId?: string;
@@ -474,7 +472,6 @@ function assertCheckpointMatchesInput(checkpoint: SpatialCheckpoint, fingerprint
   const hasSavedState = Boolean(
     checkpoint.inputFingerprint
     || checkpoint.uploadAssetIds?.length
-    || checkpoint.previewTaskId
     || checkpoint.baseTaskId
     || checkpoint.rigTaskId
     || checkpoint.retargetTaskId
@@ -1633,7 +1630,7 @@ async function runMeshyOperation(input: {
     pollMs: input.pollMs,
     report: config.telemetry?.report,
   };
-  const persist = (field: 'previewTaskId' | 'baseTaskId' | 'rigTaskId' | 'retargetTaskId') => async (taskId: string) => {
+  const persist = (field: 'baseTaskId' | 'rigTaskId' | 'retargetTaskId') => async (taskId: string) => {
     checkpoint[field] = taskId;
     await saveCheckpoint(checkpointPath, checkpoint);
   };
@@ -1652,28 +1649,19 @@ async function runMeshyOperation(input: {
   const generateBase = async (): Promise<{ task: MeshyTask; kind: MeshyTaskKind }> => {
     if (refs.length === 0) {
       if (!prompt) throw new Error('3d-asset text_to_model requires a non-empty prompt');
-      const preview = await submitAndWaitMeshyTask(client, 'text-to-3d', {
-        mode: 'preview',
+      // One textured task: Meshy retires the preview/refine `mode` on March 15, 2027.
+      const task = await submitAndWaitMeshyTask(client, 'text-to-3d', {
         prompt,
         ai_model: input.modelId,
-        ...mesh,
-      }, {
-        existingTaskId: checkpoint.previewTaskId,
-        onSubmitted: persist('previewTaskId'),
-        telemetry: { pipelineStep: 'base', mode: 'text-to-3d' },
-      });
-      if (!shouldTexture) return { task: preview, kind: 'text-to-3d' };
-      const refined = await submitAndWaitMeshyTask(client, 'text-to-3d', {
-        mode: 'refine',
-        preview_task_id: preview.id,
+        should_texture: shouldTexture,
         ...texture,
-        target_formats: ['glb'],
+        ...mesh,
       }, {
         existingTaskId: checkpoint.baseTaskId,
         onSubmitted: persist('baseTaskId'),
         telemetry: { pipelineStep: 'base', mode: 'text-to-3d' },
       });
-      return { task: refined, kind: 'text-to-3d' };
+      return { task, kind: 'text-to-3d' };
     }
     if (refs.length > 4) throw new Error('Meshy accepts at most 4 reference images (multi-image to 3D)');
     const images = await Promise.all(refs.map(ref => meshyReferenceDataUri(ref.filename)));

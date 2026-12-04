@@ -70,8 +70,8 @@
     "Supported image formats: PNG, JPG/JPEG, WebP, GIF and AVIF.": "支持的图片格式：PNG、JPG/JPEG、WebP、GIF、AVIF。",
     "Switching projects. Please try again shortly.": "正在切换项目，请稍后重试。",
     "This page ran into a problem": "页面出错了",
-    "Logs are redacted and stay on your device. Still stuck? Send us the ZIP on {platform}.": "日志已脱敏，仅保存在本机。没解决？进{platform}群把 ZIP 发给我们。",
-    "Join us on {platform}": "加入{platform}用户群",
+    "Logs are redacted and stay on your device. Still stuck? Send us the ZIP on {platform}.": "日志已脱敏，仅保存在本机。没解决？去 {platform} 把 ZIP 发给我们。",
+    "Join us on {platform}": "加入 {platform} 社区",
     "Service busy · retrying automatically…": "服务较忙，正在自动排队重试…"
   },
   "ja": {

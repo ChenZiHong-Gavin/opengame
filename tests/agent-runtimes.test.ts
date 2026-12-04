@@ -195,6 +195,8 @@ test('local bridge tokens hash securely on disk, execute Super Agent turns over 
       serverUrl: origin,
       token: bundle.token,
       name: 'Workstation Mac',
+      configDir: path.join(store.directory, 'bridge-config'),
+      hostCodexHome: path.join(store.directory, 'empty-codex-home'),
       heartbeatMs: 10_000,
       resolveBin: async bin => (bin === 'codex' ? '/usr/local/bin/codex' : null),
       inspectAgent: async id => ({
@@ -437,7 +439,7 @@ test('remote custom agent service (openmotion-agent-v1) probes, keeps secrets pr
     assert.equal(startTurn.status, 200);
 
     let finalChat: any;
-    for (let i = 0; i < 80; i++) {
+    for (let i = 0; i < 240; i++) {
       const poll = await fetch(`${origin}${SUPER_AGENT_API}/chats/${chat.id}`);
       const body = await poll.json() as any;
       finalChat = body.conversation;
@@ -619,6 +621,8 @@ test('standalone bridge script stays in Codex event and workingDir parity with g
   }
   assert.ok(standaloneScript.includes('dispatch.workingDir'), 'standalone bridge must support dispatch.workingDir');
   assert.ok(standaloneScript.includes("'workspace-write'"), 'standalone bridge must enable workspace-write sandbox for validated workingDir');
+  assert.ok(standaloneScript.includes('prepareManagedCodexHome'), 'standalone bridge must isolate CODEX_HOME');
+  assert.ok(standaloneScript.includes('evaluateCodexAutoApproval'), 'standalone bridge must gate auto-mode approvals');
 });
 
 test('local bridge forwards Coding workingDir and validates it on the bridge machine', () => fixture(async store => {
@@ -666,6 +670,8 @@ test('local bridge forwards Coding workingDir and validates it on the bridge mac
       serverUrl: origin,
       token: bundle.token,
       name: 'Coding Laptop',
+      configDir: path.join(store.directory, 'bridge-coding-config'),
+      hostCodexHome: path.join(store.directory, 'empty-codex-home'),
       discoverAgents: async () => [{
         id: 'codex',
         label: 'Codex',

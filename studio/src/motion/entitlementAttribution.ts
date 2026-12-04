@@ -12,6 +12,8 @@ export type AttributionContext = {
   studioId?: string;
   modality?: AttributionModality;
   entryFrom?: ProviderSetupEntry;
+  gameId?: string;
+  templateId?: string;
 };
 export type EntryAttribution = {
   hookId: EntitlementHookId;
@@ -19,11 +21,46 @@ export type EntryAttribution = {
   studioId?: string;
   modality?: AttributionModality;
   entryFrom?: ProviderSetupEntry;
+  gameId?: string;
+  templateId?: string;
 };
 export type ConsumedAttribution = EntryAttribution;
 type PendingAttribution = EntryAttribution & { expiresAt: number };
+type ActiveTemplateAttribution = { gameId?: string; templateId?: string; expiresAt: number };
 const PENDING_TTL_MS = 5 * 60 * 1000;
+const ACTIVE_TEMPLATE_TTL_MS = 30 * 60 * 1000;
+const RESOURCE_ID_PATTERN = /^[A-Za-z0-9_.-]{1,128}$/;
+const validResourceId = (value?: string) => (value && RESOURCE_ID_PATTERN.test(value) ? value : undefined);
 const pendingByKind = new Map<AttributionKind, PendingAttribution>();
+let activeTemplateAttribution: ActiveTemplateAttribution | null = null;
+
+/** Remembers the most recently engaged Game or Motion template so subsequent Settings/Pricing upgrades preserve its origin. */
+export function rememberActiveTemplateAttribution(context: { gameId?: string; templateId?: string }) {
+  const gameId = validResourceId(context.gameId);
+  const templateId = validResourceId(context.templateId);
+  if (!gameId && !templateId) return;
+  activeTemplateAttribution = {
+    ...(gameId ? { gameId } : {}),
+    ...(templateId ? { templateId } : {}),
+    expiresAt: Date.now() + ACTIVE_TEMPLATE_TTL_MS,
+  };
+}
+
+/** Reads the most recent non-expired Game or Motion template engagement context, if any. */
+export function readActiveTemplateAttribution(): { gameId?: string; templateId?: string } | null {
+  if (!activeTemplateAttribution) return null;
+  if (activeTemplateAttribution.expiresAt <= Date.now()) {
+    activeTemplateAttribution = null;
+    return null;
+  }
+  const { gameId, templateId } = activeTemplateAttribution;
+  return { ...(gameId ? { gameId } : {}), ...(templateId ? { templateId } : {}) };
+}
+
+/** Clears remembered template attribution (useful in tests and explicit resets). */
+export function clearActiveTemplateAttribution() {
+  activeTemplateAttribution = null;
+}
 
 /** Carries a touchpoint's hook_id, entry_id and scene context across in-app navigation into Settings sign-in or subscription POST. */
 export function setPendingAttribution(
@@ -32,12 +69,16 @@ export function setPendingAttribution(
   entryId: string,
   context?: AttributionContext,
 ) {
+  const gameId = validResourceId(context?.gameId);
+  const templateId = validResourceId(context?.templateId);
   pendingByKind.set(kind, {
     hookId,
     entryId,
     ...(context?.studioId ? { studioId: context.studioId } : {}),
     ...(context?.modality ? { modality: context.modality } : {}),
     ...(context?.entryFrom ? { entryFrom: context.entryFrom } : {}),
+    ...(gameId ? { gameId } : {}),
+    ...(templateId ? { templateId } : {}),
     expiresAt: Date.now() + PENDING_TTL_MS,
   });
 }
@@ -52,6 +93,8 @@ export function consumePendingAttribution(kind: AttributionKind, fallbackHookId:
       ...(entry.studioId ? { studioId: entry.studioId } : {}),
       ...(entry.modality ? { modality: entry.modality } : {}),
       ...(entry.entryFrom ? { entryFrom: entry.entryFrom } : {}),
+      ...(entry.gameId ? { gameId: entry.gameId } : {}),
+      ...(entry.templateId ? { templateId: entry.templateId } : {}),
     };
   }
   return { hookId: fallbackHookId, entryId: newTrackingId() };
@@ -66,12 +109,17 @@ export function resolveSettingsAttribution(attribution: EntryAttribution): Entry
         ? 'design'
         : undefined
   );
+  const active = readActiveTemplateAttribution();
+  const gameId = validResourceId(attribution.gameId) ?? (!attribution.templateId ? active?.gameId : undefined);
+  const templateId = validResourceId(attribution.templateId) ?? (!gameId ? active?.templateId : undefined);
   return {
     hookId: attribution.hookId,
     entryId: attribution.entryId,
     ...(studioId ? { studioId } : {}),
     ...(attribution.modality ? { modality: attribution.modality } : {}),
     ...(entryFrom ? { entryFrom } : {}),
+    ...(gameId ? { gameId } : {}),
+    ...(templateId ? { templateId } : {}),
   };
 }
 

@@ -163,6 +163,9 @@ export function GameBuildWaitStage({
   );
 }
 
+/** Stands in for the game name while translating the banner label; never shown. */
+const TITLE_SLOT = '\uE000';
+
 export function GameBuildWaitBanner({
   phase,
   title,
@@ -179,13 +182,25 @@ export function GameBuildWaitBanner({
   const { t } = useI18n();
   const now = useNow(phase === 'building' && startedAt !== null);
   const placement = useStripPlacement();
-  const label = phase === 'ready'
-    ? t('{title} is ready', { title })
+  // Translate with a placeholder for the title and split around it, so a long game name can truncate on
+  // its own while the timer and the surrounding words stay visible.
+  const template = phase === 'ready'
+    ? t('{title} is ready', { title: TITLE_SLOT })
     : phase === 'stopped'
-      ? t('{title} stopped building', { title })
+      ? t('{title} stopped building', { title: TITLE_SLOT })
       : startedAt === null
-        ? t('{title} is building', { title })
-        : t('{title} is building · {time}', { title, time: formatBuildElapsed(now - startedAt) });
+        ? t('{title} is building', { title: TITLE_SLOT })
+        : t('{title} is building · {time}', { title: TITLE_SLOT, time: formatBuildElapsed(now - startedAt) });
+  const slot = template.indexOf(TITLE_SLOT);
+  const label = slot < 0
+    ? template
+    : (
+      <>
+        {template.slice(0, slot)}
+        <span className="om-sa-build-wait-banner-title" title={title}>{title}</span>
+        {template.slice(slot + TITLE_SLOT.length)}
+      </>
+    );
   // Announce phase changes only; the visible label carries a timer that changes every second.
   const announcement = phase === 'ready'
     ? t('{title} is ready', { title })

@@ -181,10 +181,11 @@ it('holds the text-to-video quick choice while a first frame is attached and res
     return <AssetComposer {...props} draft={draft} setDraft={setDraft} />;
   }
   await act(async () => root.render(<Harness />));
-  await act(async () => container.querySelector<HTMLButtonElement>('.om-generation-summary')!.click());
+  const ratioTrigger = () => container.querySelector<HTMLButtonElement>('button[aria-label="Aspect ratio"]')!;
+  await act(async () => ratioTrigger().click());
   const ratio = () => Array.from(document.querySelectorAll<HTMLButtonElement>('.om-generation-ratios button')).find(button => button.textContent === '9:16');
   await act(async () => ratio()!.click());
-  expect(ratio()!.getAttribute('aria-pressed')).toBe('true');
+  expect(ratioTrigger().textContent).toContain('9:16');
   await act(async () => update(current => ({ ...current, references: firstFrame })));
   expect(ratio()).toBeUndefined();
   expect(container.textContent).toContain('Remove it to restore your text-to-video ratio.');
@@ -192,36 +193,42 @@ it('holds the text-to-video quick choice while a first frame is attached and res
   expect(generate.mock.calls[0][0].parameters).toEqual({});
   await act(async () => container.querySelector<HTMLButtonElement>('.om-asset-references .om-badge')!.click());
   expect(container.textContent).not.toContain('Aspect ratio follows the first frame.');
-  expect(container.querySelector('.om-generation-summary')!.textContent).toContain('9:16');
-  await act(async () => container.querySelector<HTMLButtonElement>('.om-generation-summary')!.click());
+  expect(ratioTrigger().textContent).toContain('9:16');
+  await act(async () => ratioTrigger().click());
   expect(ratio()!.getAttribute('aria-pressed')).toBe('true');
   await act(async () => container.querySelector<HTMLButtonElement>('.om-creation-submit-button')!.click());
   expect(generate.mock.calls[1][0]).toEqual(expect.objectContaining({ parameters: { ratio: '9:16' }, references: [] }));
 });
 
-it('rejects explicit fixed-ratio JSON without discarding it or submitting a paid request', async () => {
+it('omits the restored ratio from first-frame requests while retaining it in the draft and dropping hidden fields', async () => {
   const selected = cloudVideo(); loadGateway.mockResolvedValue(cloudState([selected]));
-  await act(async () => root.render(<AssetComposer {...props} draft={{ modality: 'video', model: selected.id, prompt: 'Walk forward', parameters: { ratio: '16:9', seed: 7 }, references: firstFrame }} />));
-  await act(async () => container.querySelector<HTMLButtonElement>('.om-creation-submit-button')!.click());
-  expect(generate).not.toHaveBeenCalled();
-  expect(props.onError).toHaveBeenCalledExactlyOnceWith('First-frame video follows the input image ratio. Remove parameters.ratio or set it to "adaptive".');
+  generate.mockResolvedValue({ job: { id: 'first-frame-job' } });
+  const draft: AssetDraft = { modality: 'video', model: selected.id, prompt: 'Walk forward', parameters: { ratio: '9:16', seed: 7 }, references: firstFrame };
+  await act(async () => root.render(<AssetComposer {...props} draft={draft} />));
   await act(async () => container.querySelector<HTMLButtonElement>('.om-generation-summary')!.click());
-  expect(JSON.parse(document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Model parameters"]')!.value)).toEqual({ ratio: '16:9', seed: 7 });
-  expect(props.setDraft).not.toHaveBeenCalled();
+  expect(document.querySelector('textarea[aria-label="Model parameters"]')).toBeNull();
+  await act(async () => container.querySelector<HTMLButtonElement>('.om-creation-submit-button')!.click());
+  expect(props.onError).not.toHaveBeenCalled();
+  expect(generate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    model: selected.id,
+    parameters: {},
+    references: firstFrame.map(item => item.reference),
+  }));
+  expect(props.setDraft.mock.lastCall?.[0](draft).parameters).toEqual({ ratio: '9:16' });
 });
 
-it('recognizes a provider-native first frame in advanced JSON and leaves unrelated models unchanged', async () => {
+it('does not retain invisible non-structured fields like raw images on structured OpenDesign models', async () => {
   const selected = cloudVideo();
-  const other = { ...selected, id: 'opendesign:other-video', modelId: 'other-video' };
-  loadGateway.mockResolvedValue(cloudState([selected, other])); generate.mockResolvedValue({ job: { id: 'other-job' } });
+  loadGateway.mockResolvedValue(cloudState([selected])); generate.mockResolvedValue({ job: { id: 'clean-structured-job' } });
   const parameters = { images: [{ role: 'first_frame', url: 'https://example.test/portrait.png' }], ratio: '16:9' };
   const draft: AssetDraft = { modality: 'video', model: selected.id, prompt: 'Walk forward', parameters, references: [] };
   await act(async () => root.render(<AssetComposer {...props} draft={draft} />));
-  expect(container.textContent).toContain('Aspect ratio follows the first frame.');
-  await act(async () => container.querySelector<HTMLButtonElement>('.om-creation-submit-button')!.click());
-  expect(generate).not.toHaveBeenCalled();
-  await act(async () => root.render(<AssetComposer {...props} draft={{ ...draft, model: other.id }} />));
   expect(container.textContent).not.toContain('Aspect ratio follows the first frame.');
+  await act(async () => container.querySelector<HTMLButtonElement>('.om-creation-submit-button')!.click());
+  expect(generate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    model: selected.id,
+    parameters: { ratio: '16:9' },
+  }));
 });
 
 it('keeps unsupported account reference drafts blocked without promising first-frame behavior', async () => {
@@ -230,7 +237,7 @@ it('keeps unsupported account reference drafts blocked without promising first-f
   await act(async () => root.render(<AssetComposer {...props} draft={{ modality: 'video', model: selected.id, prompt: 'Walk forward', references: firstFrame }} />));
   expect(container.textContent).toContain('This model cannot use asset references');
   expect(container.textContent).not.toContain('Aspect ratio follows the first frame.');
-  expect(container.querySelector('.om-generation-summary')!.textContent).not.toContain('Follows first frame');
+  expect(container.querySelector('.om-generation-summary')).toBeNull();
   expect(container.querySelector<HTMLButtonElement>('.om-creation-submit-button')!.disabled).toBe(true);
   expect(generate).not.toHaveBeenCalled();
 });
@@ -332,7 +339,7 @@ it('resumes an old account task while preserving a newer prompt draft', async ()
   expect(setDraft).not.toHaveBeenCalled(); expect(generate).not.toHaveBeenCalled();
 });
 
-it('shows a non-blocking subscription prompt for Free/Go OpenDesign accounts while keeping submit enabled', async () => {
+it('blocks generation and shows the subscription prompt for Free/Go OpenDesign accounts', async () => {
   const account: Model = { ...model, id: 'account:image', provider: 'account', modelId: 'image', label: 'Account Image' };
   loadGateway.mockResolvedValue({
     models: [account],
@@ -340,8 +347,11 @@ it('shows a non-blocking subscription prompt for Free/Go OpenDesign accounts whi
   });
   await act(async () => root.render(<AssetComposer {...props} draft={{ ...props.draft, model: account.id, parameters: {} }} />));
   expect(container.textContent).toContain('Signed in; multimodal generation requires OpenDesign Plus or above');
+  expect(container.textContent).not.toContain('Configure a provider or sign in to use media models.');
   const submit = container.querySelector<HTMLButtonElement>('.om-creation-submit-button')!;
-  expect(submit.disabled).toBe(false);
+  expect(submit.disabled).toBe(true);
+  await act(async () => submit.click());
+  expect(generate).not.toHaveBeenCalled();
   const manage = [...container.querySelectorAll('button')].find(node => node.textContent === 'Manage subscription')!;
   await act(async () => manage.click());
   expect(chrome.openSubscriptionSettings).toHaveBeenCalledTimes(1);
@@ -583,14 +593,14 @@ it('renders quick parameter cards, slider duration ticks, resolution pills, and 
   await act(async () => root.render(<Harness />));
 
   // Seedance 2.5 renders quick parameter cards including Duration, Resolution, Aspect ratio, and Generate audio (On by default),
-  // and keeps the summary row compact as "Advanced parameters" rather than repeating values.
+  // and hides the settings summary button when all fields are already covered by quick cards.
   const durationCard = () => container.querySelector<HTMLButtonElement>('.om-param-card[aria-label="Duration"]')!;
   const resolutionCard = () => container.querySelector<HTMLButtonElement>('.om-param-card[aria-label="Resolution"]')!;
   const audioCard = () => container.querySelector<HTMLButtonElement>('.om-param-audio[aria-label="Generate audio"]')!;
   expect(durationCard().textContent).toContain('5s');
   expect(resolutionCard().textContent).toContain('720p');
   expect(audioCard().getAttribute('aria-checked')).toBe('true');
-  expect(container.querySelector('.om-generation-summary')?.textContent).toBe('Advanced parameters');
+  expect(container.querySelector('.om-generation-summary')).toBeNull();
 
   // Clicking Duration card opens slider + tick buttons [4, 10, 15, 20, 30] instead of a 27-item dropdown.
   await act(async () => durationCard().click());
@@ -1123,14 +1133,13 @@ it('seeds GPT Image 2.6 studio generation to medium quality by default and forwa
     parameters: { quality: 'medium' },
   }));
 
-  // Explicit Advanced JSON quality must override the Studio medium default, and Reset must return to medium.
+  // Selecting Quality high via structured settings overrides the Studio medium default, and Reset returns to medium.
   await act(async () => container.querySelector<HTMLButtonElement>('.om-generation-summary')!.click());
-  const advancedInput = document.querySelector<HTMLTextAreaElement>('.om-generation-popover textarea[aria-label="Model parameters"]')!;
-  await act(async () => {
-    const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!;
-    setter.call(advancedInput, '{"quality":"high"}');
-    advancedInput.dispatchEvent(new Event('input', { bubbles: true }));
-  });
+  expect(document.querySelector('.om-generation-popover textarea[aria-label="Model parameters"]')).toBeNull();
+  const qualityTrigger = document.querySelector<HTMLButtonElement>('.om-generation-popover button[aria-label="Quality"]')!;
+  await act(async () => qualityTrigger.click());
+  const highOption = [...document.querySelectorAll<HTMLButtonElement>('[role="option"]')].find(opt => opt.textContent?.trim() === 'high')!;
+  await act(async () => highOption.click());
   expect(container.querySelector('.om-generation-summary')?.textContent).toBe('Quality high');
   generate.mockClear();
   await act(async () => container.querySelector<HTMLButtonElement>('.om-creation-submit-button')!.click());
@@ -2289,4 +2298,86 @@ it('opens the 2K Pro gate and closes Generation settings when a Plus user re-cli
   expect(document.querySelector('.om-generation-popover')).toBeNull();
   expect(generate).not.toHaveBeenCalled();
   closeMonetizationGate();
+});
+
+it('restores video task ratio into structured values so attaching a first frame omits ratio cleanly and removing it restores ratio', async () => {
+  const { mediaEditorDestination } = await import('./creativeStudios');
+  const { generationOptions } = await import('../../../shared/generation-options');
+  const seedanceBase: Model = {
+    id: 'account:doubao-seedance-2-5-260628',
+    provider: 'account',
+    modelId: 'doubao-seedance-2-5-260628',
+    label: 'Seedance 2.5',
+    modality: 'video',
+    mode: 'text-to-video',
+    source: 'live',
+    maxInputImages: 1,
+    nativeOptions: {
+      durations: { values: [5, 8, 10], default: 5 },
+      ratios: { values: ['16:9', '9:16', 'adaptive'], default: '16:9' },
+      resolutions: { values: ['720p', '1080p'], default: '720p' },
+    },
+  };
+  const seedance: Model = { ...seedanceBase, generationOptions: generationOptions(seedanceBase) };
+  const catalog = {
+    models: [seedance],
+    status: {
+      routes: { video: seedance.id },
+      providers: [{ id: 'account', label: 'OpenDesign', available: true, plan: 'pro', mediaEntitlement: 'included' as const }],
+    },
+  };
+  const studio = {
+    catalog: { catalog, failed: false, retry: vi.fn() },
+    chooseModel: vi.fn(),
+    remember: vi.fn(),
+    destination: mediaEditorDestination('video-camera-control', seedance.id),
+  };
+
+  let setDraft!: (next: AssetDraft) => void;
+  function Harness() {
+    const [draft, update] = useState<AssetDraft>({
+      modality: 'video',
+      model: seedance.id,
+      prompt: 'Track a vintage car down a neon street',
+      parameters: { ratio: '9:16', duration: 8 },
+      references: [],
+    });
+    setDraft = update;
+    return <AssetComposer {...props} draft={draft} setDraft={update} studio={studio} />;
+  }
+
+  await act(async () => root.render(<Harness />));
+  // Attaching and removing a first frame preserves the restored structured 9:16 ratio.
+  await act(async () => setDraft({
+    modality: 'video',
+    model: seedance.id,
+    prompt: 'Track a vintage car down a neon street',
+    parameters: { ratio: '9:16', duration: 8 },
+    references: [{ name: 'Still', reference: { assetId: 'img-1', versionId: 'v1' } }],
+  }));
+  await act(async () => container.querySelector<HTMLButtonElement>('.om-scene-source-file button')!.click());
+  generate.mockResolvedValue({ job: { id: 'cam-t2v-job' } });
+  await act(async () => container.querySelector<HTMLButtonElement>('.om-creation-submit-button')!.click());
+  expect(generate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    model: seedance.id,
+    parameters: expect.objectContaining({ duration: 8, ratio: '9:16' }),
+  }));
+
+  // Re-attaching a first frame after restoring a text-to-video draft must omit ratio cleanly without throwing.
+  generate.mockClear();
+  await act(async () => setDraft({
+    modality: 'video',
+    model: seedance.id,
+    prompt: 'Track a vintage car down a neon street',
+    parameters: { ratio: '9:16', duration: 8 },
+    references: [{ name: 'Still', reference: { assetId: 'img-1', versionId: 'v1' } }],
+  }));
+  generate.mockResolvedValue({ job: { id: 'cam-i2v-job' } });
+  await act(async () => container.querySelector<HTMLButtonElement>('.om-creation-submit-button')!.click());
+  expect(props.onError).not.toHaveBeenCalled();
+  expect(generate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    model: seedance.id,
+    parameters: expect.objectContaining({ duration: 8 }),
+  }));
+  expect(generate.mock.calls[0][0].parameters).not.toHaveProperty('ratio');
 });

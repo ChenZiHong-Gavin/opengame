@@ -10,6 +10,8 @@ import {
   extractCodexExitCode,
   extractErrorSource,
   extractHttpStatus,
+  extractInvalidParam,
+  extractInvalidReason,
   extractRequestedMediaParams,
   extractUpstreamErrorCode,
   mediaGenerationError,
@@ -28,6 +30,8 @@ import {
   type MediaGenerationErrorCode,
   type MediaGenerationExecutorKind,
   type MediaGenerationFailurePhase,
+  type MediaGenerationInvalidParam,
+  type MediaGenerationInvalidReason,
   type MediaGenerationMode,
   type MediaGenerationPipelineStep,
   type MediaGenerationRejectionCategory,
@@ -461,6 +465,9 @@ export function classifyRejectionError(error: unknown): {
   if (code === 'ACCOUNT_NOT_ENTITLED') {
     return { reason: 'ACCOUNT_NOT_ENTITLED', category: 'commercial_gate' };
   }
+  if (code === 'PAID_GENERATION_FORBIDDEN') {
+    return { reason: 'PAID_GENERATION_FORBIDDEN', category: 'commercial_gate' };
+  }
   if (code === 'ACCOUNT_SIGNED_OUT') {
     return { reason: 'ACCOUNT_SIGNED_OUT', category: 'commercial_gate' };
   }
@@ -851,6 +858,8 @@ export function resolveResultErrorFields(input: {
   httpStatus?: number;
   codexExitCode?: number;
   upstreamErrorCode?: ReturnType<typeof extractUpstreamErrorCode>;
+  invalidParam?: MediaGenerationInvalidParam;
+  invalidReason?: MediaGenerationInvalidReason;
 } {
   if (input.jobState === 'completed') return {};
   const errorCode = mediaGenerationError(input.cause, input.failurePhase ?? input.fallbackPhase);
@@ -862,7 +871,16 @@ export function resolveResultErrorFields(input: {
   const upstreamErrorCode = input.providerKind === 'custom'
     ? undefined
     : extractUpstreamErrorCode(input.cause);
-  return { errorCode, errorCategory, httpStatus, codexExitCode, upstreamErrorCode };
+  const errorSource = extractErrorSource(input.cause);
+  const isOfficialApi400 = input.jobState === 'failed'
+    && input.providerKind !== 'custom'
+    && (input.routeChannel === 'amr_account' || input.routeChannel === 'amr_opendesign')
+    && httpStatus === 400
+    && upstreamErrorCode === 'invalid_request'
+    && (errorSource === undefined || errorSource === 'api');
+  const invalidParam = isOfficialApi400 ? extractInvalidParam(input.cause) : undefined;
+  const invalidReason = isOfficialApi400 ? extractInvalidReason(input.cause) : undefined;
+  return { errorCode, errorCategory, httpStatus, codexExitCode, upstreamErrorCode, invalidParam, invalidReason };
 }
 
 export function recordMediaGenerationResult(
@@ -870,7 +888,7 @@ export function recordMediaGenerationResult(
   input: RecordMediaGenerationResultInput,
   host?: HostContext,
 ) {
-  const { errorCode, errorCategory, httpStatus, codexExitCode, upstreamErrorCode } = resolveResultErrorFields({
+  const { errorCode, errorCategory, httpStatus, codexExitCode, upstreamErrorCode, invalidParam, invalidReason } = resolveResultErrorFields({
     jobState: input.jobState,
     cause: input.cause,
     failurePhase: input.failurePhase,
@@ -918,11 +936,13 @@ export function recordMediaGenerationResult(
     ...(httpStatus !== undefined ? { http_status: httpStatus } : {}),
     ...(codexExitCode !== undefined ? { codex_exit_code: codexExitCode } : {}),
     ...(upstreamErrorCode ? { upstream_error_code: upstreamErrorCode } : {}),
+    ...(invalidParam ? { invalid_param: invalidParam } : {}),
+    ...(invalidReason ? { invalid_reason: invalidReason } : {}),
     ...(errorCode ? { error_code: errorCode } : {}),
     ...(errorCategory ? { error_category: errorCategory } : {}),
     ...(input.previousErrorCode ? { previous_error_code: input.previousErrorCode } : {}),
     ...(input.previousFailurePhase ? { previous_failure_phase: input.previousFailurePhase } : {}),
     ...(input.jobState === 'failed' ? extractRuntimeTelemetryFields(input.cause) : {}),
   }, undefined, 'worker', normalizeTrackingHost(host));
-  return { errorCode, errorCategory, httpStatus, codexExitCode, upstreamErrorCode };
+  return { errorCode, errorCategory, httpStatus, codexExitCode, upstreamErrorCode, invalidParam, invalidReason };
 }

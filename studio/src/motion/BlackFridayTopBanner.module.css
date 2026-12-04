@@ -214,7 +214,7 @@
   -webkit-app-region: no-drag;
 }
 
-@media (max-width: 1280px) and (min-width: 1081px) {
+@container app-stage (max-width: 1280px) and (min-width: 1081px) {
   .content {
     gap: var(--motion-space-10);
     padding: var(--motion-space-6) var(--motion-space-44) var(--motion-space-6) var(--motion-space-16);
@@ -235,7 +235,7 @@
   }
 }
 
-@media (max-width: 1080px) and (min-width: 651px) {
+@container app-stage (max-width: 1080px) and (min-width: 651px) {
   .content {
     display: flex;
     flex-wrap: nowrap;
@@ -282,7 +282,7 @@
   }
 }
 
-@media (max-width: 860px) and (min-width: 651px) {
+@container app-stage (max-width: 860px) and (min-width: 651px) {
   .timerLabel {
     display: none;
   }
@@ -296,7 +296,7 @@
   }
 }
 
-@media (max-width: 650px) {
+@container app-stage (max-width: 650px) {
   .banner::before {
     inset: 0;
     filter: saturate(1.24) brightness(0.56) contrast(1.12);

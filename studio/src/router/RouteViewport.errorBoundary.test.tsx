@@ -4,7 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { RouterProvider, createMemoryRouter } from 'react-router';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { I18nProvider, ensureLocaleLoaded, translate, type Locale } from '../i18n/I18n';
-import { discord, feishu } from '../motion/CommunityLink';
+import { discord } from '../motion/CommunityLink';
 import { readWorkspacePage } from '../motion/workspacePageRouting';
 
 vi.mock('../motion/diagnostics', () => ({ recordBrowserDiagnostic: vi.fn(), browserDiagnostics: () => [], nextDiagnosticRequest: () => 'fixture-request', diagnosticsActive: () => false }));
@@ -116,13 +116,13 @@ it('invites the user to the locale-routed community from the page error', async 
   expect(link?.textContent).toBe('Join us on Discord');
 });
 
-it('sends Chinese users to the Feishu group', async () => {
+it('sends Chinese users to Discord', async () => {
   await renderRoute('/studios/game', {}, 'zh-CN');
   expect(container.textContent).toContain(translate('zh-CN', 'This page ran into a problem'));
   const link = container.querySelector('a[data-route-error-community]');
-  expect(link?.getAttribute('href')).toBe(feishu.href);
-  expect(container.querySelector('.om-recovery-diagnostics p')?.textContent).toBe('日志已脱敏，仅保存在本机。没解决？进飞书群把 ZIP 发给我们。');
-  expect(link?.textContent).toBe('加入飞书用户群');
+  expect(link?.getAttribute('href')).toBe(discord.href);
+  expect(container.querySelector('.om-recovery-diagnostics p')?.textContent).toBe('日志已脱敏，仅保存在本机。没解决？去 Discord 把 ZIP 发给我们。');
+  expect(link?.textContent).toBe('加入 Discord 社区');
 });
 
 it('keeps the settings error for a failing settings route', async () => {

@@ -133,6 +133,8 @@ test('openmotion_game_tune and HTTP tuning routes isolate drafts, preserve ready
     assert.equal(presetResp.activePreset, 'turbo');
     assert.equal(presetResp.liveValues.gravity, 1950);
 
+    const updatedAtBeforeCommit = (await service.get(gameId)).updatedAt;
+    await new Promise(resolve => setTimeout(resolve, 5));
     const committed = await fetch(`${base}/commit`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -143,6 +145,11 @@ test('openmotion_game_tune and HTTP tuning routes isolate drafts, preserve ready
 
     const gameAfterCommit = await service.get(gameId);
     assert.equal(gameAfterCommit.status, 'ready', 'committing tuning.json must not reset a ready game back to building');
+    assert.notEqual(gameAfterCommit.updatedAt, updatedAtBeforeCommit, 'a commit that changes saved values marks the game as changed');
+    const updatedAtAfterCommit = gameAfterCommit.updatedAt;
+    await new Promise(resolve => setTimeout(resolve, 5));
+    await fetch(`${base}/commit`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+    assert.equal((await service.get(gameId)).updatedAt, updatedAtAfterCommit, 'a commit with nothing new keeps updatedAt');
 
     const diskAfterCommit = JSON.parse(await readFile(path.join(workspace, 'games', gameId, 'tuning.json'), 'utf8'));
     assert.equal(diskAfterCommit.values.find((v: any) => v.id === 'gravity').value, 1950);

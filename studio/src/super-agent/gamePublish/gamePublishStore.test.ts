@@ -503,14 +503,14 @@ describe('gamePublishStore', () => {
     const payload = handoff.mock.calls[0][0] as { prompt: string; hiddenInstructions: string; existingChatId?: string; newChat: boolean; autoSend: boolean; mode: string };
     expect(payload).toMatchObject({ existingChatId: input.chatId, newChat: false, autoSend: true, mode: 'game' });
     expect(payload.prompt).toContain('TapTap');
-    expect(payload.hiddenInstructions).toContain('references/taptap-h5-publish.md');
+    expect(payload.hiddenInstructions).toContain('opendesign://workflow/game/taptap');
     expect(payload.hiddenInstructions).toContain(`/motion-api/games/${input.gameId}/export`);
     expect(payload.hiddenInstructions).toContain(`Studio play URL at ${location.origin}/motion-api/games/${input.gameId}/play/`);
     expect(payload.hiddenInstructions).toContain('install the official @taptap/cli automatically');
     expect(payload.hiddenInstructions).toContain('Screen orientation for the upload: 1 (portrait)');
     expect(payload.hiddenInstructions).toContain('never submit for review');
     // Portrait game: the Agent shoots native 720 × 1280 portrait screenshots itself with one playtest.
-    expect(payload.hiddenInstructions).toContain('one openmotion_game_playtest whose script captures 3 clearly different moments (720 × 1280 each, under 2 MB)');
+    expect(payload.hiddenInstructions).toContain('one opendesign_verify(studio="game", verifier="playtest") whose script captures 3 clearly different moments (720 × 1280 each, under 2 MB)');
     expect(payload.hiddenInstructions).not.toContain('ask the user to take 3 portrait screenshots');
     expect(payload.hiddenInstructions).toContain('designed store screenshots with a short selling-point caption');
     expect(payload.hiddenInstructions).toContain('covers at least 50% of every screenshot');
@@ -533,7 +533,7 @@ describe('gamePublishStore', () => {
     gamePublishActions.confirmAgentHandoff(input.artifactId);
     const payload = handoff.mock.calls[0][0] as { hiddenInstructions: string };
     expect(payload.hiddenInstructions).toContain('Screen orientation for the upload: 0 (landscape)');
-    expect(payload.hiddenInstructions).toContain('one openmotion_game_playtest whose script captures 3 clearly different moments (1280 × 720 each, under 2 MB)');
+    expect(payload.hiddenInstructions).toContain('one opendesign_verify(studio="game", verifier="playtest") whose script captures 3 clearly different moments (1280 × 720 each, under 2 MB)');
     expect(payload.hiddenInstructions).not.toContain('ask the user to take 3 portrait screenshots');
     await settle();
   });
@@ -544,8 +544,8 @@ describe('gamePublishStore', () => {
     gamePublishActions.confirmAgentHandoff(input.artifactId);
     const payload = handoff.mock.calls[0][0] as { hiddenInstructions: string };
     expect(payload.hiddenInstructions).toContain('Screen orientation for the upload: unknown');
-    expect(payload.hiddenInstructions).toContain('check the orientation first; landscape: one openmotion_game_playtest whose script captures 3 clearly different moments (1280 × 720 each, under 2 MB)');
-    expect(payload.hiddenInstructions).toContain('portrait: one openmotion_game_playtest whose script captures 3 clearly different moments (720 × 1280 each, under 2 MB)');
+    expect(payload.hiddenInstructions).toContain('check the orientation first; landscape: one opendesign_verify(studio="game", verifier="playtest") whose script captures 3 clearly different moments (1280 × 720 each, under 2 MB)');
+    expect(payload.hiddenInstructions).toContain('portrait: one opendesign_verify(studio="game", verifier="playtest") whose script captures 3 clearly different moments (720 × 1280 each, under 2 MB)');
     await settle();
   });
 

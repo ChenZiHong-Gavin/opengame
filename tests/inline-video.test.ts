@@ -64,7 +64,7 @@ test('a queued cancellation becomes terminal in the same round and never enables
 }, false));
 
 test('the final UI declares embedded media without binding editor calls to a component', () => fixture(async store => {
-  const list: any = await rpc({ jsonrpc: '2.0', id: 1, method: 'tools/list' }, store);
+  const list: any = await rpc({ jsonrpc: '2.0', id: 1, method: 'tools/list' }, store, undefined, undefined, undefined, { kernelMode: 'legacy' });
   const preview = list.result.tools.find((tool: any) => tool.name === 'openmotion_open_preview');
   assert.equal(preview._meta, undefined);
   const resource: any = await rpc({ jsonrpc: '2.0', id: 2, method: 'resources/read', params: { uri: 'ui://openmotion/inline-video/v2/player.html' } }, store);

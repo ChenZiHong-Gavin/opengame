@@ -244,7 +244,7 @@ describe('Super Agent SSOT modelParams', () => {
       wireParameters: submitted.wireParameters,
       sceneNote: 'audioType=Voiceover',
     });
-    expect(providerDirective).toContain('openmotion_assets_use');
+    expect(providerDirective).toContain('opendesign_capability_run');
     expect(providerDirective).toContain('mode="text-to-speech"');
     expect(providerDirective).toContain('"voice":"af_bella"');
     expect(providerDirective).toContain('"speed":1.2');
@@ -340,8 +340,8 @@ describe('Super Agent SSOT modelParams', () => {
       ],
     });
     expect(directiveWithRefs).toContain('references=[{"assetId":"asset-1","versionId":"ver-1"}]');
-    expect(directiveWithRefs).toContain('openmotion_present_artifact(kind="asset", assetId=..., versionId=...)');
-    expect(directiveWithRefs).toContain('keep calling openmotion_assets_use(action="status", jobId=...) sequentially');
+    expect(directiveWithRefs).toContain('opendesign_present(target="artifact", assetId=..., versionId=...)');
+    expect(directiveWithRefs).toContain('keep calling opendesign_job_read(action="status", jobId=...) sequentially');
 
     const ttsDirective = buildMediaHiddenDirective({
       modality: 'audio',
@@ -351,7 +351,7 @@ describe('Super Agent SSOT modelParams', () => {
       sceneNote: 'audioType=Voiceover',
     });
     expect(ttsDirective).toContain('exact spoken narration words as prompt');
-    expect(ttsDirective).toContain('openmotion_present_artifact(kind="asset", assetId=..., versionId=...)');
+    expect(ttsDirective).toContain('opendesign_present(target="artifact", assetId=..., versionId=...)');
     expect(ttsDirective).toContain('NEVER call schedule');
 
     // Ready account image models rank ahead of ready codex:image-generation when routes.image is unset.

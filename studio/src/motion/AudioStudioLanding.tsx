@@ -10,7 +10,7 @@ import '../../../packages/design-system/studio/discovery.css';
 
 /** Sound Studio home with the technique-studio layout: the intro banner, then the template grid. */
 export function AudioStudioLanding({ destination, active, onPrompt, onCreate }: {
-  destination: StudioDestination; active: boolean; onPrompt: (prompt: string, scene: StudioScene['id']) => void; onCreate: () => void;
+  destination: StudioDestination; active: boolean; onPrompt: (prompt: string, scene: StudioScene['id'] | 'sfx') => void; onCreate: () => void;
 }) {
   const { t } = useI18n();
   const { studio } = destination;
@@ -59,7 +59,7 @@ export function AudioStudioLanding({ destination, active, onPrompt, onCreate }: 
           </div>
           <div className="om-audio-card-prompt">
             <p className="om-muted"><span>{t('Audio prompt')}</span>{t(item.prompt)}</p>
-            <Button variant="ghost" className="om-button h-auto" onClick={() => onPrompt(t(item.prompt), item.scene.id)}><RemixIcon name="add-line" size={15} />{t('Use prompt')}</Button>
+            <Button variant="ghost" className="om-button h-auto" onClick={() => onPrompt(t(item.prompt), item.kind === 'Sound effect' ? 'sfx' : item.scene.id)}><RemixIcon name="add-line" size={15} />{t('Use prompt')}</Button>
           </div>
         </article>)}
       </div>

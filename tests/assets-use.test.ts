@@ -34,7 +34,7 @@ test('preferred and compatible asset tools are discover save recovery and retain
     assert.ok(tool.inputSchema.properties.action.enum.includes('brand_kit'));
     assert.throws(() => validateInput(tool.inputSchema, { action: 'read', assetId: crypto.randomUUID() }), /INVALID_ARGUMENT/);
     assert.throws(() => validateInput(tool.inputSchema, { action: 'read', assetId: crypto.randomUUID(), versionId: crypto.randomUUID(), timestamps: [Infinity] }), /INVALID_ARGUMENT/);
-    assert.throws(() => validateInput(tool.inputSchema, { action: 'read', assetId: crypto.randomUUID(), versionId: crypto.randomUUID(), timestamps: [0, 1, 2, 3, 4] }), /INVALID_ARGUMENT/);
+    validateInput(tool.inputSchema, { action: 'read', assetId: crypto.randomUUID(), versionId: crypto.randomUUID(), timestamps: [0, 1, 2, 3, 4] });
     assert.throws(() => validateInput(tool.inputSchema, { action: 'generate', requestId: 'missing-model' }), /INVALID_ARGUMENT/);
     assert.throws(() => validateInput(tool.inputSchema, { action: 'retry_save', jobId: crypto.randomUUID() }), /INVALID_ARGUMENT/);
     assert.throws(() => validateInput(tool.inputSchema, { action: 'retry_save', requestId: 'save-only' }), /INVALID_ARGUMENT/);
@@ -182,7 +182,27 @@ test('read supports compact maxEdge previews and batch image contact sheets on b
 
   await assert.rejects(api.call('openmotion_assets_use', { action: 'read', assetId: wide.id, versionId: wide.currentVersionId, items }), /INVALID_ARGUMENT/);
   const tone = await library.importFile(await media(store.directory, 'batch-audio.wav', ['-f', 'lavfi', '-i', 'sine=duration=0.3']), { requestId: 'ba', name: 'Tone' });
-  await assert.rejects(api.call('openmotion_assets_use', { action: 'read', assetId: tone.id, versionId: tone.currentVersionId, maxEdge: 512 }), /image\/video-only/);
+  const tolerantAudio = await api.call('openmotion_assets_use', { action: 'read', assetId: tone.id, versionId: tone.currentVersionId, maxEdge: 512 });
+  assert.equal(tolerantAudio.modality, 'audio');
+  assert.ok(tolerantAudio.filePath && tolerantAudio.previewPath);
+  assert.ok(tolerantAudio.warnings?.some((w: string) => /maxEdge/i.test(w)), 'expected warning note when maxEdge is ignored on audio');
+
+  // Video read with >4 timestamps uniformly samples 4 frames with a warning instead of throwing INVALID_ARGUMENT.
+  const longClip = await library.importFile(
+    await media(store.directory, 'long-clip.mp4', ['-f', 'lavfi', '-i', 'testsrc2=size=64x48:rate=10:duration=2'], ['-an']),
+    { requestId: 'long-video', name: 'Long Clip' },
+  );
+  const sampledVideo = await api.call('openmotion_assets_use', {
+    action: 'read',
+    assetId: longClip.id,
+    versionId: longClip.currentVersionId,
+    timestamps: [0, 0.25, 0.5, 0.75, 1.0, 1.5],
+  });
+  assert.equal(sampledVideo.previews.length, 4);
+  assert.deepEqual(sampledVideo.previews.map((p: any) => p.timestamp), [0, 0.5, 0.75, 1.5]);
+  assert.ok(sampledVideo.filePath && sampledVideo.previewPath);
+  assert.ok(sampledVideo.warnings?.some((w: string) => /Sampled 4 of 6/i.test(w)));
+
   await assert.rejects(api.call('openmotion_assets_use', { action: 'read', items: [{ assetId: tone.id, versionId: tone.currentVersionId }] }), /image assets only/);
   assert.deepEqual(await readdir(path.join(library.root, 'staging')), []);
 }, false));

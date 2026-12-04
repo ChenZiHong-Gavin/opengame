@@ -3,9 +3,10 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { SuperAgentArtifact } from '../../../shared/super-agent';
+import type { SuperAgentArtifact, SuperAgentLiveMediaJob } from '../../../shared/super-agent';
 import { I18nProvider } from '../i18n/I18n';
 import {
+  LiveMediaShelf,
   SupportingAssetsSection,
   clampSupportingVisualRatio,
   formatSupportingAudioClock,
@@ -412,5 +413,74 @@ describe('SupportingAssetsSection component', () => {
     expect(document.querySelector<HTMLVideoElement>('.om-sa-lightbox-video')?.getAttribute('src')).toContain(
       '/motion-api/assets/vid-sup-1/versions/v-1/media',
     );
+  });
+
+  it('renders synchronized dot-matrix particle canvases on active live visual and audio generation cards without altering failed cards', async () => {
+    const now = Date.now();
+    const jobs: SuperAgentLiveMediaJob[] = [
+      {
+        id: 'job-img-1',
+        capabilityId: 'image.generate',
+        modality: 'image',
+        title: 'Hero Sprite',
+        state: 'running',
+        stage: 'generating',
+        startedAt: now - 4000,
+        updatedAt: now,
+      },
+      {
+        id: 'job-aud-1',
+        capabilityId: 'audio.bgm',
+        modality: 'audio',
+        title: 'Main Theme',
+        state: 'running',
+        stage: 'generating',
+        startedAt: now - 2000,
+        updatedAt: now,
+      },
+      {
+        id: 'job-img-fail',
+        capabilityId: 'image.generate',
+        modality: 'image',
+        title: 'Failed Sketch',
+        state: 'failed',
+        stage: 'failed',
+        startedAt: now - 8000,
+        updatedAt: now - 1000,
+      },
+    ];
+
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+
+    await act(async () => {
+      root!.render(
+        <I18nProvider initialLocale="en">
+          <LiveMediaShelf
+            jobs={jobs}
+            completedArtifacts={[]}
+            onOpenArtifactId={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+    await flush();
+
+    const activeVisual = container.querySelector('.om-sa-visual-card--live[data-live-state="running"]');
+    expect(activeVisual?.getAttribute('data-loading-scheme')).toBe('particles');
+    expect(activeVisual?.querySelector('canvas.om-sa-particles-canvas')).toBeTruthy();
+    expect(activeVisual?.querySelector('.om-sa-particles-stage-shimmer')).toBeTruthy();
+    expect(activeVisual?.querySelector('.om-sa-live-media-progress')).toBeNull();
+
+    const activeAudio = container.querySelector('.om-sa-audio-row--live[data-live-state="running"]');
+    expect(activeAudio?.getAttribute('data-loading-scheme')).toBe('particles');
+    expect(activeAudio?.querySelector('canvas.om-sa-particles-canvas')).toBeTruthy();
+    expect(activeAudio?.querySelector('.om-sa-live-media-progress')).toBeNull();
+
+    const failedVisual = container.querySelector('.om-sa-visual-card--live[data-live-state="failed"]');
+    expect(failedVisual?.getAttribute('data-loading-scheme')).toBeNull();
+    expect(failedVisual?.querySelector('canvas.om-sa-particles-canvas')).toBeNull();
+    expect(failedVisual?.querySelector('.om-sa-live-visual-stage')).toBeTruthy();
   });
 });

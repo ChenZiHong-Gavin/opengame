@@ -632,7 +632,10 @@ export const ComposerPromptEditor = forwardRef<
     ref,
     () => ({
       focus() {
-        editorRef.current?.focus();
+        const editor = editorRef.current;
+        if (!editor) return;
+        editor.getRootElement()?.focus();
+        editor.focus();
       },
       clear() {
         const editor = editorRef.current;

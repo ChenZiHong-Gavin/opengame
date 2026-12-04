@@ -14,7 +14,7 @@ The [OpenMotion logo](openmotion-logo.svg) uses the symbol and Albert Sans wordm
 
 ## Community badges
 
-The [Discord badge](badges/discord.svg), text-only [Feishu badge](badges/feishu.svg) and [Chinese Feishu badge](badges/feishu.zh-CN.svg) match the existing 20-pixel README badge row. They link to the dedicated public OpenMotion communities supplied by the project owner.
+The [Discord badge](badges/discord.svg) matches the existing 20-pixel README badge row. It links to the dedicated public Discord community supplied by the project owner.
 
 ## Agent logos
 

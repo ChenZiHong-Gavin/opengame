@@ -23,5 +23,149 @@
       "controls": "← → 或 A / D 转向 · ↑ / W / 空格加速 · 点击屏幕左右两侧转向 · 触屏 BOOST 加速 · P / Esc 暂停 · R 重开"
     }
   },
-  "orientation": "landscape"
+  "orientation": "landscape",
+  "remix": {
+    "skins": [
+      {
+        "id": "original",
+        "name": "Neon highway",
+        "thumb": "themes/original.webp",
+        "hero": "assets/player-car.webp",
+        "heroes": [
+          {
+            "id": "h0",
+            "name": "Pink convertible",
+            "src": "heroes/h0.webp"
+          },
+          {
+            "id": "h1",
+            "name": "Gold hypercar",
+            "src": "heroes/h1.webp"
+          }
+        ]
+      },
+      {
+        "id": "rally",
+        "name": "Desert rally",
+        "thumb": "themes/rally.webp",
+        "hero": "skins/rally/assets/player-car.webp",
+        "heroes": [
+          {
+            "id": "h0",
+            "name": "Pink convertible",
+            "src": "heroes/h0.webp"
+          },
+          {
+            "id": "h1",
+            "name": "Gold hypercar",
+            "src": "heroes/h1.webp"
+          }
+        ]
+      },
+      {
+        "id": "snow",
+        "name": "Snowy night",
+        "thumb": "themes/snow.webp",
+        "hero": "skins/snow/assets/player-car.webp",
+        "heroes": [
+          {
+            "id": "h0",
+            "name": "Pink convertible",
+            "src": "heroes/h0.webp"
+          },
+          {
+            "id": "h1",
+            "name": "Gold hypercar",
+            "src": "heroes/h1.webp"
+          }
+        ]
+      },
+      {
+        "id": "toy",
+        "name": "Toy cars",
+        "thumb": "themes/toy.webp",
+        "hero": "skins/toy/assets/player-car.webp",
+        "heroes": [
+          {
+            "id": "h0",
+            "name": "Pink convertible",
+            "src": "heroes/h0.webp"
+          },
+          {
+            "id": "h1",
+            "name": "Gold hypercar",
+            "src": "heroes/h1.webp"
+          }
+        ]
+      }
+    ],
+    "params": [
+      {
+        "id": "speed",
+        "label": "Car speed",
+        "unit": "×",
+        "min": 0.5,
+        "max": 2,
+        "step": 0.1,
+        "default": 1
+      },
+      {
+        "id": "traffic",
+        "label": "Traffic",
+        "unit": "×",
+        "min": 0.5,
+        "max": 3,
+        "step": 0.1,
+        "default": 1
+      },
+      {
+        "id": "steer",
+        "label": "Steering",
+        "unit": "×",
+        "min": 0.5,
+        "max": 2,
+        "step": 0.1,
+        "default": 1
+      },
+      {
+        "id": "recharge",
+        "label": "Boost recharge",
+        "unit": "×",
+        "min": 0.5,
+        "max": 3,
+        "step": 0.1,
+        "default": 1
+      }
+    ],
+    "heroAsset": "player-car",
+    "heroNoun": "car",
+    "heroAi": {
+      "enabled": true,
+      "view": "rear",
+      "subject": "vehicle"
+    },
+    "themeAi": {
+      "enabled": true,
+      "parts": [
+        {
+          "asset": "skyline",
+          "role": "scene",
+          "file": "assets/skyline.webp",
+          "width": 800,
+          "height": 450,
+          "describe": "The skyline above a night highway, seen straight ahead from the road: city lights and sky, with the horizon near the bottom edge"
+        },
+        {
+          "asset": "player-car",
+          "role": "hero",
+          "file": "assets/player-car.webp",
+          "width": 360,
+          "height": 248,
+          "view": "rear",
+          "subject": "vehicle",
+          "describe": "The player's car seen from behind on the highway"
+        }
+      ]
+    }
+  }
 }

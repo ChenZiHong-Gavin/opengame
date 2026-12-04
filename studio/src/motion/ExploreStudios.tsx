@@ -16,7 +16,7 @@ import { Tab, TabPanel, Tabs, TabsList } from '../components/ui/Tabs';
 import { ExploreCoverImage } from './ExploreCoverImage';
 import { ExploreGridPreview } from './ExploreGridPreview';
 import { RemixIcon } from '../icons/RemixIcons';
-import { discord, feishu } from './CommunityLink';
+import { discord } from './CommunityLink';
 import { GITHUB_REPOSITORY } from './githubRepository';
 import { clickOption, trackStudioClick } from './editorTracking';
 import { creativeStudios, mediaEditorDestination, mediaLabels, motionStudio, scenesForStudio, studioScenes, type StudioDestination, type StudioScene } from './creativeStudios';
@@ -24,7 +24,8 @@ import { sceneExamples, type SceneExample } from './sceneShowcase';
 import { editingPresets, motionSkills, skillCategories, type SkillCategory, type MotionSkill } from './skillCatalog';
 import { useWorkspaceChrome } from './WorkspaceChromeContext';
 import { ExploreActionLabel, ExploreTemplateCard, TemplatePromptAction, useExploreTemplates, useExploreTemplateShelf, type ExploreTemplateFilter } from './ExploreTemplates';
-import { ClaudeStories, ExploreGameTemplates, ModelCollection } from './ExploreStories';
+import { ExploreFableGames, ExploreGameTemplates, ModelCollection } from './ExploreStories';
+import { GameCommunityExploreSection } from './game/GameCommunityExploreSection';
 import { StoryCard } from './ModelStoryGallery';
 import { gptImageStory, seedanceStory } from './exploreModelStories';
 import { ExploreSpotlight, featuredSceneIds } from './ExploreSpotlight';
@@ -42,7 +43,6 @@ import { optionId, send, slugField } from './reporting';
 import { ExploreDesignSection } from '../design/scenes/ExploreDesignSection';
 import type { DesignTabId } from '../design/scenes/DesignSceneTabs';
 import { scenarioDefinitions, type ScenarioId } from '../../../shared/scenarios';
-import { ScenarioHighlights } from './ScenarioHighlights';
 import { communityGames, coverUrl, genreLabels } from './game/gameCatalog';
 import { localizedGameTitle } from './game/gameSuperAgent';
 import '../../../packages/design-system/studio/discovery.css';
@@ -127,10 +127,10 @@ const FeedCard = memo(function FeedCard({ title, action, badge, studioLabel, des
   return <Button variant="plain" className="om-scene-tile" data-scene={sceneId} data-skill-id={skillId} onClick={onClick}>
     <span className="om-scene-tile-art">
       {sceneId && <ExploreCoverImage src={poster} position={posterPosition} />}{children}
-      {credit && <small className="om-scene-credit">{credit}</small>}
       {coverArrow && <span className="om-gallery-card-bottom om-feed-cover-arrow"><TemplateCoverArrow /></span>}
     </span>
     <span className="om-feed-template-copy">
+      {credit && <small className="om-explore-credit">{credit}</small>}
       <span className="om-feed-card-title">
         <strong>{title}</strong>
         {badge && <span className="om-feed-skill-badge">{badge}</span>}
@@ -195,7 +195,7 @@ const ShelfTemplateCard = memo(function ShelfTemplateCard({
   onSelect: (template: GalleryTemplate, trigger: HTMLButtonElement) => void;
 }) {
   return <TemplateGalleryCard template={template} brandedFallback
-    brandCredit={brandCredit} onSelect={onSelect} />;
+    brandCredit={brandCredit} creditAboveTitle onSelect={onSelect} />;
 });
 
 function CommunitySpotlight({ community, skill, onChooseStudio }: {
@@ -213,12 +213,13 @@ function CommunitySpotlight({ community, skill, onChooseStudio }: {
 
 const TemplateSpotlight = memo(function TemplateSpotlight({ item, onTry }: { item: GalleryTemplate; onTry: (prompt: string) => void }) {
   const { t } = useI18n(), { openLibrary } = useWorkspaceChrome();
+  const credit = item.authorName || item.author || item.brand;
   return <article className="om-featured-template"><Button variant="plain" className="om-featured-open" aria-label={t('Preview template {title}', { title: item.title })}
     onClick={event => { track('explore_featured', 'open_template', { template: item.id }); openLibrary(event.currentTarget, item); }}>
     <div className="om-featured-cover"><TemplatePoster key={item.id} template={item} eager brandedFallback /></div>
     <div className="om-featured-caption"><span className="om-feed-card-label">{t('Community template')}</span>
+      {credit && <small className="om-explore-credit">{credit}</small>}
       <strong>{item.title}<RemixIcon name="arrow-right-up-line" size={22} /></strong>
-      <small>{item.authorName || item.author || item.brand}</small>
     </div>
   </Button><TemplatePromptAction item={item} onTry={prompt => { track('explore_featured', 'try_prompt', { template: item.id }); onTry(prompt); }} /></article>;
 });
@@ -426,9 +427,6 @@ const CapabilityIndex = memo(function CapabilityIndex({ active, onModel, onNavig
       {footerSocialLinks.map(link => (
         <a key={link.label} href={link.href} target="_blank" rel="noopener noreferrer" lang="en">{link.label}</a>
       ))}
-      {locale === 'zh-CN' && (
-        <a href={feishu.href} target="_blank" rel="noopener noreferrer">{t('Feishu group')}</a>
-      )}
     </nav>
   </div>
   <div className="om-capability-legal">
@@ -544,6 +542,14 @@ function ExploreCollection({ community, firstPages, blackFridayHero, ...props }:
     const studio = findTechniqueStudio('game');
     if (studio) onChooseStudio(studio);
   }, [onChooseStudio, onOpenGameStudio]);
+  const openGameCommunity = useCallback(() => {
+    if (onOpenGameStudio) {
+      onOpenGameStudio(undefined, 'templates');
+      return;
+    }
+    const studio = findTechniqueStudio('game');
+    if (studio) onChooseStudio(studio);
+  }, [onChooseStudio, onOpenGameStudio]);
   const openGameInSuperAgent = useMemo(() => onBuildGameInSuperAgent
     ? () => {
         track('explore_featured', 'open_studio', { studio: 'game', navTarget: 'super_agent' });
@@ -574,10 +580,8 @@ function ExploreCollection({ community, firstPages, blackFridayHero, ...props }:
     </div>}
     {home && <>
       <ExploreGameTemplates onOpenGame={openGameStudio} />
-      {props.onStartScenario && props.onOpenScenarioHub && (
-        <ScenarioHighlights onStartScenario={props.onStartScenario} onOpenHub={props.onOpenScenarioHub} />
-      )}
-      <ClaudeStories onConnect={() => props.onMcp('claude')} onSkill={onSkill} onNavigate={onNavigate} onStartScenario={props.onStartScenario} />
+      <GameCommunityExploreSection onOpen={openGameCommunity} />
+      <ExploreFableGames onOpenGame={openGameStudio} onOpenCollection={props.onModelHub} />
     </>}
     {showModelStories && medium !== 'image' && <ModelCollection story={seedanceStory} gateway={gateway} onNavigate={onNavigate} onModel={props.onModel} />}
     {home && studioSection(findMediaStudio('design')!)}

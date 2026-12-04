@@ -12,25 +12,20 @@ import './publishTargets.css';
 interface Target { key: string; name: string; translate: boolean; src?: string; badge: string }
 
 /**
- * Where a finished game can be published, read from the Publish wizard's own lists so the tray never claims a
- * platform it cannot reach. Platforms sharing a mark (Douyin Mini Game and Douyin Interactive Space) show once.
+ * Where a finished game can be published, read directly from the Publish wizard's own lists so the tray directory
+ * matches the Publish tab's platform and playable ad network lists without silently dropping entries.
  */
 function storeTargets(): Target[] {
-  const seen = new Set<string>();
   const targets: Target[] = [{ key: 'opendesign', name: brand.website.name, translate: false, src: designSystemAsset(brand.loadingMark), badge: 'OD' }];
   for (const id of ENABLED_PUBLISH_PLATFORMS) {
     const platform = gamePublishPlatform(id);
     if (!platform) continue;
-    const mark = platform.icon ?? platform.badge;
-    if (seen.has(mark)) continue;
-    seen.add(mark);
     targets.push({ key: id, name: platform.name, translate: true, src: platform.icon && designSystemAsset(platformIcons[platform.icon]), badge: platform.badge });
   }
   return targets;
 }
 
-/** MRAID is a format several networks accept, not a network of its own. */
-const adTargets = (): Target[] => PLAYABLE_NETWORKS.filter(network => network.id !== 'mraid').map(network => ({
+const adTargets = (): Target[] => PLAYABLE_NETWORKS.map(network => ({
   key: network.id, name: network.short ?? network.name, translate: false, src: network.icon && designSystemAsset(platformIcons[network.icon]), badge: network.badge,
 }));
 

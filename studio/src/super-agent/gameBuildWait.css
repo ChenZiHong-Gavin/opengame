@@ -147,9 +147,20 @@
 }
 
 .om-sa-build-wait-banner-label {
+  display: inline-flex;
+  align-items: baseline;
   min-width: 0;
   overflow: hidden;
   font-variant-numeric: tabular-nums;
+  white-space: pre;
+}
+
+/* Only the game name truncates; the timer and the surrounding words always stay visible. */
+.om-sa-build-wait-banner-title {
+  flex: 0 1 auto;
+  min-width: 2em;
+  max-width: min(20em, 40vw);
+  overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -214,6 +225,11 @@
 }
 
 /* The strip keeps its message centred; dismiss sits at the far right edge. */
+/* Room for the dismiss button, so the centred message never runs underneath it on a narrow stage. */
+.om-sa-build-wait-banner:has(> .om-sa-build-wait-banner-close) {
+  padding-inline: calc(var(--motion-space-8) * 2 + 22px);
+}
+
 .om-sa-build-wait-banner .om-sa-build-wait-banner-close {
   position: absolute;
   top: 50%;

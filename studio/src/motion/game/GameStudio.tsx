@@ -49,13 +49,22 @@ import { isExternalEmbedRemixBlocked, useExternalPlayableGames } from './externa
 import { GameMasonry, interleavePortrait } from './GameMasonry';
 import { GameFeedStage } from './GameFeedStage';
 import { useGameFeedController, type FeedTransitionDirection } from './gameFeedEngine';
-import { bundledGames, communityGames, communityRemixPrompt, composeBrief, coverUrl, formatPlays, gameApi, gameSource, isIsolatedGameFrame, isTopEarningGame, storedInstruction, genreCovers, genreLabels, settingCovers, styleCovers, genrePlaceholders, isLocalOnly, playableUrl, rememberInstruction, settingLabels, styleLabels, TOP_EARNING_TAG } from './gameCatalog';
+import { bundledGames, communityGames, communityRemixPrompt, composeBrief, coverUrl, formatPlays, gameApi, gameSource, isIsolatedGameFrame, isTopEarningGame, storedInstruction, genreCovers, genreLabels, settingCovers, styleCovers, genrePlaceholders, isLocalOnly, playableUrl, rememberInstruction, settingLabels, styleLabels } from './gameCatalog';
 import { buildGameSearchCreatePrompt, popularGameSearchTopics, searchGamesWithFallback } from './gameSearch';
 import { GameSearchRecovery } from './GameSearchRecovery';
 import { gameStatusBadge } from './gameStatusBadge';
 import { buildGameContextTags, buildGameHiddenInstructions, buildGameUserPrompt, toGameArtifact, toGameCapabilityRef } from './gameSuperAgent';
 import { optionId as optionFilter } from '../reporting';
-import { reportGameAction, reportGameClick, reportGameCreate, reportGameDetailShown, reportGameHandoffShown, reportGameSearch } from './gameTracking';
+import {
+  GAME_SEARCH_SETTLE_MS,
+  isReportableGameSearchQuery,
+  reportGameAction,
+  reportGameClick,
+  reportGameCreate,
+  reportGameDetailShown,
+  reportGameHandoffShown,
+  reportGameSearch,
+} from './gameTracking';
 import { newTrackingId } from '../reporting';
 import '../monetization/monetizationGate.css';
 import '../sceneDiscovery.css';
@@ -548,17 +557,39 @@ export function GameStudio({
   // The user's own games, newest first, live in the side list like projects in the Motion editor.
   const mine = useMemo(() => games.filter(game => game.source === 'mine').sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)), [games]);
   const lastSearchKey = useRef('');
+  const searchTimerRef = useRef<number | null>(null);
+  const clearSearchTimer = () => {
+    if (searchTimerRef.current !== null) {
+      window.clearTimeout(searchTimerRef.current);
+      searchTimerRef.current = null;
+    }
+  };
+  const flushSettledSearch = () => {
+    if (searchComposingRef.current) return;
+    const trimmed = searchQuery.trim();
+    if (!isReportableGameSearchQuery(trimmed)) return;
+    const key = `${trimmed}\0${category}\0${visible.length}`;
+    if (key === lastSearchKey.current) return;
+    clearSearchTimer();
+    lastSearchKey.current = key;
+    reportGameSearch(newTrackingId(), trimmed, visible.length, category);
+  };
   useEffect(() => {
     if (searchComposing) return;
     const trimmed = searchQuery.trim();
-    if (!trimmed) { lastSearchKey.current = ''; return; }
+    if (!trimmed) {
+      lastSearchKey.current = '';
+      return;
+    }
+    if (!isReportableGameSearchQuery(trimmed)) return;
     const key = `${trimmed}\0${category}\0${visible.length}`;
     if (key === lastSearchKey.current) return;
-    const timer = window.setTimeout(() => {
+    searchTimerRef.current = window.setTimeout(() => {
+      searchTimerRef.current = null;
       lastSearchKey.current = key;
       reportGameSearch(newTrackingId(), trimmed, visible.length, category);
-    }, 400);
-    return () => window.clearTimeout(timer);
+    }, GAME_SEARCH_SETTLE_MS);
+    return clearSearchTimer;
   }, [searchQuery, searchComposing, category, visible.length]);
   const browsing = category === 'all' && !searchQuery.trim();
   const rows = [
@@ -566,7 +597,7 @@ export function GameStudio({
       { id: 'featured', title: t('Templates'), icon: 'gamepad-line', games: visible },
     ] : [{
       id: 'all',
-      title: category === 'all' ? t('All games') : category === 'portrait' ? t('Portrait games') : category === 'top-earning' ? TOP_EARNING_TAG : t('{genre} games', { genre: t(genreLabels[category]) }),
+      title: category === 'all' ? t('All games') : category === 'portrait' ? t('Portrait games') : category === 'top-earning' ? t('Top earning') : t('{genre} games', { genre: t(genreLabels[category]) }),
       icon: category === 'top-earning' ? 'sparkling-fill' : 'gamepad-line',
       games: visible,
     }]),
@@ -647,7 +678,7 @@ export function GameStudio({
             <Button variant="plain" role="tab" className="om-game-genre-chip" aria-selected={category === 'all'} onClick={() => { if (category !== 'all') reportGameClick('game_market', 'category_select', null, optionFilter('all')); setCategory('all'); }}>
               <RemixIcon name="layout-grid-line" size={15} />{t('All')}</Button>
             <Button variant="plain" role="tab" className="om-game-genre-chip om-game-genre-chip--featured" aria-selected={category === 'top-earning'} onClick={() => { if (category !== 'top-earning') reportGameClick('game_market', 'category_select', null, optionFilter('top-earning')); setCategory('top-earning'); }}>
-              <RemixIcon name="sparkling-fill" size={15} />{TOP_EARNING_TAG}</Button>
+              <RemixIcon name="sparkling-fill" size={15} />{t('Top earning')}</Button>
             {gameGenres.map(id => <Button key={id} variant="plain" role="tab" className="om-game-genre-chip" aria-selected={category === id} onClick={() => { if (category !== id) reportGameClick('game_market', 'category_select', null, optionFilter(id)); setCategory(id); }}>
               {genreCovers[id] && <img src={genreCovers[id]!} alt="" />}{t(genreLabels[id])}</Button>)}
             <Button variant="plain" role="tab" className="om-game-genre-chip" aria-selected={category === 'portrait'} onClick={() => { if (category !== 'portrait') reportGameClick('game_market', 'category_select', null, optionFilter('portrait')); setCategory('portrait'); }}><RemixIcon name="smartphone-line" size={15} />{t('Portrait')}</Button>
@@ -660,6 +691,16 @@ export function GameStudio({
                 placeholder={t('Search')}
                 aria-label={t('Search games')}
                 onFocus={() => reportGameClick('game_market', 'search_focus')}
+                onBlur={event => {
+                  const nextFocus = event.relatedTarget as Element | null;
+                  if (nextFocus?.closest('.om-game-search-clear')) return;
+                  flushSettledSearch();
+                }}
+                onKeyDown={event => {
+                  if (event.key === 'Enter' && !event.nativeEvent.isComposing && !searchComposingRef.current) {
+                    flushSettledSearch();
+                  }
+                }}
                 onCompositionStart={() => { searchComposingRef.current = true; setSearchComposing(true); }}
                 onCompositionEnd={event => commitSearchQuery(event.currentTarget.value)}
                 onChange={event => applySearchQuery(event.target.value)}
@@ -669,6 +710,7 @@ export function GameStudio({
                   variant="plain"
                   className="om-game-search-clear"
                   aria-label={t('Clear')}
+                  onMouseDown={event => event.preventDefault()}
                   onClick={() => commitSearchQuery('')}
                   icon={<RemixIcon name="close-line" size={12} />}
                 />
@@ -807,7 +849,7 @@ function GameTile({ game, coverAspectRatio, preview, locale, onOpen }: {
     <Button variant="plain" className="om-game-tile-cover" style={{ aspectRatio: coverAspectRatio }} onClick={onOpen} aria-label={label}>
       {cover ? <img src={cover} alt="" loading="lazy" decoding="async" /> : <span className="om-game-tile-placeholder">{title}</span>}
       {preview}
-      {topEarning && !status && !(game.external && !game.external.embeddable) && <span className="om-game-tag-featured"><RemixIcon name="sparkling-fill" size={12} />{TOP_EARNING_TAG}</span>}
+      {topEarning && !status && !(game.external && !game.external.embeddable) && <span className="om-game-tag-featured"><RemixIcon name="sparkling-fill" size={12} />{t('Top earning')}</span>}
       {game.orientation === 'portrait' && !game.multiplayer && <span className="om-game-badge"><RemixIcon name="smartphone-line" size={13} />{t('Portrait')}</span>}
       {status && <span className="om-game-status" data-tone={game.status}>{game.status === 'building' && <RemixIcon name="loader-4-line" size={13} />}{t(status)}</span>}
       {game.external && !game.external.embeddable && <span className="om-game-status"><RemixIcon name="external-link-line" size={13} />{t('External link')}</span>}
@@ -1044,7 +1086,7 @@ function GameProject({
     <header className="om-game-project-top">
       <IconButton ref={close} variant="ghost" className="motion-icon-button" aria-label={t('All games')} onClick={onClose} icon={<RemixIcon name="arrow-left-line" size={18} />} />
       <h1 className="om-subtitle">{gameTitle(game)}</h1>
-      {isTopEarningGame(game) && <span className="om-game-tag-pill"><RemixIcon name="sparkling-fill" size={13} />{TOP_EARNING_TAG}</span>}
+      {isTopEarningGame(game) && <span className="om-game-tag-pill"><RemixIcon name="sparkling-fill" size={13} />{t('Top earning')}</span>}
     </header>
     <aside className="om-game-project-side">
       <div className="om-game-project-body">
@@ -1072,6 +1114,7 @@ function GameProject({
             pageName="creative_studio"
             studioId="game"
             modality="all"
+            gameId={game.id}
             testId="game-detail-free-gate"
             iconSize={18}
             onManageSubscription={onManageSubscription}
@@ -1558,7 +1601,7 @@ function GameAuthModal({
                 type="button"
                 className="om-mg-secondary"
                 onClick={() => {
-                  setPendingAttribution('sign_in', request.hookId, entryId, { studioId: 'game' });
+                  setPendingAttribution('sign_in', request.hookId, entryId, { studioId: 'game', ...(safeGameId ? { gameId: safeGameId } : {}) });
                   reportEntitlementModalClick('creative_studio', 'start_sign_in', request.hookId, {
                     studio_id: 'game',
                     entry_id: entryId,

@@ -2345,6 +2345,201 @@ describe('ExecutionTimeline creator-first progressive disclosure', () => {
     // Same healKey (verify:validate) passing heals the earlier validation failure.
     expect(container.querySelector('.om-sa-work-pill[data-tone="danger"]')).toBeNull();
   });
+
+  it('renders Kernel v2 game build status, media wait, workflow guide details, and inline tuning cards identically to legacy tools', async () => {
+    const now = Date.now();
+    const runningChat: SuperAgentChat = {
+      id: 'chat-kernel-v2-running',
+      title: 'Orbital Dash',
+      intent: 'game',
+      engine: 'codex',
+      model: 'default',
+      permissionMode: 'auto',
+      state: 'running',
+      createdAt: now - 10_000,
+      updatedAt: now,
+      artifacts: [],
+      approvals: [],
+      turnActivity: {
+        phase: 'tool',
+        activeToolName: 'opendesign_verify',
+        startedAt: now - 8_000,
+        updatedAt: now,
+      },
+      messages: [
+        { id: 'u1', role: 'user', text: 'Build an orbital dash game', createdAt: now - 10_000 },
+        {
+          id: 't-wf',
+          role: 'tool',
+          text: 'opendesign_catalog',
+          createdAt: now - 9_000,
+          toolEvent: {
+            callId: 'c-wf',
+            tool: 'opendesign_catalog',
+            label: 'Read workflow guide',
+            status: 'completed',
+            category: 'mcp',
+            domain: 'game',
+            operation: 'workflows:get',
+            readOnly: true,
+            progressKey: 'catalog:workflows',
+            inputPreview: JSON.stringify({ kind: 'workflows', action: 'get', id: 'game/start' }),
+            startedAt: now - 9_000,
+            finishedAt: now - 8_800,
+          },
+        },
+        {
+          id: 't-wait',
+          role: 'tool',
+          text: 'opendesign_job_read',
+          createdAt: now - 7_000,
+          toolEvent: {
+            callId: 'c-wait',
+            tool: 'opendesign_job_read',
+            label: 'Waited for background jobs',
+            status: 'running',
+            category: 'mcp',
+            domain: 'media',
+            operation: 'wait_all',
+            readOnly: true,
+            progressKey: 'job_read:wait_all',
+            inputPreview: JSON.stringify({ action: 'wait_all', jobIds: ['job-1'] }),
+            startedAt: now - 7_000,
+          },
+        },
+      ],
+    };
+
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+
+    await act(async () => {
+      root!.render(
+        <I18nProvider initialLocale="en">
+          <ExecutionTimeline
+            chat={runningChat}
+            busy={true}
+            sending={false}
+            engineLabel="Codex"
+            onOpenArtifactId={vi.fn()}
+            onPreviewAttachment={vi.fn()}
+            onApprove={vi.fn()}
+            onCopyText={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+
+    // opendesign_job_read(wait_all) must show media wait status instead of collapsing into prep checks.
+    expect(container.textContent).toContain('Waiting for media generation…');
+
+    // Running opendesign_verify(playtest) must display the progressive playtest label.
+    const playtestRunningChat: SuperAgentChat = {
+      ...runningChat,
+      messages: [
+        runningChat.messages[0]!,
+        {
+          id: 't-playtest',
+          role: 'tool',
+          text: 'opendesign_verify',
+          createdAt: now - 4_000,
+          toolEvent: {
+            callId: 'c-playtest',
+            tool: 'opendesign_verify',
+            label: 'Playtested game in headless browser',
+            status: 'running',
+            category: 'mcp',
+            domain: 'game',
+            operation: 'playtest',
+            readOnly: true,
+            progressKey: 'verify:playtest',
+            inputPreview: JSON.stringify({ studio: 'game', projectId: 'g1', verifier: 'playtest' }),
+            startedAt: now - 4_000,
+          },
+        },
+      ],
+    };
+
+    await act(async () => {
+      root!.render(
+        <I18nProvider initialLocale="en">
+          <ExecutionTimeline
+            chat={playtestRunningChat}
+            busy={true}
+            sending={false}
+            engineLabel="Codex"
+            onOpenArtifactId={vi.fn()}
+            onPreviewAttachment={vi.fn()}
+            onApprove={vi.fn()}
+            onCopyText={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+
+    expect(container.textContent).toContain('Playtesting game…');
+
+    // Completed Kernel v2 tune call must render the inline live tuning card in the turn.
+    const tunedChat: SuperAgentChat = {
+      ...runningChat,
+      state: 'idle',
+      turnActivity: undefined,
+      messages: [
+        runningChat.messages[0]!,
+        {
+          id: 't-tune',
+          role: 'tool',
+          text: 'opendesign_studio_action',
+          createdAt: now - 2_000,
+          toolEvent: {
+            callId: 'c-tune',
+            tool: 'opendesign_studio_action',
+            label: 'Tuned game feel parameters',
+            status: 'completed',
+            category: 'mcp',
+            domain: 'game',
+            operation: 'tune:apply_draft',
+            readOnly: false,
+            progressKey: 'studio_action:tune',
+            inputPreview: JSON.stringify({ studio: 'game', projectId: 'g1', action: 'tune', params: { patch: { gravity: 960 } } }),
+            tuningCard: {
+              id: 'tune:g1:c-tune',
+              gameId: 'g1',
+              artifactId: 'game:g1',
+              action: 'apply_draft',
+              focusIds: ['gravity'],
+              previousValues: { gravity: 820 },
+              targetValues: { gravity: 960 },
+              note: 'Snappier fall',
+              appliedAt: now - 1_500,
+            },
+            startedAt: now - 2_000,
+            finishedAt: now - 1_500,
+          },
+        },
+      ],
+    };
+
+    await act(async () => {
+      root!.render(
+        <I18nProvider initialLocale="en">
+          <ExecutionTimeline
+            chat={tunedChat}
+            busy={false}
+            sending={false}
+            engineLabel="Codex"
+            onOpenArtifactId={vi.fn()}
+            onPreviewAttachment={vi.fn()}
+            onApprove={vi.fn()}
+            onCopyText={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+
+    expect(container.querySelector('.om-sa-tuning-cards')).toBeTruthy();
+  });
 });
 
 describe('failed turn recovery cards', () => {

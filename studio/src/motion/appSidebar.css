@@ -490,6 +490,8 @@
   min-height: 0;
   overflow: hidden;
   contain: layout style;
+  container-type: inline-size;
+  container-name: app-stage;
   background: var(--motion-bg);
 }
 
@@ -931,7 +933,7 @@
     pointer-events: auto;
   }
 
-  .om-app-sidebar .om-sa-chat-row:is(:hover, :has(> .om-sa-chat-more:is(:focus-visible, [data-popup-open]))) > .om-sa-chat-row-btn > :is(.om-sa-chat-status, .om-sa-chat-status-badge) {
+  .om-app-sidebar .om-sa-chat-row:is(:hover, :has(> .om-sa-chat-more:is(:focus-visible, [data-popup-open]))) .om-sa-chat-row-btn > :is(.om-sa-chat-status, .om-sa-chat-status-badge) {
     opacity: 0;
     pointer-events: none;
   }
@@ -1189,4 +1191,81 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* External MCP mirror origin pill and marks inside AppSidebar task rows */
+:root[data-motion-ui][data-motion-studio] .om-app-sidebar .om-sa-chat-row .om-badge.om-sa-external-mcp-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--motion-space-4);
+  padding: 2px var(--motion-space-6) 2px var(--motion-space-4);
+}
+
+:root[data-motion-ui][data-motion-studio] .om-sa-external-origin-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  color: var(--motion-muted);
+}
+
+:root[data-motion-ui][data-motion-studio] .om-sa-external-origin-mark[data-size='xs'] {
+  width: 13px;
+  height: 13px;
+}
+
+:root[data-motion-ui][data-motion-studio] .om-sa-external-origin-mark[data-size='xs'] .om-provider-avatar {
+  width: 13px;
+  height: 13px;
+  min-width: 13px;
+  min-height: 13px;
+  border: 0;
+  background: transparent;
+  border-radius: var(--motion-radius-xs);
+}
+
+:root[data-motion-ui][data-motion-studio] .om-sa-external-origin-mark[data-size='xs'] .om-provider-avatar img {
+  width: 12px;
+  height: 12px;
+}
+
+:root[data-motion-ui][data-motion-studio] .om-sa-external-origin-mark[data-size='sm'] {
+  width: 16px;
+  height: 16px;
+}
+
+:root[data-motion-ui][data-motion-studio] .om-sa-external-origin-mark[data-size='sm'] .om-provider-avatar {
+  width: 16px;
+  height: 16px;
+  min-width: 16px;
+  min-height: 16px;
+  border: 0;
+  border-radius: var(--motion-radius-xs);
+}
+
+:root[data-motion-ui][data-motion-studio] .om-sa-external-origin-mark[data-size='sm'] .om-provider-avatar img {
+  width: 14px;
+  height: 14px;
+}
+
+:root[data-motion-ui][data-motion-studio] .om-sa-external-origin-mark[data-size='md'] {
+  width: 32px;
+  height: 32px;
+  border-radius: var(--motion-radius-md);
+  background: var(--motion-panel);
+  color: var(--motion-text);
+}
+
+:root[data-motion-ui][data-motion-studio] .om-sa-external-origin-mark[data-size='md'] .om-provider-avatar {
+  width: 24px;
+  height: 24px;
+  min-width: 24px;
+  min-height: 24px;
+  border: 0;
+  border-radius: var(--motion-radius-sm);
+}
+
+:root[data-motion-ui][data-motion-studio] .om-sa-external-origin-mark[data-size='md'] .om-provider-avatar img {
+  width: 20px;
+  height: 20px;
 }

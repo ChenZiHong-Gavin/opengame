@@ -29,8 +29,8 @@ import { apiJson, boundedInvalidParam, classifyInvalidIssueReason, MAX_JSON_BYTE
 import {
   buildOpenDesignMediaRequest,
   cloudImageParameters,
+  fetchOpenDesignMediaModels,
   mediaSubmitHeaders,
-  OPEN_DESIGN_MEDIA_MODELS_PATH,
   parseOpenDesignMediaCatalog,
   productionApi,
   uploadInputs,
@@ -50,7 +50,7 @@ import { connectorAdvice, connectorRuntime, connectorVersion, ConnectorUnavailab
 const execute = promisify(execFile);
 const DEFAULT_PROFILE_READ_RETRY_DELAYS_MS = [25, 50, 100] as const;
 /** Bump whenever parsed media model fields change so upgraded installs refresh stale snapshots once automatically. */
-const ACCOUNT_MEDIA_CATALOG_SCHEMA_VERSION = 3;
+const ACCOUNT_MEDIA_CATALOG_SCHEMA_VERSION = 4;
 const DEFAULT_ACCOUNT_MEDIA_CATALOG_TTL_MS = 15 * 60_000;
 const ACCOUNT_MEDIA_CATALOG_FAILURE_COOLDOWN_MS = 60_000;
 
@@ -163,6 +163,8 @@ export type AccountAttribution = {
   studioId?: unknown;
   modality?: unknown;
   entryFrom?: unknown;
+  gameId?: unknown;
+  templateId?: unknown;
   hostContext?: HostContext;
 };
 export type MonetizationLinkOptions = {
@@ -192,6 +194,11 @@ const validEntryFrom = (value: unknown): ProviderSetupEntry | undefined =>
   typeof value === 'string' && (providerSetupEntries as readonly string[]).includes(value)
     ? value as ProviderSetupEntry
     : undefined;
+const gameIdPattern = /^[A-Za-z0-9_.-]{1,128}$/;
+const validGameId = (value: unknown): string | undefined =>
+  typeof value === 'string' && gameIdPattern.test(value) ? value : undefined;
+const validTemplateId = (value: unknown): string | undefined =>
+  typeof value === 'string' && gameIdPattern.test(value) ? value : undefined;
 export type OpenDesignWorkspacePrincipal = {
   workspaceId: string;
   workspaceName: string;
@@ -459,6 +466,8 @@ function consoleAttributionParams(entryId: string, attribution?: AccountAttribut
   const hookId = validHookId(attribution?.hookId) ?? 'settings_subscription';
   const studioId = validPlacementStudioId(attribution?.studioId) ?? 'settings';
   const modality = validModality(attribution?.modality) ?? 'all';
+  const gameId = validGameId(attribution?.gameId);
+  const templateId = validTemplateId(attribution?.templateId);
   return {
     billing: 'plan',
     od_origin: currentProductId(),
@@ -466,6 +475,8 @@ function consoleAttributionParams(entryId: string, attribution?: AccountAttribut
     od_entry_id: attributedEntryId(entryId),
     od_entry_at: new Date().toISOString(),
     od_placement_id: buildPlacementId('gui', 'studio', studioId, modality),
+    ...(gameId ? { game_id: gameId } : {}),
+    ...(templateId ? { template_id: templateId } : {}),
   };
 }
 
@@ -1465,10 +1476,10 @@ export class OpenDesignAccount {
       // Media discovery shares the exact same production access predicate as 3D (`controlAccess`) and media generation (`mediaAccess`).
       // Non-production/custom connector profiles do not advertise account media models that direct HTTP generation cannot submit.
       if (access) {
-        const media = await apiJson(
+        const media = await fetchOpenDesignMediaModels(
+          access.baseUrl,
+          access.key,
           this.options.fetcher ?? fetch,
-          `${access.baseUrl}${OPEN_DESIGN_MEDIA_MODELS_PATH}`,
-          { headers: { Authorization: `Bearer ${access.key}` } },
           { timeoutMs: 15_000, maxBytes: 16 * 1024 * 1024 },
         );
         if (!Array.isArray(media.models)) throw new Error('OpenDesign media catalogue is unavailable');
@@ -1592,11 +1603,11 @@ export class OpenDesignAccount {
         const billingAtStart = this.billing?.keyId === access.keyId
           ? { keyId: this.billing.keyId, plan: this.billing.plan.trim().toLowerCase() }
           : undefined;
-        const media = await apiJson(
+        const media = await fetchOpenDesignMediaModels(
+          access.baseUrl,
+          access.key,
           this.options.fetcher ?? fetch,
-          `${access.baseUrl}${OPEN_DESIGN_MEDIA_MODELS_PATH}`,
-          { headers: { Authorization: `Bearer ${access.key}` }, signal: this.closing.signal },
-          { timeoutMs: 8_000, maxBytes: 16 * 1024 * 1024 },
+          { signal: this.closing.signal, timeoutMs: 15_000, maxBytes: 16 * 1024 * 1024 },
         );
         if (!Array.isArray(media.models) || generation !== this.generation || this.closing.signal.aborted) return;
         const freshMedia: DirectoryModel[] = parseOpenDesignMediaCatalog(media.models, 'account').map(({ modality, ...rest }) => ({

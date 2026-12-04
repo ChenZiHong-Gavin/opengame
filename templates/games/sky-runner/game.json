@@ -23,5 +23,147 @@
       "controls": "左右拖动换道，躲障碍，三次碰撞结束"
     }
   },
-  "orientation": "portrait"
+  "orientation": "portrait",
+  "remix": {
+    "skins": [
+      {
+        "id": "original",
+        "name": "Neon city",
+        "thumb": "themes/original.webp",
+        "hero": "assets/02.webp",
+        "heroes": [
+          {
+            "id": "h0",
+            "name": "Neon skater",
+            "src": "heroes/h0.webp"
+          },
+          {
+            "id": "h1",
+            "name": "Robot rider",
+            "src": "heroes/h1.webp"
+          }
+        ]
+      },
+      {
+        "id": "jungle",
+        "name": "Jungle",
+        "thumb": "themes/jungle.webp",
+        "hero": "skins/jungle/assets/02.webp",
+        "heroes": [
+          {
+            "id": "h0",
+            "name": "Neon skater",
+            "src": "heroes/h0.webp"
+          },
+          {
+            "id": "h1",
+            "name": "Robot rider",
+            "src": "heroes/h1.webp"
+          }
+        ]
+      },
+      {
+        "id": "snow",
+        "name": "Snowfield",
+        "thumb": "themes/snow.webp",
+        "hero": "skins/snow/assets/02.webp",
+        "heroes": [
+          {
+            "id": "h0",
+            "name": "Neon skater",
+            "src": "heroes/h0.webp"
+          },
+          {
+            "id": "h1",
+            "name": "Robot rider",
+            "src": "heroes/h1.webp"
+          }
+        ]
+      },
+      {
+        "id": "candy",
+        "name": "Candy road",
+        "thumb": "themes/candy.webp",
+        "hero": "skins/candy/assets/02.webp",
+        "heroes": [
+          {
+            "id": "h0",
+            "name": "Neon skater",
+            "src": "heroes/h0.webp"
+          },
+          {
+            "id": "h1",
+            "name": "Robot rider",
+            "src": "heroes/h1.webp"
+          }
+        ]
+      }
+    ],
+    "params": [
+      {
+        "id": "time",
+        "label": "Round time",
+        "unit": "s",
+        "min": 30,
+        "max": 120,
+        "step": 5,
+        "default": 60
+      },
+      {
+        "id": "speed",
+        "label": "Run speed",
+        "unit": "×",
+        "min": 0.5,
+        "max": 2,
+        "step": 0.1,
+        "default": 1
+      },
+      {
+        "id": "lives",
+        "label": "Lives",
+        "unit": "",
+        "min": 1,
+        "max": 9,
+        "step": 1,
+        "default": 3
+      },
+      {
+        "id": "spawn",
+        "label": "Obstacle rate",
+        "unit": "×",
+        "min": 0.5,
+        "max": 2,
+        "step": 0.1,
+        "default": 1
+      }
+    ],
+    "heroAsset": "02",
+    "heroAi": {
+      "enabled": true,
+      "view": "rear"
+    },
+    "themeAi": {
+      "enabled": true,
+      "parts": [
+        {
+          "asset": "00",
+          "role": "scene",
+          "file": "assets/00.webp",
+          "width": 192,
+          "height": 192,
+          "fit": "cover",
+          "describe": "A seamless square tile of the scenery beside a running track that rushes toward the viewer; it repeats in both directions, so all four edges must continue each other"
+        },
+        {
+          "asset": "02",
+          "role": "hero",
+          "file": "assets/02.webp",
+          "width": 192,
+          "height": 192,
+          "view": "rear",
+          "describe": "The runner on a hoverboard, seen from behind, racing away into the screen"
+        }
+      ]
+    }
+  }
 }

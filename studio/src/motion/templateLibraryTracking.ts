@@ -8,6 +8,7 @@ import { isEditableTemplate, type GalleryTemplate } from '../../../shared/catalo
 import type { CopyMethod } from '../utils/clipboard';
 import type { MotionSkill } from './skillCatalog';
 import { skillCategoryId } from './pageTracking';
+import { rememberActiveTemplateAttribution } from './entitlementAttribution';
 import { optionId, send, slugField, searchKeyword } from './reporting';
 import type { AssetUploadReason } from './assetUploadError';
 
@@ -52,6 +53,8 @@ export function reportCardShown(template: Template, position: number, context: L
 }
 /** A gallery card or a related-template thumbnail was opened. */
 export function reportCardOpened(template: Template, placement: Extract<Placement, 'catalog' | 'related' | 'black_friday'>, position: number, context: ListContext, source?: Template, view?: DetailView) {
+  const tid = templateId(template).template_id;
+  if (tid) rememberActiveTemplateAttribution({ templateId: tid });
   send('ui_click', { ...studio, area: 'template_card', element: 'open_detail', ...templateId(template), ...resource(template), placement, position, ...list(context),
     ...(source ? slugField('source_template_id', source.id) : {}), ...(source ? detail(view) : {}) });
 }
@@ -86,11 +89,15 @@ export function reportDetailStep(template: Template | null, step: number, view: 
   send('ui_click', { ...studio, area: 'template_detail', element: step < 0 ? 'detail_previous' : 'detail_next', ...(template ? templateId(template) : {}), ...detail(view) });
 }
 export function reportDetailShown(template: Template, view: DetailView, position: number | undefined) {
+  const tid = templateId(template).template_id;
+  if (tid) rememberActiveTemplateAttribution({ templateId: tid });
   send('surface_view', { ...studio, area: 'template_detail', element: 'detail', ...templateId(template), ...resource(template), ...detail(view),
     placement: view.placement, ...(position ? { position } : {}) });
 }
 /** Open-and-edit or a recreate button. A click is intent only; the copy result and the project result say what happened. */
 export function reportUseClicked(template: Template, action: TemplateAction, view: ActionView | undefined, copyAttemptId?: string, operationId?: string) {
+  const tid = templateId(template).template_id;
+  if (tid) rememberActiveTemplateAttribution({ templateId: tid });
   send('ui_click', { ...studio, area: actionArea(view), element: 'start_use', ...templateId(template), ...resource(template), template_action: action,
     ...(copyAttemptId ? { copy_attempt_id: copyAttemptId } : {}), ...(operationId ? { operation_id: operationId } : {}), ...detail(view) });
 }

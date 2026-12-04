@@ -1,7 +1,7 @@
-import { gameHttp, attachGameRooms } from './game-projects.ts';
+import { gameHttp, attachGameRooms, gameProjectsFor } from './game-projects.ts';
 import { startLocalGamePreview } from './gateway/local-game-preview.ts';
 import type { ExportFailure } from './tracking/tool-fields.ts';
-import { toolFailureFields } from './tracking/tool-fields.ts';
+import { normalizeMcpCallerSurface, toolFailureFields } from './tracking/tool-fields.ts';
 import { transcriptsFor, closeTranscripts } from './gateway/transcription.ts';
 import { projectArchiveHttp } from './gateway/project-archive-http.ts';
 import { modelMetadata } from './gateway/model-metadata.ts';
@@ -408,7 +408,7 @@ async function invokePhase1WithTracking(
   store: WorkspaceStore,
   context: Service,
   originUrl: string,
-  data: { name: string; arguments?: any; trackingHost?: unknown; trackingContext?: string; channel?: unknown },
+  data: { name: string; arguments?: any; trackingHost?: unknown; trackingContext?: string; channel?: unknown; callerSurface?: unknown },
   emitUpgradeLinkResult = true,
 ) {
   if (!context.runtimeRoot) throw new Error('RUNTIME_NOT_READY');
@@ -417,6 +417,8 @@ async function invokePhase1WithTracking(
   const host = validHostContext(data.trackingHost) ? data.trackingHost : unknownHost;
   const channel: 'gui' | 'mcp' = data.channel === 'gui' ? 'gui' : 'mcp';
   const mcpChannel: 'mcp_stdio' | 'mcp_http' = data.channel === 'mcp_http' ? 'mcp_http' : 'mcp_stdio';
+  const callerSurface = normalizeMcpCallerSurface(data.callerSurface)
+    ?? (channel === 'gui' || host.mcp_client_name === 'openmotion_super_agent' ? 'studio_super_agent' : 'external_mcp');
   let result;
   try {
     result = isKernelToolName(data.name)
@@ -424,12 +426,14 @@ async function invokePhase1WithTracking(
           attributeEntry: Object.hasOwn(data, 'trackingHost'),
           channel,
           mcpChannel,
+          callerSurface,
           emitUpgradeLinkResult,
         })
       : await phase1.call(data.name, data.arguments ?? {}, host, {
           attributeEntry: Object.hasOwn(data, 'trackingHost'),
           channel,
           mcpChannel,
+          callerSurface,
           emitUpgradeLinkResult,
         });
   } finally {
@@ -461,6 +465,8 @@ async function accountAttribution(req: IncomingMessage) {
     studioId: body?.studioId,
     modality: body?.modality,
     entryFrom: body?.entryFrom,
+    gameId: body?.gameId,
+    templateId: body?.templateId,
     trackingContext: body?.trackingContext,
   };
 }
@@ -586,6 +592,7 @@ function ensurePhase1(store: WorkspaceStore, context: Service, origin: string) {
 const sideEffectingGet = [/^\/api\/settings\/account$/, /^\/api\/models$/, /^\/api\/models\/capabilities$/, /^\/api\/project\/status$/,
   /^\/api\/publish\/wechat\/(?:state|preview-image)\//,
   /^\/api\/brand-kits\/(?:catalog\/)?[^/]+\/(?:cover|favicon)$/,
+  /^\/api\/design\/(?:projects\/[^/]+\/)?exports\/[^/]+$/,
   /^\/api\/super-agent\/files$/,
   /^\/api\/super-agent\/file-content$/];
 
@@ -1017,9 +1024,17 @@ export async function handler(req: IncomingMessage, res: ServerResponse, store =
       const superAgent = superAgentConversations(store, context.tracking);
       if (url.pathname === '/api/super-agent/resources' && req.method === 'GET') {
         const modality = url.searchParams.get('modality');
+        const groupBy = url.searchParams.get('groupBy');
+        const rawTags = url.searchParams.get('tags');
+        const tags = rawTags
+          ? rawTags.split(',').map(tag => tag.trim()).filter(Boolean)
+          : undefined;
         return json(res, 200, await collectWorkspaceResources(store.workspaceStore ?? store, {
           kind: url.searchParams.get('kind') ?? undefined,
           query: url.searchParams.get('query') ?? undefined,
+          genre: url.searchParams.get('genre') ?? undefined,
+          ...(tags?.length ? { tags } : {}),
+          ...(groupBy === 'genre' || groupBy === 'kind' ? { groupBy } : {}),
           limit: url.searchParams.has('limit') ? Number(url.searchParams.get('limit')) : undefined,
           locale: url.searchParams.get('locale') ?? undefined,
           modality: modality === 'image' || modality === 'video' || modality === 'audio' ? modality : undefined,
@@ -1192,11 +1207,23 @@ export async function handler(req: IncomingMessage, res: ServerResponse, store =
         return json(res, 405, { error: 'Unsupported Super Agent preferences request' });
       }
       if (url.pathname === '/api/super-agent/chats') {
-        if (req.method === 'GET') return json(res, 200, { conversations: await superAgent.list(url.searchParams.get('gameId') ?? undefined) });
+        if (req.method === 'GET') {
+          const gameId = url.searchParams.get('gameId') ?? undefined;
+          if (gameId) return json(res, 200, { conversations: await superAgent.list(gameId) });
+          return json(res, 200, await superAgent.listWithExternal());
+        }
         if (req.method === 'POST') {
           const data = req.headers['content-type']?.includes('application/json') ? await input(req, 64 * 1024) : {};
           return json(res, 200, { conversation: await superAgent.create(data) });
         }
+      }
+      const saExternalDismiss = url.pathname.match(/^\/api\/super-agent\/external-tasks\/(game)\/([^/]+)\/dismiss$/);
+      if (saExternalDismiss) {
+        if (req.method !== 'POST') return json(res, 405, { error: 'Unsupported external task request' });
+        const projectId = decodeURIComponent(saExternalDismiss[2]);
+        const dismissed = await gameProjectsFor(store.directory, context.runtimeRoot).setSidebarHidden(projectId, true);
+        if (!dismissed) return json(res, 404, { error: 'External project not found' });
+        return json(res, 200, { dismissed: true });
       }
       const saBrowser = url.pathname.match(/^\/api\/super-agent\/chats\/([^/]+)\/browser\/([a-z0-9-]{1,80})(?:\/(events|command|resize|input|inspect|screenshot|console))?$/);
       const saPreviewBrowser = saBrowser ? null : url.pathname.match(/^\/api\/super-agent\/browser\/([a-z0-9-]{1,80})\/([a-z0-9-]{1,80})(?:\/(events|command|resize|input|inspect|screenshot|console))?$/);
@@ -1709,6 +1736,8 @@ export async function handler(req: IncomingMessage, res: ServerResponse, store =
           studioId: attribution.studioId,
           modality: attribution.modality,
           entryFrom: attribution.entryFrom,
+          gameId: attribution.gameId,
+          templateId: attribution.templateId,
           ...(hostContext ? { hostContext } : {}),
         }));
       }
@@ -1722,6 +1751,8 @@ export async function handler(req: IncomingMessage, res: ServerResponse, store =
           studioId: attribution.studioId,
           modality: attribution.modality,
           entryFrom: attribution.entryFrom,
+          gameId: attribution.gameId,
+          templateId: attribution.templateId,
         }));
       }
       return json(res, 404, { error: 'Settings endpoint not found' });

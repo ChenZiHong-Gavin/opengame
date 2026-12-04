@@ -21,7 +21,7 @@ import {
 import { setPendingAttribution, useCheckoutReturnRefresh } from './entitlementAttribution';
 import { reportHubClick } from './exploreTracking';
 import { GameMasonry } from './game/GameMasonry';
-import { coverUrl, isTopEarningGame, TOP_EARNING_TAG } from './game/gameCatalog';
+import { coverUrl, isTopEarningGame } from './game/gameCatalog';
 import { localizedGameDescription, localizedGameTitle } from './game/gameSuperAgent';
 import './fableSpotlight.css';
 import './game/gameStudio.css';
@@ -662,7 +662,7 @@ export function FableModelHubView({
                         {isTopEarning ? (
                           <span className="om-game-tag-featured">
                             <RemixIcon name="sparkling-fill" size={11} />
-                            <span>{TOP_EARNING_TAG}</span>
+                            <span>{t('Top earning')}</span>
                           </span>
                         ) : (
                           <span className="om-fable-game-corner-badge">

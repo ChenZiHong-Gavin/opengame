@@ -16,6 +16,7 @@ import { StudioRouterProvider } from '../router/createAppRouter';
 import { peekCachedGateway } from './gatewayClient';
 import { useMediaCatalog } from './useMediaCatalog';
 import { readWorkspacePage, unresolvedCreateSceneId } from './workspacePageRouting';
+import { installUpgradeIntentResume } from './upgradeIntent';
 
 const noPendingSaves = async () => {};
 const LazyArtifactViewer = lazyWithChunkReload(() =>
@@ -32,6 +33,8 @@ export async function resolveWorkspaceProject(id: string, signal: AbortSignal) {
 
 /** Resolve the native service before mounting any editor that could read or save files. */
 export function MotionApp() {
+  // An upgrade remembered across a sign-in finished elsewhere (header, Settings) opens the plans dialog once.
+  useEffect(() => { installUpgradeIntentResume(); }, []);
   const inRouter = useInRouterContext();
   if (!inRouter) {
     return (

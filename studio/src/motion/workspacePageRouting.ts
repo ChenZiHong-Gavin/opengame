@@ -107,7 +107,7 @@ export function readWorkspacePage(search: string, hash = '', pathname = '', capa
   const studio = landing ? sceneDestination(landing, null, model)
     : studioKind ? { ...studioDestination(studioKind, extendedSoundTab?.backingScene ?? sceneId, model, capabilities), ...(home ? { home: true as const } : {}), ...(isAudioTab ? { mediaTab: true as const } : {}) } : null;
   const specialty = studio ? null : collection ?? null;
-  const gameId = specialty?.id === 'game' ? query.get('game') || null : null;
+  const gameId = specialty?.id === 'game' ? (query.get('game') || query.get('id') || null) : null;
   const gameTemplates = specialty?.id === 'game' && !gameId && query.get('view') === 'templates';
   const community = exploreCommunities.find(item => item.id === query.get('community'))?.id ?? null;
   const medium = (['image', 'video', 'audio'] as const).find(value => value === query.get('medium')) ?? null;
@@ -162,7 +162,11 @@ export function workspacePageHref(
     isSpaRoute ? spaPathnameToSearch(originalPathname, url.search) : url.search,
   ).get('page');
   if (isSpaRoute) url.pathname = '/';
+  // `community=real` is not an Explore community: it switches the game Community tab to recorded counts only, for
+  // checking, and has to survive navigation (for example the root page redirecting to the game page).
+  const realCommunityCounts = url.searchParams.get('community') === 'real';
   for (const key of ['page', 'home', 'section', 'templates', 'host', 'setup', 'provider', 'template', 'skill', 'skillCategory', 'kit', 'community', 'medium', 'collection', 'hub', 'designProject', 'cinemaTemplate', 'scenario', 'run', 'step', 'mode', 'category']) url.searchParams.delete(key);
+  if (realCommunityCounts) url.searchParams.set('community', 'real');
   if (current.settings === 'mcp' || page.settings === 'mcp') url.searchParams.delete('example');
   if (currentSearchPage === 'api') url.searchParams.delete('tool');
   if (current.creators || page.creators) { url.searchParams.delete('view'); url.searchParams.delete('creator'); }
@@ -225,6 +229,7 @@ export function workspacePageHref(
   }
   if (current.specialty?.id === 'game' || page.specialty?.id === 'game') {
     url.searchParams.delete('game');
+    url.searchParams.delete('id');
     if (url.searchParams.get('view') === 'templates') url.searchParams.delete('view');
   }
   const inSettings = Boolean(page.settings) && page.settings !== 'brand-kit' && (page.settings !== 'mcp' || page.mcpInSettings);

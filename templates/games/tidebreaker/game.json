@@ -23,5 +23,140 @@
       "controls": "A / D 或左右方向键转向 · W 加速 · S 减速 · 空格跳浪 · 鼠标按住移动转向 · 触屏拖动或使用按钮 · P / Esc 暂停 · R 重开"
     }
   },
-  "orientation": "landscape"
+  "orientation": "landscape",
+  "remix": {
+    "skins": [
+      {
+        "id": "original",
+        "name": "Storm islands",
+        "thumb": "themes/original.webp",
+        "hero": "assets/speedboat.webp",
+        "heroes": [
+          {
+            "id": "h0",
+            "name": "Duck boat",
+            "src": "heroes/h0.webp"
+          },
+          {
+            "id": "h1",
+            "name": "Racing canoe",
+            "src": "heroes/h1.webp"
+          }
+        ]
+      },
+      {
+        "id": "ice",
+        "name": "Polar sea",
+        "thumb": "themes/ice.webp",
+        "hero": "skins/ice/assets/speedboat.webp",
+        "heroes": [
+          {
+            "id": "h0",
+            "name": "Duck boat",
+            "src": "heroes/h0.webp"
+          },
+          {
+            "id": "h1",
+            "name": "Racing canoe",
+            "src": "heroes/h1.webp"
+          }
+        ]
+      },
+      {
+        "id": "tropic",
+        "name": "Tropical lagoon",
+        "thumb": "themes/tropic.webp",
+        "hero": "skins/tropic/assets/speedboat.webp",
+        "heroes": [
+          {
+            "id": "h0",
+            "name": "Duck boat",
+            "src": "heroes/h0.webp"
+          },
+          {
+            "id": "h1",
+            "name": "Racing canoe",
+            "src": "heroes/h1.webp"
+          }
+        ]
+      },
+      {
+        "id": "sunset",
+        "name": "Sunset harbor",
+        "thumb": "themes/sunset.webp",
+        "hero": "skins/sunset/assets/speedboat.webp",
+        "heroes": [
+          {
+            "id": "h0",
+            "name": "Duck boat",
+            "src": "heroes/h0.webp"
+          },
+          {
+            "id": "h1",
+            "name": "Racing canoe",
+            "src": "heroes/h1.webp"
+          }
+        ]
+      }
+    ],
+    "params": [
+      {
+        "id": "time",
+        "label": "Time limit",
+        "unit": "s",
+        "min": 30,
+        "max": 120,
+        "step": 5,
+        "default": 65
+      },
+      {
+        "id": "speed",
+        "label": "Boat speed",
+        "unit": "×",
+        "min": 0.6,
+        "max": 2,
+        "step": 0.1,
+        "default": 1
+      },
+      {
+        "id": "steer",
+        "label": "Steering",
+        "unit": "×",
+        "min": 0.5,
+        "max": 2,
+        "step": 0.1,
+        "default": 1
+      }
+    ],
+    "heroAsset": "speedboat",
+    "heroNoun": "boat",
+    "heroAi": {
+      "enabled": true,
+      "view": "rear",
+      "subject": "vehicle"
+    },
+    "themeAi": {
+      "enabled": true,
+      "parts": [
+        {
+          "asset": "archipelago",
+          "role": "scene",
+          "file": "assets/archipelago.webp",
+          "width": 800,
+          "height": 450,
+          "describe": "A water course seen from above that a boat races across: open water with small islands and waves"
+        },
+        {
+          "asset": "speedboat",
+          "role": "hero",
+          "file": "assets/speedboat.webp",
+          "width": 248,
+          "height": 430,
+          "view": "top-down",
+          "subject": "vehicle",
+          "describe": "The fast boat the player steers, bow pointing up"
+        }
+      ]
+    }
+  }
 }

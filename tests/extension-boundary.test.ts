@@ -8,7 +8,17 @@ import { WorkspaceStore } from '../workspace.ts';
 
 test('default production preserves legacy calls while template reuse and video-to-template stay distinct routes inside openmotion-video', async () => {
   const sections = ['start', 'intake', 'templates', 'production', 'verification'];
-  const initial = await rpc({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} });
+  const prevKernel = process.env.OPENDESIGN_MCP_KERNEL;
+  const defaultInitial = await rpc({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} });
+  assert.match(defaultInitial.result.instructions, /opendesign:\/\/workflow\/<domain>\/start/);
+  process.env.OPENDESIGN_MCP_KERNEL = 'legacy';
+  let initial: any;
+  try {
+    initial = await rpc({ jsonrpc: '2.0', id: 2, method: 'initialize', params: {} });
+  } finally {
+    if (prevKernel === undefined) delete process.env.OPENDESIGN_MCP_KERNEL;
+    else process.env.OPENDESIGN_MCP_KERNEL = prevKernel;
+  }
   assert.match(initial.result.instructions, /motion:\/\/workflow\/production\/start/);
   assert.ok(initial.result.instructions.includes('openmotion-video'));
   assert.ok(initial.result.instructions.includes('video-to-template'));

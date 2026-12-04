@@ -8,7 +8,7 @@ import { useAccountSummary } from '../AccountSettings';
 import { formatBalance, planLabel, quotaShare } from '../BalanceEntry';
 import { BLACK_FRIDAY_CAMPAIGN, campaignPricingUrl, newCampaignEntryId, useBlackFridayActive } from '../campaignAttribution';
 import { routeUpgradeClick } from '../upgradeRouting';
-import { evaluateEntitlementRefresh, readAccountPlan } from '../entitlementAttribution';
+import { evaluateEntitlementRefresh, readAccountPlan, readActiveTemplateAttribution } from '../entitlementAttribution';
 import { gatewayRequest } from '../gatewayClient';
 import { reportEntitlementModalClick, reportEntitlementModalView, reportEntitlementRefresh } from '../pageTracking';
 import { notifyProvidersChanged } from '../useProviderDirectory';
@@ -297,11 +297,19 @@ export function MonetizationGateModal() {
   }
 
   function handleOpenPricing(event: MouseEvent<HTMLAnchorElement>) {
+    const activeTpl = readActiveTemplateAttribution();
     routeUpgradeClick(event, source, entryId, {
-      context: { studioId: gate?.studioId ?? 'unknown', modality: gate?.modality ?? 'all' },
+      context: {
+        studioId: gate?.studioId ?? 'unknown',
+        modality: gate?.modality ?? 'all',
+        ...(activeTpl?.gameId ? { gameId: activeTpl.gameId } : {}),
+        ...(activeTpl?.templateId ? { templateId: activeTpl.templateId } : {}),
+      },
       report: destination => reportEntitlementModalClick(pageName, 'open_pricing', hookId, {
         ...(gate?.studioId ? { studio_id: gate.studioId } : {}),
         ...(gate?.modality ? { modality: gate.modality } : {}),
+        ...(activeTpl?.gameId ? { game_id: activeTpl.gameId } : {}),
+        ...(activeTpl?.templateId ? { template_id: activeTpl.templateId } : {}),
         entry_id: entryId,
         destination,
         ...(campaign ? { campaign_id: BLACK_FRIDAY_CAMPAIGN } : {}),

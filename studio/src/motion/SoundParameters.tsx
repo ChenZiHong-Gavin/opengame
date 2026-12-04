@@ -286,7 +286,10 @@ export function SoundParameters({
   const renderDurationField = (field: GenerationOption) => {
     const current = valueOf(field);
     const currentNum = typeof current === 'number' ? current : undefined;
-    const presets = tabId === 'sfx' || field.key === 'duration_seconds' ? SFX_DURATION_PRESETS : DURATION_PRESETS;
+    const basePresets = tabId === 'sfx' || field.key === 'duration_seconds' ? SFX_DURATION_PRESETS : DURATION_PRESETS;
+    const presets = basePresets.filter(
+      seconds => (field.min === undefined || seconds >= field.min) && (field.max === undefined || seconds <= field.max),
+    );
     return (
       <div className="om-sound-param-field" key={field.key}>
         <div className="om-sound-param-head">

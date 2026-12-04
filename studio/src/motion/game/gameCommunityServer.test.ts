@@ -1,0 +1,177 @@
+// @vitest-environment happy-dom
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import {
+  bundledCommunityItems,
+  communityItems,
+  isDisplayableCommunityItem,
+  readFollowedCommunities,
+  readLikedCommunityItems,
+  replaceCommunityItems,
+  writeFollowedCommunities,
+  writeLikedCommunityItems,
+  type CommunityFeedItem,
+} from './gameCommunityFeedData';
+import {
+  COMMUNITY_FEED_ENDPOINT,
+  COMMUNITY_FOLLOWS_ENDPOINT,
+  communityServerLikes,
+  communityServerReactions,
+  communityServerReady,
+  communityServerSettled,
+  loadCommunityServer,
+  resetCommunityServerForTests,
+  saveFollow,
+  saveLike,
+  saveReaction,
+} from './gameCommunityServer';
+
+const [first, second] = bundledCommunityItems;
+const extra: CommunityFeedItem = { ...first, id: 'server-only-post', publishedAt: '2099-01-01' };
+type Call = { url: string; method: string; body?: unknown };
+let calls: Call[];
+
+/** A fake server keeping one reader's likes and follows, answering after an optional delay per request. */
+function fakeServer(initial: { liked?: string[]; follows?: { communities: string[]; topics: string[] }; items?: CommunityFeedItem[] } = {}) {
+  const server = {
+    liked: new Set(initial.liked ?? []),
+    follows: initial.follows ?? { communities: [] as string[], topics: [] as string[] },
+    items: initial.items ?? [first, second],
+    delays: [] as number[],
+    feedGate: null as Promise<void> | null,
+  };
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    const method = init?.method ?? 'GET';
+    const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+    calls.push({ url, method, body });
+    const delay = server.delays.shift();
+    if (method === 'GET' && url === COMMUNITY_FEED_ENDPOINT) {
+      const snapshot = { liked: [...server.liked], follows: structuredClone(server.follows) };
+      if (server.feedGate) await server.feedGate;
+      const recorded: Record<string, { likes: number; reactions: object }> = {};
+      for (const id of snapshot.liked) recorded[id] = { likes: 1, reactions: {} };
+      return new Response(JSON.stringify({ items: server.items, recorded, viewer: { liked: snapshot.liked, reactions: {}, follows: snapshot.follows } }));
+    }
+    const like = /\/community-feed\/([^/]+)\/like$/.exec(url);
+    if (method === 'PUT' && like) {
+      const id = decodeURIComponent(like[1]);
+      if (body.liked) server.liked.add(id); else server.liked.delete(id);
+      const answer = { itemId: id, liked: body.liked, likes: 500, recordedLikes: server.liked.has(id) ? 1 : 0 };
+      if (delay) await new Promise(resolve => setTimeout(resolve, delay));
+      return new Response(JSON.stringify(answer));
+    }
+    if (method === 'PUT' && url.endsWith('/reactions')) {
+      return new Response(JSON.stringify({ mine: [body.reaction], reactions: { love: 30, money: 44 }, recordedReactions: { love: 1, money: 4 } }));
+    }
+    if (method === 'PUT' && url === COMMUNITY_FOLLOWS_ENDPOINT) {
+      server.follows = body;
+      return new Response(JSON.stringify(body));
+    }
+    return new Response('{}', { status: 404 });
+  }));
+  return server;
+}
+
+beforeEach(() => {
+  calls = [];
+  localStorage.clear();
+  resetCommunityServerForTests();
+  replaceCommunityItems(bundledCommunityItems);
+});
+afterEach(() => { vi.unstubAllGlobals(); });
+
+it('switches to the server list and its recorded counts once it loads', async () => {
+  fakeServer({ items: [extra, first, second], liked: [first.id] });
+  expect(communityServerLikes(first.id)).toBeNull();
+  await loadCommunityServer();
+  expect(communityServerReady()).toBe(true);
+  expect(communityItems().map(item => item.id)).toEqual([extra.id, first.id, second.id]);
+  expect(communityServerLikes(first.id)).toBe(1);
+  expect(communityServerLikes(second.id)).toBe(0);
+});
+
+it('takes an empty list from the server as the list', async () => {
+  fakeServer({ items: [] });
+  await loadCommunityServer();
+  expect(communityItems()).toEqual([]);
+});
+
+it('keeps the bundled list and this browser alone when the server cannot answer', async () => {
+  vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status: 404 })));
+  writeLikedCommunityItems(new Set([first.id]));
+  await loadCommunityServer();
+  expect(communityServerReady()).toBe(false);
+  expect(communityItems().map(item => item.id)).toEqual(bundledCommunityItems.filter(isDisplayableCommunityItem).map(item => item.id));
+  expect(communityServerLikes(first.id)).toBeNull();
+  await saveLike(second.id, true);
+  expect(readLikedCommunityItems()).toEqual(new Set([first.id]));
+});
+
+it('uploads marks kept before the server existed once, then follows the server', async () => {
+  writeLikedCommunityItems(new Set([first.id]));
+  writeFollowedCommunities(new Set(['steam']));
+  const server = fakeServer({ liked: [second.id], follows: { communities: ['wechat'], topics: [] } });
+  await loadCommunityServer();
+  await communityServerSettled();
+  expect(readLikedCommunityItems()).toEqual(new Set([second.id, first.id]));
+  expect(server.liked).toEqual(new Set([second.id, first.id]));
+  expect(new Set(server.follows.communities)).toEqual(new Set(['wechat', 'steam']));
+
+  // Undone elsewhere: the server no longer has the like or the follow; a stale copy here must not bring them back.
+  server.liked.delete(first.id);
+  server.follows = { communities: ['wechat'], topics: [] };
+  writeLikedCommunityItems(new Set([first.id, second.id]));
+  writeFollowedCommunities(new Set(['wechat', 'steam']));
+  await loadCommunityServer({ force: true });
+  await communityServerSettled();
+  expect(server.liked).toEqual(new Set([second.id]));
+  expect(readLikedCommunityItems()).toEqual(new Set([second.id]));
+  expect(readFollowedCommunities()).toEqual(new Set(['wechat']));
+});
+
+it('replays a change made while the list was loading on top of the server state', async () => {
+  const server = fakeServer({ liked: [first.id] });
+  let open!: () => void;
+  server.feedGate = new Promise(resolve => { open = resolve; });
+  const loading = loadCommunityServer();
+  await Promise.resolve();
+  // The reader unlikes while the snapshot (which still says liked) is on its way.
+  writeLikedCommunityItems(new Set());
+  await saveLike(first.id, false);
+  open();
+  await loading;
+  await communityServerSettled();
+  expect(server.liked.has(first.id)).toBe(false);
+  expect(readLikedCommunityItems().has(first.id)).toBe(false);
+  expect(communityServerLikes(first.id)).toBe(0);
+});
+
+it('keeps the last change when answers would arrive out of order', async () => {
+  const server = fakeServer();
+  await loadCommunityServer();
+  server.delays.push(30, 0);
+  void saveLike(first.id, true);
+  void saveLike(first.id, false);
+  await communityServerSettled();
+  expect(server.liked.has(first.id)).toBe(false);
+  expect(communityServerLikes(first.id)).toBe(0);
+});
+
+it('loads the new reader marks when sign-in changes', async () => {
+  const server = fakeServer({ liked: [first.id] });
+  await loadCommunityServer();
+  expect(readLikedCommunityItems()).toEqual(new Set([first.id]));
+  server.liked = new Set([second.id]);
+  await loadCommunityServer({ force: true });
+  expect(readLikedCommunityItems()).toEqual(new Set([second.id]));
+  expect(communityServerLikes(first.id)).toBe(0);
+});
+
+it('moves reaction counts and follows through the server', async () => {
+  const server = fakeServer();
+  await loadCommunityServer();
+  await saveReaction(first.id, 'money', true);
+  expect(communityServerReactions(first.id)).toEqual({ love: 1, money: 4 });
+  writeFollowedCommunities(new Set(['roblox']));
+  await saveFollow('communities', 'roblox', true);
+  expect(server.follows).toEqual({ communities: ['roblox'], topics: [] });
+});

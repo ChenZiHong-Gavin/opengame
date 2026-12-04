@@ -19,10 +19,10 @@ import { readWorkflowResource, workflowResources } from '../shared/workflow.ts';
 
 const repoRoot = fileURLToPath(new URL('../', import.meta.url));
 
-test('MCP registry exposes 40 phase-1 tools including the 4 capability meta-tools, 14 game and 4 design tools and design workflow resources', async () => {
-  assert.equal(phase1Tools.length, 40);
+test('MCP registry exposes 43 phase-1 tools including the 4 capability meta-tools, 16 game and 5 design tools and design workflow resources', async () => {
+  assert.equal(phase1Tools.length, 43);
   const registry = createToolRegistry(phase1Tools, 'phase1');
-  assert.equal(registry.tools.length, 40);
+  assert.equal(registry.tools.length, 43);
   for (const name of DESIGN_TOOL_NAMES) {
     assert(registry.tools.some(t => t.name === name), `missing tool ${name}`);
   }
@@ -31,6 +31,7 @@ test('MCP registry exposes 40 phase-1 tools including the 4 capability meta-tool
   assert(resources.some(r => r.uri === 'openmotion://workflow/design/iterate'));
   const start = await readWorkflowResource('openmotion://workflow/design/start', os.tmpdir());
   assert(start.text.includes('openmotion_design_project'));
+  assert(start.text.includes('openmotion_design_verify'));
 });
 
 test('Phase1Service dispatches all 4 openmotion_design_* tools end-to-end', async () => {
@@ -124,7 +125,7 @@ test('stdio MCP subprocess runs all 4 openmotion_design_* tools and openmotion-d
 
     child = spawn(process.execPath, ['--experimental-strip-types', path.join(repoRoot, 'mcp.ts')], {
       cwd: repoRoot,
-      env: { ...process.env, MOTION_DATA_DIR: dir, PORT: String(port), OPENMOTION_TELEMETRY: '0' },
+      env: { ...process.env, MOTION_DATA_DIR: dir, PORT: String(port), OPENMOTION_TELEMETRY: '0', OPENDESIGN_MCP_KERNEL: 'legacy' },
       stdio: ['pipe', 'pipe', 'pipe'],
     });
     let stderr = '';
@@ -157,7 +158,7 @@ test('stdio MCP subprocess runs all 4 openmotion_design_* tools and openmotion-d
     assert.equal(init.serverInfo.version, pkgVersion);
 
     const listed = await send('tools/list');
-    assert.equal(listed.tools.length, 40);
+    assert.equal(listed.tools.length, 43);
     for (const name of DESIGN_TOOL_NAMES) assert.ok(listed.tools.some((tool: any) => tool.name === name), `missing ${name}`);
 
     const guide = await send('resources/read', { uri: 'openmotion://workflow/design/start' });
@@ -211,8 +212,16 @@ test('stdio MCP subprocess runs all 4 openmotion_design_* tools and openmotion-d
     assert.equal(restoredFile.content, readRes.content);
 
     const exported = await call('openmotion_design_project', { action: 'export', projectId: pid, format: 'open-design' });
-    assert.ok(exported.outputPath.endsWith('.zip'));
-    const reimported = await call('openmotion_design_project', { action: 'import', sourcePath: exported.outputPath });
+    assert.equal('outputPath' in exported, false, 'export tool response must omit raw host OS outputPath');
+    assert.ok(typeof exported.exportId === 'string' && exported.exportId.length > 0);
+    assert.ok(typeof exported.downloadUrl === 'string' && exported.downloadUrl.startsWith('/motion-api/design/projects/'));
+    assert.ok(exported.filename.endsWith('.zip'));
+    assert.ok(exported.sizeBytes > 0);
+    const downloaded = await fetch(new URL(exported.downloadUrl, origin));
+    assert.equal(downloaded.status, 200);
+    const downloadedZip = path.join(dir, 'downloaded-roundtrip.zip');
+    await writeFile(downloadedZip, Buffer.from(await downloaded.arrayBuffer()));
+    const reimported = await call('openmotion_design_project', { action: 'import', sourcePath: downloadedZip });
     assert.equal(reimported.projects.length, 1);
     assert.notEqual(reimported.projects[0].id, pid);
   } finally {

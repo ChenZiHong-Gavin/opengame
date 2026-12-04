@@ -550,7 +550,6 @@ export function buildMediaHiddenDirective({
       : null;
 
   const toolArgs: string[] = [
-    'action="generate"',
     `modality="${modality}"`,
     ...(effectiveModel?.mode && modality === 'audio' ? [`mode="${effectiveModel.mode}"`] : []),
     ...(modelId ? [`model="${modelId}"`] : []),
@@ -569,18 +568,18 @@ export function buildMediaHiddenDirective({
   if (hasInputImage && refLimit === 0) {
     constraints.push(`selected model ${modelId ?? ''} does not accept input image references; omit references or switch to a reference-capable model`);
   }
-  if (!modelId) constraints.push('inspect configured providers via openmotion_media_use first');
+  if (!modelId) constraints.push('inspect configured providers via opendesign_discover(target="providers") first');
 
   const prefix = modality === 'image'
     ? 'Design Studio Image mode'
     : modality === 'video'
       ? 'Super Agent AI Video mode'
       : 'Super Agent Audio mode';
-  const pollInstruction = 'keep calling openmotion_assets_use(action="status", jobId=...) sequentially until job.state reaches "completed" or "failed" (each status call automatically waits up to ~55s; NEVER call schedule, timers, or shell sleep, and NEVER end your turn while queued or running; video jobs can take 60-180s)';
+  const pollInstruction = 'keep calling opendesign_job_read(action="status", jobId=...) sequentially (or opendesign_job_read(action="wait_all", jobIds=[...]) for batches) until job.state reaches "completed" or "failed" (each status call automatically waits up to ~55s; NEVER call schedule, timers, or shell sleep, and NEVER end your turn while queued or running; video jobs can take 60-180s)';
 
   if (isPromptDelivery && modelId) {
-    return `${prefix} (model="${modelId}"): generate or refine the ${modality} asset via openmotion_assets_use(${toolArgs.join(', ')}) (honor parameters in the generation prompt when using prompt-delivery model ${modelId})${constraints.length ? ` (${constraints.join('; ')})` : ''}, ${pollInstruction}, inspect with read to iterate/optimize if needed, and present it in the Artifact Viewer via openmotion_present_artifact(kind="asset", assetId=..., versionId=...).`;
+    return `${prefix} (model="${modelId}"): generate or refine the ${modality} asset via opendesign_capability_run(${toolArgs.join(', ')}) (honor parameters in the generation prompt when using prompt-delivery model ${modelId})${constraints.length ? ` (${constraints.join('; ')})` : ''}, ${pollInstruction}, inspect with opendesign_asset_read(action="read", assetId=..., versionId=...) to iterate/optimize if needed, and present it in the Artifact Viewer via opendesign_present(target="artifact", assetId=..., versionId=...).`;
   }
 
-  return `${prefix}: generate and optimize the ${modality} asset via openmotion_assets_use(${toolArgs.join(', ')})${constraints.length ? ` (${constraints.join('; ')})` : ''}, ${pollInstruction}, inspect the result with openmotion_assets_use(action="read", assetId=..., versionId=...) so you can refine parameters/prompt if needed, and present the completed output in the Artifact Viewer via openmotion_present_artifact(kind="asset", assetId=..., versionId=...).`;
+  return `${prefix}: generate and optimize the ${modality} asset via opendesign_capability_run(${toolArgs.join(', ')})${constraints.length ? ` (${constraints.join('; ')})` : ''}, ${pollInstruction}, inspect the result with opendesign_asset_read(action="read", assetId=..., versionId=...) so you can refine parameters/prompt if needed, and present the completed output in the Artifact Viewer via opendesign_present(target="artifact", assetId=..., versionId=...).`;
 }

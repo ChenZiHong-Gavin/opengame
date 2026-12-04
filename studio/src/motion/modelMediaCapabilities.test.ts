@@ -106,7 +106,7 @@ describe('modelMediaCapabilities', () => {
       source: 'builtin',
     };
     expect(modelMediaCapabilities(speech, zh)).toEqual(['语音']);
-    expect(modelMediaCapabilities(music, zh)).toEqual(['音乐与音效']);
+    expect(modelMediaCapabilities(music, zh)).toEqual(['音乐与音效', '3–300s']);
     expect(modelMediaCapabilities(sfx, en)).toEqual(['Music & sound', '0.5–22s']);
   });
 

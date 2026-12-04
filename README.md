@@ -15,7 +15,6 @@
 <p align="center">
   <a href="https://go.open-design.ai/?utm_source=github&amp;utm_medium=referral&amp;utm_campaign=opengame&amp;utm_content=readme_en"><img src="docs/readme/badges/opendesign-go.svg" alt="OpenDesign Go model subscriptions" /></a>
   <a href="https://discord.com/invite/M7NnHS9gNa"><img src="docs/readme/badges/discord.svg" alt="Join the OpenGame Discord" /></a>
-  <a href="https://applink.feishu.cn/client/chat/chatter/add_by_link?link_token=b6cs46dc-acb2-48ed-941d-c45642ead841"><img src="docs/readme/badges/feishu.svg" alt="Join the OpenGame Feishu group" /></a>
   <a href="https://x.com/OpenDesignHQ"><img src="docs/readme/badges/x-opendesignhq.svg" alt="OpenDesign on X (@OpenDesignHQ)" /></a>
   <a href="https://x.com/OpenDesignDevs"><img src="docs/readme/badges/x-opendesigndevs.svg" alt="OpenDesign Developers on X (@OpenDesignDevs)" /></a>
   <a href="https://www.youtube.com/channel/UChtshixMhvtgBWzoD9R_Qfg"><img src="docs/readme/badges/youtube.svg" alt="OpenDesign on YouTube" /></a>
@@ -324,8 +323,8 @@ Turn playable prototypes into real revenue — whether through **TapTap**, **WeC
 
 | Stage | Available Today | Roadmap (In Progress) |
 | --- | --- | --- |
-| **Play & Local Catalog** | Publish straight to your local OpenGame Studio market (`openmotion_game_publish`) with play tracking, favorites, and 1-click Remix | **Top 100 Profitable Mini-Game Templates** curated by genre & revenue mechanics for instant remixing |
-| **Instant Web Share** | One-click static bundle & live web share link via OpenDesign Cloud (`openmotion_assets_use action="web_publish"`), rewriting local media URLs and compressing assets automatically | Custom domain & embeddable game widget cards |
+| **Play & Local Catalog** | Publish straight to your local OpenGame Studio market (`opendesign_publish target="local_market"`) with play tracking, favorites, and 1-click Remix | **Top 100 Profitable Mini-Game Templates** curated by genre & revenue mechanics for instant remixing |
+| **Instant Web Share** | One-click static bundle & live web share link via OpenDesign Cloud (`opendesign_publish target="cloud_web"`), rewriting local media URLs and compressing assets automatically | Custom domain & embeddable game widget cards |
 | **Mobile Playable Ads (9 Networks)** | Built-in **9:16 Playable Ad mode** (`playableAd: true`) + **9 ad-network tiles** directly in the Publish panel (**MRAID**, **AppLovin**, **Google Ads**, **Unity**, **Meta**, **TikTok / Pangle**, **Mintegral**, **Moloco**, **Liftoff**): pick a network, enter the store link, export spec-compliant single-file HTML or Zip packages with the right store CTA & size checks, plus direct console links for all 8 named ad networks (and MRAID specs for generic MRAID consoles) | Multi-network batch export & automated creative A/B variants |
 | **TapTap (Agent-Guided CLI)** | Click **TapTap** in the Publish panel to hand off to your Agent via the official **`@taptap/cli`** ([guide](skills/openmotion-game/references/taptap-h5-publish.md)): auto-installs CLI if missing → sends login link for user authorization → creates the game → builds & preflights the H5 zip (pauses to advise asset compression if export exceeds 64 MiB) → uploads & binds the main package → uploads 512×512 icon, 1920×1080 promo art & store metadata → shoots 3 native-orientation gameplay screenshots itself via one headless playtest (`1280×720` landscape or `720×1280` portrait) and offers to turn them into captioned store screenshots and 16:9 key art with the user's own Agent or OpenDesign image generation. Agreements, qualifications & final review submission stay with the user | Expanded review-readiness checks |
 | **Game Platforms & Mini-Games (8 Targets)** | Unified Game Publish panel with **8 game platforms** — automated packaging & preflight for **WeChat Mini Games** (3-step wizard with QR preview & upload), **TapTap** (H5 zip + Agent-guided via official CLI), **Xiaohongshu**, **Douyin Interactive Space**, and **itch.io**; guided DevTools/console flows for **Douyin Mini Games** and **QQ Mini Games**; and **Telegram** (publish the OpenDesign web link and attach it via BotFather) — alongside recorded MP4 gameplay trailers | Automated packaging & deeper Agent-guided publishing for Douyin Mini Games, QQ Mini Games, WeChat & global web portals (Poki, CrazyGames) |
@@ -389,7 +388,7 @@ Choose your agent to connect the local OpenGame MCP server and Skills:
 }
 ```
 
-> Keep `MOTION_DATA_DIR` outside the git checkout so your games, generated assets, and provider keys stay cleanly separated from repository updates. To use the unified 15-tool OpenDesign Kernel v2 (`opendesign_*`) from a source checkout (enabled by default in package-managed `openmotion setup`), add `"OPENDESIGN_MCP_KERNEL": "v2"` to `env` and install `--skill opendesign`. See the [full setup guide](docs/opengame-setup.md) and [architecture reference](docs/opengame-architecture.md).
+> Keep `MOTION_DATA_DIR` outside the git checkout so your games, generated assets, and provider keys stay cleanly separated from repository updates. Source checkouts default to the unified 15-tool **OpenDesign Kernel v2** (`opendesign_*`, matching `/mcp` and `openmotion setup`), while still accepting legacy `openmotion_*` calls server-side; set `"OPENDESIGN_MCP_KERNEL": "legacy"` in `env` only if an older client requires legacy tool names in `tools/list`. See the [full setup guide](docs/opengame-setup.md) and [architecture reference](docs/opengame-architecture.md).
 
 ### 12 Dedicated Game MCP Tools
 

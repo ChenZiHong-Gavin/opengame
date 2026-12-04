@@ -20,7 +20,8 @@ export type CatalogKind =
   | 'design_systems'
   | 'models_2d'
   | 'models_3d'
-  | 'workflows';
+  | 'workflows'
+  | 'community';
 
 export interface StudioScenarioSpec {
   readonly id: string;

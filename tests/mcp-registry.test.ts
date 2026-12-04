@@ -16,8 +16,8 @@ const target: string[] = phase1.tools;
 
 test('MCP-only discovery connects template recommendations to a project-free host presentation', () => fixture(async store => {
   const before = await store.get();
-  const initialized: any = await rpc({ jsonrpc: '2.0', id: 1, method: 'initialize' }, store);
-  const listed: any = await rpc({ jsonrpc: '2.0', id: 2, method: 'tools/list' }, store);
+  const initialized: any = await rpc({ jsonrpc: '2.0', id: 1, method: 'initialize' }, store, undefined, undefined, undefined, { kernelMode: 'legacy' });
+  const listed: any = await rpc({ jsonrpc: '2.0', id: 2, method: 'tools/list' }, store, undefined, undefined, undefined, { kernelMode: 'legacy' });
   // This policy must be discoverable before any optional Skill/resource is read.
   for (const guidance of [initialized.result.instructions,
     listed.result.tools.find((tool: any) => tool.name === 'openmotion_list_templates').description]) {
@@ -41,17 +41,17 @@ test('phase-one target is explicit, unique, and distinct from the legacy impleme
 test('one registry governs discovery and rejects hidden calls before the existing handler', () => fixture(async store => {
   // These definitions exercise the protocol gate, not phase-one business acceptance.
   const registry = createToolRegistry(target.map(name => ({ ...tools[0], name })), 'phase1');
-  const list: any = await rpc({ jsonrpc: '2.0', id: 1, method: 'tools/list' }, store, registry);
+  const list: any = await rpc({ jsonrpc: '2.0', id: 1, method: 'tools/list' }, store, registry, undefined, undefined, { kernelMode: 'legacy' });
   assert.deepEqual(list.result.tools.map((tool: any) => tool.name), target);
   const initial = await store.get();
   const call: any = await rpc({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: {
     name: 'openmotion_write_files', arguments: { expectedRevision: initial.revision, files: [{ path: 'notes.md', content: 'must not persist' }] },
-  } }, store, registry);
+  } }, store, registry, undefined, undefined, { kernelMode: 'legacy' });
   assert.equal(call.result.isError, true);
   assert.match(call.result.content[0].text, /MCP_TOOL_NOT_EXPOSED/);
   assert.deepEqual(await store.get(), initial);
   assert.equal(existsSync(path.join(store.projectDirectory, 'notes.md')), false);
-  const initialized: any = await rpc({ jsonrpc: '2.0', id: 3, method: 'initialize' }, store, registry);
+  const initialized: any = await rpc({ jsonrpc: '2.0', id: 3, method: 'initialize' }, store, registry, undefined, undefined, { kernelMode: 'legacy' });
   assert.equal(initialized.result.instructions, workflowEntryGuide + ' ' + templateDiscoveryGuide + ' ' + skillDiscoveryGuide + ' ' + phase1.instructions);
   assert.ok(!initialized.result.instructions.includes('openmotion_get_workflow'));
 }));

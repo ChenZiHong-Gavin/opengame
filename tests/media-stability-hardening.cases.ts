@@ -282,7 +282,7 @@ test('gateway.close() during active polling records failure_phase=interrupted an
 
   const fetcher = (async (input: any, init: any = {}) => {
     const url = String(input), method = (init.method ?? 'GET').toUpperCase();
-    if (url.endsWith('/api/v1/media/models?include_audio=true')) {
+    if (url.endsWith('/api/v1/media/models?include_audio=true&expand=schema')) {
       return Response.json({ models: [{ model: 'gpt-image-2.6-flare', kind: 'image', enabled: true, capabilities: {} }] });
     }
     if (method === 'POST' && url.endsWith('/api/v1/media/images/generations')) {
@@ -404,7 +404,7 @@ test('pre-queue local checks reject >450-char SFX prompts and music voice params
   let postCount = 0;
   const fetcher = (async (input: any, init: any = {}) => {
     const url = String(input), method = (init.method ?? 'GET').toUpperCase();
-    if (url.endsWith('/api/v1/media/models?include_audio=true')) {
+    if (url.endsWith('/api/v1/media/models?include_audio=true&expand=schema')) {
       return Response.json({
         models: [
           { model: 'elevenlabs-sound-v3', kind: 'audio_sound_effects', enabled: true, capabilities: {} },
@@ -462,7 +462,7 @@ test('idempotent submitting POST retries once on pre-response network drop with 
   let accountPostAttempts = 0;
   const accountFetcher = (async (input: any, init: any = {}) => {
     const url = String(input), method = (init.method ?? 'GET').toUpperCase();
-    if (url.endsWith('/api/v1/media/models?include_audio=true')) {
+    if (url.endsWith('/api/v1/media/models?include_audio=true&expand=schema')) {
       return Response.json({ models: [{ model: 'gpt-image-2.6-flare', kind: 'image', enabled: true, capabilities: {} }] });
     }
     if (method === 'POST' && url.endsWith('/api/v1/media/images/generations')) {
@@ -517,7 +517,7 @@ test('idempotent submitting POST retries once on pre-response network drop with 
   let cloudPostAttempts = 0;
   const cloudFetcher = (async (input: any, init: any = {}) => {
     const url = String(input), method = (init.method ?? 'GET').toUpperCase();
-    if (url.endsWith('/api/v1/media/models?include_audio=true')) {
+    if (url.endsWith('/api/v1/media/models?include_audio=true&expand=schema')) {
       return Response.json({ models: [{ model: 'gpt-image-2.6-flare', kind: 'image', enabled: true, capabilities: {} }] });
     }
     if (method === 'POST' && url.endsWith('/api/v1/media/images/generations')) {
@@ -821,7 +821,7 @@ test('account postMedia retries mid-body terminated stream drop with same Idempo
   let postAttempts = 0;
   const fetcher = (async (input: any, init: any = {}) => {
     const url = String(input), method = (init.method ?? 'GET').toUpperCase();
-    if (url.endsWith('/api/v1/media/models?include_audio=true')) {
+    if (url.endsWith('/api/v1/media/models?include_audio=true&expand=schema')) {
       return Response.json({
         models: [
           { model: 'gpt-image-2.6-flare', kind: 'image', enabled: true, capabilities: {} },
@@ -902,7 +902,7 @@ test('account sign-out between queue and precheck attributes failure as AUTH_REJ
   const { tracking, events } = fakeTracker();
   const fetcher = (async (input: any) => {
     const url = String(input);
-    if (url.endsWith('/api/v1/media/models?include_audio=true')) {
+    if (url.endsWith('/api/v1/media/models?include_audio=true&expand=schema')) {
       return Response.json({ models: [{ model: 'gpt-image-2.6-flare', kind: 'image', enabled: true, capabilities: {} }] });
     }
     throw new Error(`Unexpected fetch ${url}`);
@@ -942,7 +942,7 @@ test('account HTTP 400 invalid_request distinguishes model_unavailable (evicting
   let mode: 'unavailable' | 'edits_unsupported' = 'unavailable';
   const fetcher = (async (input: any, init: any = {}) => {
     const url = String(input);
-    if (url.endsWith('/api/v1/media/models?include_audio=true')) {
+    if (url.endsWith('/api/v1/media/models?include_audio=true&expand=schema')) {
       return Response.json({
         models: [
           { model: 'magi-2', kind: 'video', enabled: true, capabilities: { durations: [4, 5], resolutions: ['1080p'] } },

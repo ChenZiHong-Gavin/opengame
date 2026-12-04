@@ -30,6 +30,7 @@ import {
   formatAttachmentBytes,
   isPlayableAdArtifact,
   safeBrowserTabId,
+  type SuperAgentActionCard,
   type SuperAgentArtifact,
   type SuperAgentArtifactKind,
   type SuperAgentResourceAttachment,
@@ -72,10 +73,12 @@ import {
 } from '../motion/game/gameAudioPref';
 import { getExternalPlayableGameById, isExternalEmbedRemixBlocked, useExternalPlayableGames } from '../motion/game/externalPlayableGames';
 import { GameFeedStage } from '../motion/game/GameFeedStage';
-import { reportGameAction, reportGameClick, reportGameDetailShown } from '../motion/game/gameTracking';
+import { reportGameAction, reportGameClick, reportGameDetailShown, type LeaderboardOrigin } from '../motion/game/gameTracking';
 import { GameBuildWaitStage } from './GameBuildWait';
 import { useAccountSummary } from '../motion/AccountSettings';
 import { getMotionSignedIn } from '../motion/trackingContext';
+import { GameRemixHost, type GameRemixOverrides } from './GameRemixHost';
+import { remixTemplateFor } from '../motion/game/gameSkins';
 import type { FeedTransitionDirection } from '../motion/game/gameFeedEngine';
 import { GAME_EDIT_STEPS, type GameEditProgress, isMultiplayerGameArtifact, isPlayableGameCopy } from '../motion/game/gameSuperAgent';
 import { diagnosticsActive, recordBrowserDiagnostic } from '../motion/diagnostics';
@@ -280,11 +283,12 @@ function useInspectableCodeFiles({
   revisionKey: string;
   requestedFile?: { path: string; seq: number } | null;
   loadErrorFallback: string;
-  loadFiles: () => Promise<{ preferred: string; files: string[] }>;
+  loadFiles: () => Promise<{ preferred: string; files: string[]; totalFiles?: number }>;
   readFile: (path: string) => Promise<string>;
 }) {
   const { t } = useI18n();
   const [files, setFiles] = useState<string[]>([]);
+  const [totalFiles, setTotalFiles] = useState<number | undefined>(undefined);
   const [selectedFile, setSelectedFile] = useState<string>(defaultPath);
   const [fileContent, setFileContent] = useState<string>('');
   const [loadingCode, setLoadingCode] = useState(false);
@@ -304,9 +308,10 @@ function useInspectableCodeFiles({
     setLoadingCode(true);
     setCodeError(null);
     void loadFilesRef.current()
-      .then(({ preferred, files: nextFiles }) => {
+      .then(({ preferred, files: nextFiles, totalFiles: nextTotal }) => {
         if (cancelled) return;
         setFiles(nextFiles);
+        setTotalFiles(typeof nextTotal === 'number' ? nextTotal : undefined);
         const requestedMatch = matchRequestedCodeFile(nextFiles, requestedRef.current);
         const resolved = requestedMatch
           ?? (nextFiles.includes(selectedRef.current) ? selectedRef.current : preferred);
@@ -355,7 +360,7 @@ function useInspectableCodeFiles({
     };
   }, [enabled, sourceKey, selectedFile, revisionKey, t]);
 
-  return { files, selectedFile, setSelectedFile, fileContent, loadingCode, codeError };
+  return { files, totalFiles, selectedFile, setSelectedFile, fileContent, loadingCode, codeError };
 }
 
 type CodeFileMeta = {
@@ -428,6 +433,7 @@ function ProjectPreviewCodeView({
   mode,
   viewport,
   files,
+  totalFiles,
   selectedFile,
   onSelectFile,
   fileContent,
@@ -454,6 +460,7 @@ function ProjectPreviewCodeView({
   mode: 'preview' | 'code';
   viewport: DesignViewportId;
   files: string[];
+  totalFiles?: number;
   selectedFile: string;
   onSelectFile: (path: string) => void;
   fileContent: string;
@@ -568,8 +575,16 @@ function ProjectPreviewCodeView({
         {sidebarOpen && (
           <aside className="om-sa-code-sidebar" role="tablist" aria-label={t('Project files')}>
             <div className="om-sa-code-sidebar-head">
-              <span>{t('Files')}</span>
-              <small>{files.length}</small>
+              <span>{t('Code files')}</span>
+              <small
+                title={
+                  totalFiles && totalFiles > files.length
+                    ? t('{shown} code files of {total} project files', { shown: files.length, total: totalFiles })
+                    : undefined
+                }
+              >
+                {totalFiles && totalFiles > files.length ? `${files.length}/${totalFiles}` : files.length}
+              </small>
             </div>
             {grouped.rootFiles.map(filePath => {
               const meta = codeFileMeta(filePath);
@@ -1086,6 +1101,7 @@ export interface GameFeedPaneBridge {
   onPreviousGame: () => void;
   onSurpriseMe: () => void;
   onGameUpdated?: (game: GameCard) => void;
+  leaderboardOrigin?: LeaderboardOrigin | null;
 }
 
 function matchCurrentFeedGame(artifact: SuperAgentArtifact, game?: GameCard | null) {
@@ -1101,6 +1117,7 @@ type GameArtifactMeta = {
   shareStats?: GameCard['shareStats'];
   status?: GameCard['status'];
   createdAt?: string;
+  updatedAt?: string;
   coverUrl?: string;
 };
 
@@ -1290,6 +1307,7 @@ function GameProjectArtifactView({
         shareStats: instantMeta.shareStats,
         status: instantMeta.status,
         createdAt: instantMeta.createdAt,
+        updatedAt: instantMeta.updatedAt,
         coverUrl: resolvePublishCoverUrl(instantMeta),
       });
     }
@@ -1311,6 +1329,7 @@ function GameProjectArtifactView({
           shareStats: found?.shareStats,
           status: found?.status,
           createdAt: found?.createdAt,
+          updatedAt: found?.updatedAt,
           coverUrl: resolvePublishCoverUrl(found),
         });
       })
@@ -1467,12 +1486,13 @@ function GameProjectArtifactView({
       const res = await fetch(`/motion-api/games/${encodeURIComponent(projectId)}/files`);
       if (!res.ok) throw new Error(t('Could not load game files'));
       const data = (await res.json()) as { files?: Array<{ path: string; bytes?: number }> };
-      const codeFiles = (data.files ?? []).map(item => item.path).filter(isInspectableGameFile);
+      const allFiles = data.files ?? [];
+      const codeFiles = allFiles.map(item => item.path).filter(isInspectableGameFile);
       const preferred =
         ['index.html', 'game.js', 'main.js', 'logic.js'].find(candidate => codeFiles.includes(candidate))
         ?? codeFiles[0]
         ?? '';
-      return { preferred, files: codeFiles };
+      return { preferred, files: codeFiles, totalFiles: allFiles.length };
     },
     readFile: async filePath => {
       const encoded = filePath.split('/').map(encodeURIComponent).join('/');
@@ -1662,7 +1682,14 @@ function GameProjectArtifactView({
         onNext={feed.onNextGame}
         onReplay={onFeedReplay ?? (() => {})}
         onRemix={onFeedRemix ? (area => {
-          reportGameClick(area === 'game_news' ? 'game_news' : 'game_detail', 'remix_game', game);
+          reportGameClick(
+            area === 'game_news' ? 'game_news' : 'game_detail',
+            'remix_game',
+            game,
+            gameFeed?.leaderboardOrigin
+              ? { leaderboard_id: gameFeed.leaderboardOrigin.id, leaderboard_data: gameFeed.leaderboardOrigin.data }
+              : {},
+          );
           onFeedRemix();
         }) : undefined}
         onShare={onFeedShare}
@@ -1786,6 +1813,7 @@ function GameProjectArtifactView({
       mode={effectiveMode}
       viewport={viewport}
       files={code.files}
+      totalFiles={code.totalFiles}
       selectedFile={code.selectedFile}
       onSelectFile={code.setSelectedFile}
       fileContent={code.fileContent}
@@ -2105,8 +2133,16 @@ function WorkspaceFileArtifactView({
     setMdViewMode('preview');
   }, [relPath, artifact.rootKey]);
 
+  const isDirectDownloadArtifact = Boolean(artifact.downloadUrl && !artifact.rootKey);
+
   useEffect(() => {
     let cancelled = false;
+    if (isDirectDownloadArtifact) {
+      setData(null);
+      setError(null);
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     setError(null);
     setCopied(false);
@@ -2136,7 +2172,7 @@ function WorkspaceFileArtifactView({
     return () => {
       cancelled = true;
     };
-  }, [chatId, workingDir, artifact.rootKey, relPath, uploadId, reloadKey, retryCount, t]);
+  }, [chatId, workingDir, artifact.rootKey, relPath, uploadId, reloadKey, retryCount, t, isDirectDownloadArtifact]);
 
   const meta = useMemo(() => codeFileMeta(data?.path || relPath), [data?.path, relPath]);
   const isMarkdown = /\.(?:md|markdown|mdx)$/i.test(data?.path || relPath) || data?.mimeType === 'text/markdown';
@@ -2407,11 +2443,13 @@ export function ArtifactBrowserPane({
   onClosePane,
   onAttachArtifact,
   onUseGameInAgent,
+  onSendGamePrompt,
   pendingDeployArtifactId,
   onConsumeDeployRequest,
   pendingCodeFile,
   onConsumePendingCodeFile,
   onOpenAccountSettings,
+  onOpenActionCardSettings,
   onAttachBrowserAnnotation,
   onNotify,
   onOpenInDesignStudio,
@@ -2449,12 +2487,16 @@ export function ArtifactBrowserPane({
   onToggleExpand: () => void;
   onClosePane: () => void;
   onAttachArtifact: (artifact: SuperAgentArtifact) => void;
-  onUseGameInAgent?: (artifact: SuperAgentArtifact) => void;
+  onUseGameInAgent?: (artifact: SuperAgentArtifact, overrides?: GameRemixOverrides) => void | Promise<GameCard | null | void>;
+  /** Sends a ready-made edit request about the game on screen straight to the Agent. */
+  onSendGamePrompt?: (artifact: SuperAgentArtifact, prompt: string) => Promise<boolean>;
   pendingDeployArtifactId?: string | null;
   onConsumeDeployRequest?: () => void;
   pendingCodeFile?: { artifactId: string; filePath: string; seq: number } | null;
   onConsumePendingCodeFile?: () => void;
   onOpenAccountSettings?: () => void;
+  /** Opens the settings a Super Agent account card points at (account or Model providers). */
+  onOpenActionCardSettings?: (card: SuperAgentActionCard, target: 'account' | 'api_key') => void;
   onAttachBrowserAnnotation?: (attachment: SuperAgentResourceAttachment, sendImmediately?: boolean) => void;
   onNotify?: (message: string, tone?: 'info' | 'error') => void;
   onOpenInDesignStudio: (projectId: string) => void;
@@ -3370,7 +3412,9 @@ export function ArtifactBrowserPane({
     </Tooltip>
   ) : null;
 
-  const remixButtonNode = !hasTrialActionRail && toolbarGameAction && activeArtifact ? (
+  // A template with prebuilt looks keeps one remix button: the panel's, which carries the chosen look and numbers.
+  const remixPanelOwnsRemix = isGameTrial && Boolean(remixTemplateFor(activeGameProjectId));
+  const remixButtonNode = !hasTrialActionRail && toolbarGameAction && activeArtifact && !remixPanelOwnsRemix ? (
     <Tooltip label={t('Remix')}>
       <Button
         variant="plain"
@@ -3475,6 +3519,7 @@ export function ArtifactBrowserPane({
     source: gameMeta?.source,
     status: gameMeta?.status,
     createdAt: gameMeta?.createdAt,
+    updatedAt: gameMeta?.updatedAt,
     chatRunning: Boolean(chatRunning),
     alreadyShared: liveSharePlays !== undefined,
     shareAvailable: !isGameTrial && viewMode === 'preview' && !publishPanelOpen
@@ -4784,6 +4829,24 @@ export function ArtifactBrowserPane({
             onOpenFilePath={onOpenFilePath}
           />
         ) : activeArtifact.kind === 'game-project' && (activeArtifact.projectId || activeArtifact.url) ? (
+          <GameRemixHost
+            artifact={activeArtifact}
+            isTrial={isGameTrial}
+            previewing={isGameTrial || viewMode === 'preview'}
+            annotating={supportsAnnotate && annotateActive}
+            templateGame={isGameTrial ? bundledMatch : undefined}
+            templateCatalog={bundledGames}
+            orientation={gameMeta?.orientation ?? bundledMatch?.orientation}
+            canRemix={Boolean(toolbarGameAction)}
+            reloadKey={reloadKey}
+            feedRail={hasTrialActionRail}
+            audio={{ muted: gameAudioMuted, volume: gameAudioVolume }}
+            onMakeMine={toolbarGameAction ? overrides => toolbarGameAction(activeArtifact, overrides) : undefined}
+            onSendPrompt={onSendGamePrompt ? prompt => onSendGamePrompt(activeArtifact, prompt) : undefined}
+            onShare={() => viewerRef.current?.querySelector<HTMLButtonElement>('.om-sa-share-trigger')?.click()}
+            onSignIn={onOpenAccountSettings}
+            onOpenCardSettings={onOpenActionCardSettings}
+          >
           <GameProjectArtifactView
             artifact={activeArtifact}
             bundledMatch={bundledMatch}
@@ -4837,6 +4900,7 @@ export function ArtifactBrowserPane({
             audioVolume={gameAudioVolume}
             onChangeAudioPref={applyGameAudioPref}
           />
+          </GameRemixHost>
         ) : activeArtifact.kind === 'web' && activeArtifact.url ? (
           (() => {
             const activeWebChatId = localPreviewArtifactIds?.has(activeArtifact.id) ? null : chatId;

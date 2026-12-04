@@ -92,7 +92,9 @@ rig.update(dt, optionalAimOverlayOrNull);                // persistent Quaternio
 
 ## 3. Screen-Dominance 3D Asset Budget
 
-Check live capability discovery (`openmotion_capability_discover` `modality:"3d"`) first, then allocate 3D budget strictly by **Screen-Dominance × Gameplay-Focus**:
+Check live capability discovery (`openmotion_capability_discover` `action: "describe"` on `3d-asset`) first to inspect each active 3D model's server-published `operations` and `parameters` schema, then allocate 3D budget strictly by **Screen-Dominance × Gameplay-Focus**:
+
+- **Schema-driven polygon, PBR & GLB discipline (applies to every 3D model):** OpenGame's Three.js runtime (`GLTFLoader` + `HumanoidRigController.js`) imports binary **`.glb`** only and targets `<= 150k` total scene triangles. Whenever a 3D model's schema exposes polygon-count or PBR parameters (such as `face_count` / `face_limit`, `enable_pbr` / `pbr`) or defaults to industrial high-poly counts, explicitly pass browser-safe polygon budgets (`~10k–30k` faces, or chain a `retopology`/`decimate` pass via `parameters.original_model_task_id`) and enable PBR textures. For animated humanoids, pick a GLB-producing rig/retarget route (not an FBX-only rig endpoint).
 
 - **P0 — Focal Interactive Subjects (first priority):** Near-camera player hero/vehicle, primary boss/rival, and signature handheld weapon. Never spend 3D calls on corner/background ornaments while P0 actors remain primitive stacks. Tag targets in `design/assets.csv` with `priority` (`P0-focal` / `P1-instanced`) and `reuse_count`.
 - **P1 — Reusable Primary-Sightline Landmarks (1–2 instanced props):** High-reuse foreground props (`reuse_count >= 2`, e.g., braziers, pillars, gates, turrets) placed via clones or `InstancedMesh`.

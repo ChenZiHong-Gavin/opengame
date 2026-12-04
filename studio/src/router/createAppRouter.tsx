@@ -33,10 +33,10 @@ function handleFor(id: WorkspaceRouteId): AppRouteHandle {
  * through the unified App Shell layout while attaching route metadata via `handle`.
  */
 export function createAppRouteObjects(shellElement: ReactNode): RouteObject[] {
-  const leaf = (path: string, id: WorkspaceRouteId): RouteObject => ({
+  const leaf = (path: string, id: WorkspaceRouteId, element: ReactNode = null): RouteObject => ({
     path,
     handle: handleFor(id),
-    element: null,
+    element,
   });
 
   return [
@@ -60,12 +60,12 @@ export function createAppRouteObjects(shellElement: ReactNode): RouteObject[] {
         leaf('sound/:tab', 'studio'),
         leaf('audio', 'studio'),
         leaf('audio/:tab', 'studio'),
-        leaf('studios/game', 'game'),
+        leaf('studios/game', 'game', <LegacyQueryRedirect />),
         leaf('studios/:studioId', 'skills'),
         leaf('studios/:studioId/:scene', 'studio'),
         leaf('scenarios', 'scenarios'),
         leaf('scenarios/:id', 'scenario'),
-        leaf('game', 'game'),
+        leaf('game', 'game', <LegacyQueryRedirect />),
         leaf('skills', 'skills'),
         leaf('skills/:id', 'skills'),
         leaf('model-hub', 'model-hub'),

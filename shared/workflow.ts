@@ -130,6 +130,7 @@ export const workflowRegistry = {
       review: 'skills/openmotion-game/references/review-rubric.md',
       wechat: 'skills/openmotion-game/references/wechat-minigame-port.md',
       taptap: 'skills/openmotion-game/references/taptap-h5-publish.md',
+      remake: 'skills/openmotion-game/references/game-original-remake.md',
     },
   },
   design: {
@@ -174,6 +175,7 @@ const LEGACY_TO_KERNEL_V2_TOOLS: Readonly<Record<string, KernelV2ToolReplacement
   openmotion_game_update_meta: { bare: 'opendesign_project_write', label: 'opendesign_project_write(action="update_meta", studio="game")' },
   openmotion_game_set_status: { bare: 'opendesign_project_write', label: 'opendesign_project_write(action="set_status", studio="game")' },
   openmotion_game_validate: { bare: 'opendesign_verify', label: 'opendesign_verify(studio="game", verifier="validate")' },
+  openmotion_game_compliance_audit: { bare: 'opendesign_verify', label: 'opendesign_verify(studio="game", verifier="compliance")' },
   openmotion_game_simulate: { bare: 'opendesign_verify', label: 'opendesign_verify(studio="game", verifier="simulate")' },
   openmotion_game_playtest: { bare: 'opendesign_verify', label: 'opendesign_verify(studio="game", verifier="playtest")' },
   openmotion_game_capture_cover: { bare: 'opendesign_studio_action', label: 'opendesign_studio_action(studio="game", action="capture_cover")' },
@@ -181,11 +183,13 @@ const LEGACY_TO_KERNEL_V2_TOOLS: Readonly<Record<string, KernelV2ToolReplacement
   openmotion_game_tune: { bare: 'opendesign_studio_action', label: 'opendesign_studio_action(studio="game", action="tune")' },
   openmotion_game_publish: { bare: 'opendesign_publish', label: 'opendesign_publish(target="local_market", action="publish", studio="game")' },
   openmotion_game_wechat: { bare: 'opendesign_publish', label: 'opendesign_publish(target="wechat_minigame", action="status", studio="game")' },
+  openmotion_game_community: { bare: 'opendesign_catalog', label: 'opendesign_catalog(kind="community", action="search")' },
   // Design Studio
   openmotion_design_catalog: { bare: 'opendesign_catalog', label: 'opendesign_catalog(studio="design")' },
   openmotion_design_project: { bare: 'opendesign_project_read', label: 'opendesign_project_read / opendesign_project_write / opendesign_studio_action (studio="design")' },
   openmotion_design_edit: { bare: 'opendesign_file_write', label: 'opendesign_file_read / opendesign_file_write (studio="design")' },
   openmotion_design_comments: { bare: 'opendesign_studio_action', label: 'opendesign_studio_action(studio="design", action="comments")' },
+  openmotion_design_verify: { bare: 'opendesign_verify', label: 'opendesign_verify(studio="design", verifier="verify")' },
   // Motion Studio
   openmotion_create_project: { bare: 'opendesign_project_write', label: 'opendesign_project_write(action="create", studio="motion")' },
   openmotion_get_project: { bare: 'opendesign_project_read', label: 'opendesign_project_read(studio="motion")' },
@@ -250,6 +254,7 @@ function resolveContextualKernelV2Label(tool: string, before: string, after: str
     if (/\bweb_publish\b/.test(after.slice(0, 80))) return 'opendesign_publish(target="cloud_web", action="publish")';
     if (/\btranscript\b/.test(after.slice(0, 80))) return 'opendesign_studio_action(studio="motion", action="captions")';
     if (/\bimport_to_project\b/.test(after.slice(0, 80))) return 'opendesign_file_write(action="import_asset", studio="motion"|"game"|"design")';
+    if (/action\s*[=:]\s*"(?:status|wait_all)"/.test(after.slice(0, 80))) return 'opendesign_job_read';
     if (/action\s*[=:]\s*"(?:get|read|list)"/.test(after.slice(0, 80))) return 'opendesign_asset_read';
     if (/\bgenerate\b/i.test(before.slice(-80)) || /\bgenerate\b/i.test(after.slice(0, 80)) || /codex:image-generation|submit through/i.test(before.slice(-80))) {
       return 'opendesign_capability_run';
@@ -408,12 +413,20 @@ export function adaptWorkflowForOpendesignKernel(content: string): string {
     'opendesign_job_write(action="$1"',
   );
   adapted = adapted.replace(
+    /\bopenmotion_assets_use\(\s*action\s*[:=]\s*"wait_all"\s*(,\s*)?/g,
+    (_m, comma) => `opendesign_job_read(action="wait_all"${comma ? ', ' : ''}`,
+  );
+  adapted = adapted.replace(
+    /\bopenmotion_job_manage\(\s*action\s*[:=]\s*"wait_all"\s*(,\s*)?/g,
+    (_m, comma) => `opendesign_job_read(action="wait_all"${comma ? ', ' : ''}`,
+  );
+  adapted = adapted.replace(
     /\bopenmotion_capability_discover\(\s*/g,
     'opendesign_discover(target="capabilities", ',
   );
   adapted = adapted.replace(
-    /\bopenmotion_media_use\(\s*action:\s*"inspect"\s*,\s*/g,
-    'opendesign_discover(target="providers", ',
+    /\bopenmotion_media_use\(\s*action\s*[:=]\s*"inspect"\s*(,\s*)?/g,
+    (_m, comma) => `opendesign_discover(target="providers"${comma ? ', ' : ''}`,
   );
   // Media jobs guide: strip legacy action discriminators on opendesign_capability_run and obsolete openmotion_assets fallback prose.
   adapted = adapted.replace(

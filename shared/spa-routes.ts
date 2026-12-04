@@ -173,6 +173,11 @@ export function spaPathnameToSearch(pathname: string, search = ''): string {
         break;
       case 'studios':
         query.set('page', second || 'studios');
+        if (second === 'game') {
+          const legacyGameId = query.get('id');
+          if (!query.has('game') && legacyGameId) query.set('game', legacyGameId);
+          query.delete('id');
+        }
         if (second && third && !query.has('scene')) query.set('scene', third);
         else if (second === 'sound' && !third && !query.has('scene') && !query.has('home')) query.set('home', '1');
         break;
@@ -184,9 +189,13 @@ export function spaPathnameToSearch(pathname: string, search = ''): string {
           query.set('page', 'scenarios');
         }
         break;
-      case 'game':
+      case 'game': {
         query.set('page', 'game');
+        const legacyGameId = query.get('id');
+        if (!query.has('game') && legacyGameId) query.set('game', legacyGameId);
+        query.delete('id');
         break;
+      }
       case 'skills':
         query.set('page', 'skills');
         if (second && !query.has('skill')) query.set('skill', second);

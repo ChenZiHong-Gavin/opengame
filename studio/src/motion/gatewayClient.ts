@@ -64,7 +64,17 @@ export async function gatewayRequest<T>(path: string, method = 'GET', body?: unk
     }
   }
   const data = await response.json();
-  if (!response.ok) throw Object.assign(new Error(data.error || 'Model gateway request failed'), data.applied === false ? { applied: false } : {});
+  if (!response.ok) {
+    // Keep the HTTP status and the service's error code so callers can tell a billing or concurrency refusal
+    // from a generic failure without matching English message text.
+    const code = typeof data?.code === 'string' && /^[a-z0-9_.-]{1,64}$/i.test(data.code) ? data.code : undefined;
+    throw Object.assign(
+      new Error(data?.error || 'Model gateway request failed'),
+      { status: response.status },
+      code ? { code } : {},
+      data?.applied === false ? { applied: false } : {},
+    );
+  }
   return data as T;
 }
 

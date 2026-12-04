@@ -83,7 +83,7 @@ test('local adapters share one runtime, launch outside its cwd and preserve prev
       const child = spawnSync(config.command, config.args, { cwd: tmpdir(), env: { ...process.env, ...config.env }, encoding: 'utf8', timeout: 10_000,
         input: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }) + '\n' });
       assert.equal(child.status, 0, child.stderr);
-      assert.ok(JSON.parse(child.stdout).result.tools.some(tool => tool.name === 'openmotion_export_request'));
+      assert.ok(JSON.parse(child.stdout).result.tools.some(tool => tool.name === 'opendesign_studio_action'));
 
       assert.deepEqual((await (await import('node:fs/promises')).readdir(path.join(plugin, 'skills'))).sort(), [...packagedSkills].sort());
     }

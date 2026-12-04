@@ -9,6 +9,8 @@ import { communityGames, coverUrl } from '../game/gameCatalog';
 /** Canonical route slug and attribution id for the Fable 5.2 curated showcase hub. */
 export const FABLE_5_2_HUB_ID = 'fable-5-2' as const;
 
+const FABLE_5_2_PATTERN = /fable[\s._/-]*5[.\s_-]2(?!\d|\.\d)/i;
+
 /**
  * Curated embeddable community creations made with Claude Fable 5.2.
  * All entries come from the verified CC0 `awesome-fable-5.2` catalog and existing
@@ -80,11 +82,13 @@ export const FABLE_CATEGORY_LABELS: Readonly<Record<FableCategoryId, string>> = 
 };
 
 /** Resolve curated Fable 5.2 playable games in showcase display order. */
-export function getFableCollectionGames(): GameCard[] {
+export function getFableCollectionGames({ requireModelLabel = false } = {}): GameCard[] {
   const byId = new Map(communityGames.map(game => [game.id, game]));
   return FABLE_5_2_GAME_IDS
     .map(id => byId.get(id))
-    .filter((game): game is GameCard => Boolean(game?.external?.embeddable));
+    .filter((game): game is GameCard => Boolean(
+      game?.external?.embeddable && (!requireModelLabel || FABLE_5_2_PATTERN.test(game.external.model ?? '')),
+    ));
 }
 
 /** Resolve cover images and optional hosted MP4 previews for the stacked collection preview deck. */
@@ -133,7 +137,6 @@ export interface FableAgentSelectionMatch {
   exactFable: boolean;
 }
 
-const FABLE_5_2_PATTERN = /fable[\s._/-]*5[.\s_-]2(?!\d|\.\d)/i;
 const FABLE_FAMILY_PATTERN = /\bfable\b|claude-fable/i;
 const FABLE_ENGINE_PRIORITY: readonly SuperAgentEngine[] = ['claude', 'antigravity', 'openclaude', 'opencode', 'cursor-agent', 'codex'];
 const FABLE_BYOK_PROVIDER_IDS = ['anthropic', 'claude-code', 'openrouter'] as const;

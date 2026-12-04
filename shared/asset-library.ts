@@ -150,13 +150,20 @@ export function parseLibraryAssetRef(raw: string, allowedOrigin?: string): Parse
 export type AssetReadContent = { type: 'text'; text: string } | { type: 'image' | 'audio'; mimeType: string; data: string };
 export type AssetReadBatchItem = {
   index: number; assetId: string; versionId: string; name: string; modality: 'image';
-  width?: number; height?: number; mimeType: string; bytes: number;
+  width?: number; height?: number; mimeType: string; bytes: number; filePath?: string;
+};
+export type AssetReadPreview = {
+  mimeType: string; bytes: number; width?: number; height?: number;
+  timestamp?: number; start?: number; duration?: number; previewPath?: string;
 };
 export type AssetReadResult = {
   assetId?: string; versionId?: string; modality: AssetModality; version?: AssetVersion;
+  filePath?: string;
+  previewPath?: string;
+  warnings?: string[];
   items?: AssetReadBatchItem[];
   grid?: { cols: number; rows: number; cellSize: number };
-  previews: { mimeType: string; bytes: number; width?: number; height?: number; timestamp?: number; start?: number; duration?: number }[];
+  previews: AssetReadPreview[];
   content: AssetReadContent[];
 };
 /** Media belongs in native content, never duplicated in JSON metadata or persisted chat messages. */

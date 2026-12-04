@@ -1,4 +1,5 @@
-import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
+import { createHash, randomUUID } from 'node:crypto';
+import { copyFile, mkdir, mkdtemp, readFile, rename, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { execute, pluginRoot } from '../hyperframes.ts';
 import { verificationBinaries } from '../scripts/verify-export.ts';
@@ -7,7 +8,7 @@ import type { AssetLibrary } from './asset-library.ts';
 import { probeLibraryMedia } from './asset-probe.ts';
 
 const maxPreviewBytes = 4 * 1024 * 1024, maxReadBytes = 8 * 1024 * 1024;
-const defaultMaxEdge = 1024, minMaxEdge = 128, maxBatchItems = 12;
+const defaultMaxEdge = 1024, minMaxEdge = 128, maxBatchItems = 12, maxVideoFrames = 4;
 
 type ReadInput = {
   assetId?: string;
@@ -19,24 +20,87 @@ type ReadInput = {
   maxEdge?: number;
 };
 
-function parseMaxEdge(value: unknown, modality: string): number {
-  if (value === undefined) return defaultMaxEdge;
-  if (modality === 'audio') throw new Error('INVALID_ARGUMENT: maxEdge is image/video-only');
+function parseMaxEdge(value: unknown, modality: string): { maxEdge: number; warning?: string } {
+  if (value === undefined) return { maxEdge: defaultMaxEdge };
+  if (modality === 'audio') {
+    return {
+      maxEdge: defaultMaxEdge,
+      warning: `Ignored maxEdge=${String(value)} on audio asset (image/video-only parameter).`,
+    };
+  }
   if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < minMaxEdge || value > defaultMaxEdge) {
     throw new Error(`INVALID_ARGUMENT: maxEdge must be an integer between ${minMaxEdge} and ${defaultMaxEdge}`);
   }
-  return value;
+  return { maxEdge: value };
+}
+
+function uniformSampleTimestamps(timestamps: number[], maxCount = maxVideoFrames): { sampled: number[]; warning?: string } {
+  if (timestamps.length <= maxCount) return { sampled: timestamps };
+  const sampled: number[] = [];
+  for (let i = 0; i < maxCount; i += 1) {
+    const idx = Math.round((i * (timestamps.length - 1)) / (maxCount - 1));
+    sampled.push(timestamps[idx]);
+  }
+  return {
+    sampled,
+    warning: `Sampled ${sampled.length} of ${timestamps.length} requested video timestamps (${sampled.join(', ')}s); at most ${maxCount} frames are decoded per read.`,
+  };
+}
+
+function previewHash(value: unknown): string {
+  return createHash('sha256').update(JSON.stringify(value)).digest('hex').slice(0, 16);
+}
+
+async function persistPreviewFile(library: AssetLibrary, filename: string, sourceFile: string): Promise<string> {
+  const previewDir = await library.store.safePath('previews', library.root);
+  await mkdir(previewDir, { recursive: true, mode: 0o700 });
+  const target = await library.store.safePath(`previews/${filename}`, library.root);
+  const temp = `${target}.${randomUUID()}.tmp`;
+  try {
+    await copyFile(sourceFile, temp);
+    await rename(temp, target);
+    return target;
+  } finally {
+    await rm(temp, { force: true }).catch(() => {});
+  }
+}
+
+async function compositeVideoContactSheet(frameFiles: string[], outputFile: string, sheetMaxEdge: number): Promise<boolean> {
+  if (frameFiles.length < 2) return false;
+  const cols = frameFiles.length <= 2 ? frameFiles.length : 2;
+  const rows = Math.ceil(frameFiles.length / cols);
+  const gridMax = Math.max(cols, rows);
+  const pad = 4, margin = 4;
+  const cell = Math.max(64, Math.floor((sheetMaxEdge - margin * 2 - pad * (gridMax - 1)) / gridMax));
+
+  const args: string[] = ['-v', 'error', '-nostdin'];
+  const filters: string[] = [];
+  for (const [i, file] of frameFiles.entries()) {
+    args.push('-i', file);
+    filters.push(
+      `color=c=0x1e1e22:s=${cell}x${cell}:r=1:d=1[bg${i}]`,
+      `[${i}:v]format=rgba,scale=w=${cell}:h=${cell}:force_original_aspect_ratio=decrease[fg${i}]`,
+      `[bg${i}][fg${i}]overlay=(W-w)/2:(H-h)/2:shortest=1,setpts=PTS-STARTPTS[c${i}]`,
+    );
+  }
+  const inputs = frameFiles.map((_, i) => `[c${i}]`).join('');
+  filters.push(`${inputs}concat=n=${frameFiles.length}:v=1:a=0,tile=${cols}x${rows}:padding=${pad}:margin=${margin}:color=0x26262a[out]`);
+  args.push('-filter_complex', filters.join(';'), '-map', '[out]', '-frames:v', '1', '-fs', String(maxPreviewBytes), '-y', outputFile);
+  const command = await execute(verificationBinaries().ffmpeg, args, pluginRoot, 30_000);
+  if (command.code) return false;
+  const info = await stat(outputFile).catch(() => null);
+  return Boolean(info?.isFile() && info.size > 0 && info.size <= maxPreviewBytes);
 }
 
 async function readImageContactSheet(library: AssetLibrary, items: AssetReference[], rawMaxEdge: unknown): Promise<AssetReadResult> {
   if (!Array.isArray(items) || !items.length || items.length > maxBatchItems) {
     throw new Error(`INVALID_ARGUMENT: items must select 1–${maxBatchItems} pinned image versions`);
   }
-  const sheetMaxEdge = parseMaxEdge(rawMaxEdge, 'image');
+  const { maxEdge: sheetMaxEdge } = parseMaxEdge(rawMaxEdge, 'image');
   const preparedFiles: string[] = [];
   let directory: string | undefined;
   try {
-    const resolved: { assetName: string; assetId: string; versionId: string; file: string; width?: number; height?: number; mimeType: string; bytes: number }[] = [];
+    const resolved: { assetName: string; assetId: string; versionId: string; file: string; sourceFile: string; width?: number; height?: number; mimeType: string; bytes: number }[] = [];
     for (const ref of items) {
       if (!ref || typeof ref !== 'object' || !ref.assetId || !ref.versionId) {
         throw new Error('INVALID_ARGUMENT: each batch read item requires assetId and versionId');
@@ -55,6 +119,7 @@ async function readImageContactSheet(library: AssetLibrary, items: AssetReferenc
         assetId: asset.id,
         versionId: version.id,
         file: prepared.file,
+        sourceFile: filename,
         width: version.width ?? prepared.media.width,
         height: version.height ?? prepared.media.height,
         mimeType: version.mimeType,
@@ -96,6 +161,11 @@ async function readImageContactSheet(library: AssetLibrary, items: AssetReferenc
     }
     const media = await probeLibraryMedia(output);
     if (media.mimeType !== 'image/png') throw new Error('ASSET_READ_FAILED: unexpected preview format');
+    const sheetKey = previewHash({
+      items: resolved.map(entry => [entry.assetId, entry.versionId]),
+      maxEdge: sheetMaxEdge,
+    });
+    const previewPath = await persistPreviewFile(library, `sheet-${sheetKey}.png`, output);
     const batchItems: AssetReadBatchItem[] = resolved.map((entry, idx) => ({
       index: idx + 1,
       assetId: entry.assetId,
@@ -106,13 +176,15 @@ async function readImageContactSheet(library: AssetLibrary, items: AssetReferenc
       ...(entry.height ? { height: entry.height } : {}),
       mimeType: entry.mimeType,
       bytes: entry.bytes,
+      filePath: entry.sourceFile,
     }));
     const legend = batchItems.map(item => `[${item.index}] ${item.name} (${item.assetId}/${item.versionId}${item.width && item.height ? `, ${item.width}x${item.height}` : ''})`).join(' | ');
     return {
       modality: 'image',
+      previewPath,
       items: batchItems,
       grid: { cols, rows, cellSize: cell },
-      previews: [{ mimeType: media.mimeType, bytes: info.size, width: media.width, height: media.height }],
+      previews: [{ mimeType: media.mimeType, bytes: info.size, width: media.width, height: media.height, previewPath }],
       content: [
         { type: 'text', text: `Contact sheet (${cols}x${rows}, row-major, ${batchItems.length} images, neutral gray matte shows transparent alpha): ${legend}` },
         { type: 'image', mimeType: media.mimeType, data: (await readFile(output)).toString('base64') },
@@ -133,8 +205,22 @@ export async function readLibraryAsset(library: AssetLibrary, input: ReadInput):
   }
   if (!input.assetId || !input.versionId) throw new Error('INVALID_ARGUMENT: read requires assetId and versionId (or image items)');
   const { asset, version, filename } = await library.resolve({ assetId: input.assetId, versionId: input.versionId }, true);
-  if (input.timestamps !== undefined && (asset.modality !== 'video' || !Array.isArray(input.timestamps) || !input.timestamps.length || input.timestamps.length > 4
-    || input.timestamps.some(time => !Number.isFinite(time) || time < 0 || version.duration !== undefined && time >= version.duration))) throw new Error('INVALID_ARGUMENT: timestamps must select at most four available video frames');
+  const warnings: string[] = [];
+
+  let effectiveTimestamps: number[] | undefined;
+  if (input.timestamps !== undefined) {
+    if (
+      asset.modality !== 'video'
+      || !Array.isArray(input.timestamps)
+      || !input.timestamps.length
+      || input.timestamps.some(time => typeof time !== 'number' || !Number.isFinite(time) || time < 0 || version.duration !== undefined && time >= version.duration)
+    ) {
+      throw new Error('INVALID_ARGUMENT: timestamps must select available video frames');
+    }
+    const sampled = uniformSampleTimestamps(input.timestamps, maxVideoFrames);
+    effectiveTimestamps = sampled.sampled;
+    if (sampled.warning) warnings.push(sampled.warning);
+  }
   if ((input.start !== undefined || input.duration !== undefined) && asset.modality !== 'audio') throw new Error('INVALID_ARGUMENT: start and duration are audio-only');
   if (asset.modality === '3d') {
     const prepared = await library.prepare(filename);
@@ -148,6 +234,7 @@ export async function readLibraryAsset(library: AssetLibrary, input: ReadInput):
         versionId: version.id,
         modality: '3d',
         version,
+        filePath: filename,
         previews: [],
         content: [{
           type: 'text',
@@ -158,7 +245,9 @@ export async function readLibraryAsset(library: AssetLibrary, input: ReadInput):
       await rm(prepared.file, { force: true });
     }
   }
-  const maxEdge = parseMaxEdge(input.maxEdge, asset.modality);
+  const parsedMaxEdge = parseMaxEdge(input.maxEdge, asset.modality);
+  const maxEdge = parsedMaxEdge.maxEdge;
+  if (parsedMaxEdge.warning) warnings.push(parsedMaxEdge.warning);
   const start = input.start ?? 0, duration = input.duration ?? 10;
   if (asset.modality === 'audio' && (!Number.isFinite(start) || start < 0 || version.duration !== undefined && start >= version.duration
     || !Number.isFinite(duration) || duration < 0.1 || duration > 15)) throw new Error('INVALID_ARGUMENT: audio start must be available and duration must be 0.1–15 seconds');
@@ -168,9 +257,19 @@ export async function readLibraryAsset(library: AssetLibrary, input: ReadInput):
   try {
     if (prepared.sha256 !== version.sha256 || prepared.bytes !== version.bytes || prepared.media.modality !== asset.modality) throw new Error('ASSET_CONTENT_CHANGED: bytes no longer match the pinned version');
     directory = await mkdtemp(path.join(path.dirname(prepared.file), 'read-'));
-    const times = asset.modality === 'video' ? input.timestamps ?? [0] : [0];
-    const result: AssetReadResult = { assetId: asset.id, versionId: version.id, modality: asset.modality, version, previews: [], content: [] };
+    const times = asset.modality === 'video' ? effectiveTimestamps ?? [0] : [0];
+    const result: AssetReadResult = {
+      assetId: asset.id,
+      versionId: version.id,
+      modality: asset.modality,
+      version,
+      filePath: filename,
+      ...(warnings.length ? { warnings } : {}),
+      previews: [],
+      content: [],
+    };
     let total = 0;
+    const frameFiles: string[] = [];
     for (const [index, timestamp] of times.entries()) {
       const audio = asset.modality === 'audio', output = path.join(directory, `${index}.${audio ? 'wav' : 'png'}`);
       const command = await execute(verificationBinaries().ffmpeg, ['-v', 'error', '-nostdin', '-ss', String(audio ? start : timestamp), '-i', prepared.file,
@@ -182,11 +281,54 @@ export async function readLibraryAsset(library: AssetLibrary, input: ReadInput):
       if (!info?.isFile() || !info.size || info.size > maxPreviewBytes || (total += info.size) > maxReadBytes) throw new Error('ASSET_READ_LIMIT: preview exceeds the byte limit; use fewer video frames or smaller source media');
       const media = await probeLibraryMedia(output);
       if (media.mimeType !== (audio ? 'audio/wav' : 'image/png')) throw new Error('ASSET_READ_FAILED: unexpected preview format');
-      result.previews.push({ mimeType: media.mimeType, bytes: info.size, ...(audio ? { start, duration: media.duration } : { width: media.width, height: media.height }),
-        ...(asset.modality === 'video' ? { timestamp } : {}) });
-      result.content.push({ type: 'text', text: `${asset.id}/${version.id}: ${audio ? `audio from ${start}s (${media.duration}s); playback/listening depends on host support` : asset.modality === 'video' ? `video frame requested at ${timestamp}s (codec seeking may quantize the frame)` : 'image preview'}` },
-        { type: audio ? 'audio' : 'image', mimeType: media.mimeType, data: (await readFile(output)).toString('base64') });
+      const previewFileKey = previewHash({
+        assetId: asset.id,
+        versionId: version.id,
+        modality: asset.modality,
+        ...(audio ? { start, duration } : { maxEdge, ...(asset.modality === 'video' ? { timestamp, index } : {}) }),
+      });
+      const persistedPreviewPath = await persistPreviewFile(
+        library,
+        `${asset.id}-${version.id}-${previewFileKey}.${audio ? 'wav' : 'png'}`,
+        output,
+      );
+      frameFiles.push(output);
+      result.previews.push({
+        mimeType: media.mimeType,
+        bytes: info.size,
+        ...(audio ? { start, duration: media.duration } : { width: media.width, height: media.height }),
+        ...(asset.modality === 'video' ? { timestamp } : {}),
+        previewPath: persistedPreviewPath,
+      });
+      const warningSuffix = index === 0 && warnings.length ? ` [Warning: ${warnings.join(' ')}]` : '';
+      result.content.push({
+        type: 'text',
+        text: `${asset.id}/${version.id}: ${audio ? `audio from ${start}s (${media.duration}s); playback/listening depends on host support` : asset.modality === 'video' ? `video frame requested at ${timestamp}s (codec seeking may quantize the frame)` : 'image preview'}${warningSuffix}`,
+      }, {
+        type: audio ? 'audio' : 'image',
+        mimeType: media.mimeType,
+        data: (await readFile(output)).toString('base64'),
+      });
     }
+
+    if (asset.modality === 'video' && frameFiles.length > 1) {
+      const sheetOutput = path.join(directory, 'video-sheet.png');
+      const composited = await compositeVideoContactSheet(frameFiles, sheetOutput, maxEdge);
+      if (composited) {
+        const sheetKey = previewHash({
+          assetId: asset.id,
+          versionId: version.id,
+          timestamps: times,
+          maxEdge,
+        });
+        result.previewPath = await persistPreviewFile(library, `video-sheet-${asset.id}-${sheetKey}.png`, sheetOutput);
+      } else {
+        result.previewPath = result.previews[0]?.previewPath;
+      }
+    } else {
+      result.previewPath = result.previews[0]?.previewPath;
+    }
+
     return result;
   } finally {
     await rm(prepared.file, { force: true });

@@ -1,5 +1,13 @@
 import { AGENT_RUNTIMES_API, BRIDGE_SCRIPT_VERSION } from '../shared/agent-runtimes.ts';
 import { localAgents } from '../shared/local-agents.ts';
+import {
+  BLOCKED_EXTERNAL_CLI_PATTERNS,
+  BLOCKED_SENSITIVE_PATH_PATTERNS,
+  ISOLATED_CODEX_FEATURES_BLOCK,
+  PRESERVED_CODEX_CONFIG_KEYS,
+  SYSTEM_READONLY_PATH_RE,
+  WRITE_TARGET_CONTEXT_RE,
+} from './super-agent-codex.ts';
 
 const SAFE_TOKEN = /^[A-Za-z0-9_-]{12,128}$/;
 
@@ -102,12 +110,22 @@ export function renderStandaloneBridgeScript(options: {
   const defaultServerUrl = options.defaultServerUrl || '';
   const version = options.version || BRIDGE_SCRIPT_VERSION;
   const embeddedAgents = JSON.stringify(localAgents, null, 2);
+  const embeddedPreservedCodexKeys = JSON.stringify(PRESERVED_CODEX_CONFIG_KEYS);
+  const embeddedCodexFeatures = JSON.stringify(ISOLATED_CODEX_FEATURES_BLOCK);
+  const embeddedBlockedCliPatterns = JSON.stringify(
+    BLOCKED_EXTERNAL_CLI_PATTERNS.map(({ re, label }) => ({ source: re.source, flags: re.flags, label })),
+  );
+  const embeddedBlockedPathPatterns = JSON.stringify(
+    BLOCKED_SENSITIVE_PATH_PATTERNS.map(({ re, label }) => ({ source: re.source, flags: re.flags, label })),
+  );
+  const embeddedSystemReadonlyRe = JSON.stringify({ source: SYSTEM_READONLY_PATH_RE.source, flags: SYSTEM_READONLY_PATH_RE.flags });
+  const embeddedWriteTargetRe = JSON.stringify({ source: WRITE_TARGET_CONTEXT_RE.source, flags: WRITE_TARGET_CONTEXT_RE.flags });
 
   return `#!/usr/bin/env node
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { constants } from 'node:fs';
-import { access, mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
+import { constants, realpathSync } from 'node:fs';
+import { access, chmod, copyFile, lstat, mkdir, mkdtemp, readFile, readlink, realpath, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
@@ -118,6 +136,589 @@ const API_PREFIX = ${JSON.stringify(AGENT_RUNTIMES_API)};
 const DEFAULT_SERVER_URL = ${JSON.stringify(defaultServerUrl)};
 const LOCAL_AGENTS = ${embeddedAgents};
 const SCRIPT_PATH = fileURLToPath(import.meta.url);
+
+const PRESERVED_TOP_LEVEL_KEYS = new Set(${embeddedPreservedCodexKeys});
+const ISOLATED_CODEX_FEATURES_BLOCK = ${embeddedCodexFeatures};
+const BLOCKED_EXTERNAL_CLI_PATTERNS = (${embeddedBlockedCliPatterns}).map(p => ({ re: new RegExp(p.source, p.flags), label: p.label }));
+const BLOCKED_SENSITIVE_PATH_PATTERNS = (${embeddedBlockedPathPatterns}).map(p => ({ re: new RegExp(p.source, p.flags), label: p.label }));
+const SYSTEM_READONLY_PATH_RE = (r => new RegExp(r.source, r.flags))(${embeddedSystemReadonlyRe});
+const WRITE_TARGET_CONTEXT_RE = (r => new RegExp(r.source, r.flags))(${embeddedWriteTargetRe});
+
+function shouldPreserveHostCodexHome(env = process.env) {
+  const raw = env.OPENMOTION_PRESERVE_CODEX_HOME?.trim().toLowerCase();
+  return raw === '1' || raw === 'true' || raw === 'yes';
+}
+
+function stripTomlInlineComment(line) {
+  let inSingle = false, inDouble = false, escaped = false;
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i];
+    if (inDouble) {
+      if (escaped) escaped = false;
+      else if (ch === '\\\\') escaped = true;
+      else if (ch === '"') inDouble = false;
+      continue;
+    }
+    if (inSingle) {
+      if (ch === "'") inSingle = false;
+      continue;
+    }
+    if (ch === '"') inDouble = true;
+    else if (ch === "'") inSingle = true;
+    else if (ch === '#') return line.slice(0, i);
+  }
+  return line;
+}
+
+function parseTomlSectionHeader(trimmed) {
+  if (!trimmed.startsWith('[')) return null;
+  const noComment = stripTomlInlineComment(trimmed).trim();
+  if (noComment.startsWith('[[') && noComment.endsWith(']]')) return noComment.slice(2, -2).trim();
+  if (noComment.startsWith('[') && noComment.endsWith(']')) return noComment.slice(1, -1).trim();
+  return null;
+}
+
+function parseTomlKeySegments(raw) {
+  const input = raw.trim();
+  if (!input) return null;
+  const segments = [];
+  let i = 0;
+  while (i < input.length) {
+    while (i < input.length && /\\s/.test(input[i])) i += 1;
+    if (i >= input.length) break;
+    const ch = input[i];
+    if (ch === '"') {
+      let j = i + 1, escaped = false;
+      while (j < input.length) {
+        if (escaped) escaped = false;
+        else if (input[j] === '\\\\') escaped = true;
+        else if (input[j] === '"') break;
+        j += 1;
+      }
+      if (j >= input.length) return null;
+      const rawQuoted = input.slice(i, j + 1);
+      try { segments.push(JSON.parse(rawQuoted)); } catch { segments.push(rawQuoted.slice(1, -1)); }
+      i = j + 1;
+    } else if (ch === "'") {
+      const end = input.indexOf("'", i + 1);
+      if (end < 0) return null;
+      segments.push(input.slice(i + 1, end));
+      i = end + 1;
+    } else {
+      const start = i;
+      while (i < input.length && /[A-Za-z0-9_-]/.test(input[i])) i += 1;
+      if (i === start) return null;
+      segments.push(input.slice(start, i));
+    }
+    while (i < input.length && /\\s/.test(input[i])) i += 1;
+    if (i < input.length) {
+      if (input[i] !== '.') return null;
+      i += 1;
+      while (i < input.length && /\\s/.test(input[i])) i += 1;
+      if (i >= input.length) return null;
+    }
+  }
+  return segments.length > 0 ? segments : null;
+}
+
+function splitTomlKeyValue(trimmedLine) {
+  let inSingle = false, inDouble = false, escaped = false;
+  for (let i = 0; i < trimmedLine.length; i += 1) {
+    const ch = trimmedLine[i];
+    if (inDouble) {
+      if (escaped) escaped = false;
+      else if (ch === '\\\\') escaped = true;
+      else if (ch === '"') inDouble = false;
+      continue;
+    }
+    if (inSingle) {
+      if (ch === "'") inSingle = false;
+      continue;
+    }
+    if (ch === '"') inDouble = true;
+    else if (ch === "'") inSingle = true;
+    else if (ch === '#') return null;
+    else if (ch === '=') {
+      const keyRaw = trimmedLine.slice(0, i).trim();
+      if (!keyRaw) return null;
+      return { keyRaw, rhs: trimmedLine.slice(i + 1) };
+    }
+  }
+  return null;
+}
+
+function parseTomlStringValue(rawRhs) {
+  const value = stripTomlInlineComment(rawRhs).trim();
+  if (!value) return null;
+  if (value.startsWith('"') && value.endsWith('"') && value.length >= 2) {
+    try {
+      const parsed = JSON.parse(value);
+      return typeof parsed === 'string' && parsed.trim() ? parsed : null;
+    } catch {
+      const inner = value.slice(1, -1);
+      return inner.trim() ? inner : null;
+    }
+  }
+  if (value.startsWith("'") && value.endsWith("'") && value.length >= 2) {
+    const inner = value.slice(1, -1);
+    return inner.trim() ? inner : null;
+  }
+  return null;
+}
+
+function formatTomlKeySegment(segment) {
+  return /^[A-Za-z0-9_-]+$/.test(segment) ? segment : JSON.stringify(segment);
+}
+
+function isPreservedCodexTable(header) {
+  const segments = parseTomlKeySegments(header);
+  return Boolean(segments && segments[0] === 'model_providers');
+}
+
+function extractProfileTableName(header) {
+  const segments = parseTomlKeySegments(header);
+  if (!segments || segments.length !== 2 || segments[0] !== 'profiles') return null;
+  return segments[1] || null;
+}
+
+function updateTomlValueState(segment, state) {
+  let inSingle = false, inDouble = false, escaped = false;
+  for (let i = 0; i < segment.length; i += 1) {
+    if (state.tripleQuote) {
+      if (segment.startsWith(state.tripleQuote, i)) {
+        state.tripleQuote = null;
+        i += 2;
+      } else if (state.tripleQuote === '"""' && segment[i] === '\\\\') {
+        i += 1;
+      }
+      continue;
+    }
+    const ch = segment[i];
+    if (inDouble) {
+      if (escaped) escaped = false;
+      else if (ch === '\\\\') escaped = true;
+      else if (ch === '"') inDouble = false;
+      continue;
+    }
+    if (inSingle) {
+      if (ch === "'") inSingle = false;
+      continue;
+    }
+    if (segment.startsWith('"""', i)) { state.tripleQuote = '"""'; i += 2; continue; }
+    if (segment.startsWith("'''", i)) { state.tripleQuote = "'''"; i += 2; continue; }
+    if (ch === '"') inDouble = true;
+    else if (ch === "'") inSingle = true;
+    else if (ch === '#') break;
+    else if (ch === '[') state.bracketDepth += 1;
+    else if (ch === ']') state.bracketDepth = Math.max(0, state.bracketDepth - 1);
+    else if (ch === '{') state.braceDepth += 1;
+    else if (ch === '}') state.braceDepth = Math.max(0, state.braceDepth - 1);
+  }
+}
+
+function resolveRelativeCatalogLine(line, hostCodexHome) {
+  if (!hostCodexHome) return line;
+  const match = /^(\\s*model_catalog_json\\s*=\\s*)(["'])(.+?)\\2(\\s*(?:#.*)?)$/.exec(line);
+  if (!match) return line;
+  const [, prefix, quote, capturedValue, suffix] = match;
+  let rawValue = capturedValue;
+  if (quote === '"') {
+    try {
+      const parsed = JSON.parse(\`"\${capturedValue}"\`);
+      if (typeof parsed === 'string') rawValue = parsed;
+    } catch {}
+  }
+  if (!rawValue || rawValue.startsWith('~') || path.isAbsolute(rawValue) || /^[A-Za-z]:[\\\\/]/.test(rawValue)) return line;
+  const resolved = path.resolve(hostCodexHome, rawValue);
+  const encoded = quote === '"' ? JSON.stringify(resolved) : \`'\${resolved.replace(/'/g, "''")}'\`;
+  return \`\${prefix}\${encoded}\${suffix}\`;
+}
+
+function buildIsolatedCodexConfigToml(hostConfigRaw, hostCodexHome) {
+  const topLevelLines = [];
+  const providerSectionLines = [];
+  const profileLinesByName = new Map();
+  let selectedProfileName = null;
+  let selectedProfileLine = null;
+  const appendProfileLine = (profileName, line) => {
+    let bucket = profileLinesByName.get(profileName);
+    if (!bucket) { bucket = []; profileLinesByName.set(profileName, bucket); }
+    bucket.push(line);
+  };
+
+  if (typeof hostConfigRaw === 'string' && hostConfigRaw.trim()) {
+    const lines = hostConfigRaw.split(/\\r?\\n/);
+    let currentSection = null;
+    let currentProfileName = null;
+    let keepingCurrentKey = false;
+    let keepingInlineProfileTarget = null;
+    const valueState = { bracketDepth: 0, braceDepth: 0, tripleQuote: null };
+    const inMultilineValue = () => valueState.bracketDepth > 0 || valueState.braceDepth > 0 || valueState.tripleQuote !== null;
+
+    for (const rawLine of lines) {
+      const trimmed = rawLine.trim();
+      if (inMultilineValue()) {
+        updateTomlValueState(rawLine, valueState);
+        if (currentSection === null) {
+          if (keepingInlineProfileTarget) appendProfileLine(keepingInlineProfileTarget, rawLine);
+          else if (keepingCurrentKey) topLevelLines.push(rawLine);
+        } else if (currentProfileName !== null) {
+          if (keepingCurrentKey) appendProfileLine(currentProfileName, rawLine);
+        } else if (isPreservedCodexTable(currentSection)) {
+          providerSectionLines.push(rawLine);
+        }
+        continue;
+      }
+      if (!trimmed || trimmed.startsWith('#')) continue;
+      const header = parseTomlSectionHeader(trimmed);
+      if (header !== null) {
+        currentSection = header;
+        currentProfileName = extractProfileTableName(currentSection);
+        keepingCurrentKey = false;
+        keepingInlineProfileTarget = null;
+        if (isPreservedCodexTable(currentSection)) {
+          if (providerSectionLines.length > 0 && providerSectionLines[providerSectionLines.length - 1] !== '') providerSectionLines.push('');
+          providerSectionLines.push(rawLine);
+        }
+        continue;
+      }
+      if (currentSection === null) {
+        const kv = splitTomlKeyValue(trimmed);
+        if (!kv) { keepingCurrentKey = false; keepingInlineProfileTarget = null; continue; }
+        const segments = parseTomlKeySegments(kv.keyRaw);
+        updateTomlValueState(kv.rhs, valueState);
+        if (!segments) { keepingCurrentKey = false; keepingInlineProfileTarget = null; continue; }
+        if (segments.length === 1 && segments[0] === 'profile') {
+          const parsedProfile = parseTomlStringValue(kv.rhs);
+          if (parsedProfile) { selectedProfileName = parsedProfile; selectedProfileLine = rawLine; }
+          keepingCurrentKey = false;
+          keepingInlineProfileTarget = null;
+          continue;
+        }
+        if (segments.length === 3 && segments[0] === 'profiles' && PRESERVED_TOP_LEVEL_KEYS.has(segments[2])) {
+          const normalizedLine = \`\${segments[2]} =\${kv.rhs}\`;
+          appendProfileLine(segments[1], segments[2] === 'model_catalog_json' ? resolveRelativeCatalogLine(normalizedLine, hostCodexHome) : normalizedLine);
+          keepingCurrentKey = false;
+          keepingInlineProfileTarget = segments[1];
+          continue;
+        }
+        keepingInlineProfileTarget = null;
+        keepingCurrentKey = (segments.length === 1 && PRESERVED_TOP_LEVEL_KEYS.has(segments[0])) || segments[0] === 'model_providers';
+        if (keepingCurrentKey) {
+          topLevelLines.push(segments.length === 1 && segments[0] === 'model_catalog_json' ? resolveRelativeCatalogLine(rawLine, hostCodexHome) : rawLine);
+        }
+      } else if (currentProfileName !== null) {
+        const kv = splitTomlKeyValue(trimmed);
+        if (!kv) { keepingCurrentKey = false; continue; }
+        const segments = parseTomlKeySegments(kv.keyRaw);
+        updateTomlValueState(kv.rhs, valueState);
+        keepingCurrentKey = Boolean(segments && segments.length === 1 && PRESERVED_TOP_LEVEL_KEYS.has(segments[0]));
+        if (keepingCurrentKey && segments) {
+          appendProfileLine(currentProfileName, segments[0] === 'model_catalog_json' ? resolveRelativeCatalogLine(rawLine, hostCodexHome) : rawLine);
+        }
+      } else if (isPreservedCodexTable(currentSection)) {
+        const eqIdx = rawLine.indexOf('=');
+        if (eqIdx >= 0) updateTomlValueState(rawLine.slice(eqIdx + 1), valueState);
+        providerSectionLines.push(rawLine);
+      } else {
+        const eqIdx = rawLine.indexOf('=');
+        if (eqIdx >= 0) updateTomlValueState(rawLine.slice(eqIdx + 1), valueState);
+      }
+    }
+  }
+
+  let selectedProfileSection = null;
+  if (selectedProfileName && selectedProfileLine) {
+    const selectedLines = profileLinesByName.get(selectedProfileName);
+    if (selectedLines && selectedLines.length > 0) {
+      topLevelLines.push(selectedProfileLine);
+      selectedProfileSection = [\`[profiles.\${formatTomlKeySegment(selectedProfileName)}]\`, ...selectedLines].join('\\n');
+    }
+  }
+  const sections = ['# Managed isolated Codex configuration generated by OpenMotion Super Agent.'];
+  if (topLevelLines.length > 0) sections.push(topLevelLines.join('\\n'));
+  if (selectedProfileSection) sections.push(selectedProfileSection);
+  if (providerSectionLines.length > 0) sections.push(providerSectionLines.join('\\n').trim());
+  sections.push(ISOLATED_CODEX_FEATURES_BLOCK);
+  return \`\${sections.join('\\n\\n')}\\n\`;
+}
+
+async function prepareManagedCodexHome({ superAgentRoot, hostCodexHome: explicitHostHome, env = process.env }) {
+  if (shouldPreserveHostCodexHome(env)) return undefined;
+  const managedDir = path.join(superAgentRoot, 'codex-home');
+  await mkdir(managedDir, { recursive: true, mode: 0o700 });
+  const envCodexHome = env.CODEX_HOME?.trim();
+  const defaultHostHome = path.join(os.homedir(), '.codex');
+  let hostCodexHome = explicitHostHome?.trim() || envCodexHome || defaultHostHome;
+  if (path.resolve(hostCodexHome) === path.resolve(managedDir)) hostCodexHome = defaultHostHome;
+
+  const hostAuthPath = path.join(hostCodexHome, 'auth.json');
+  const managedAuthPath = path.join(managedDir, 'auth.json');
+  const hostAuthInfo = await stat(hostAuthPath).catch(() => null);
+  if (hostAuthInfo?.isFile()) {
+    let needsUpdate = true;
+    const existing = await lstat(managedAuthPath).catch(() => null);
+    if (existing?.isSymbolicLink()) {
+      const currentTarget = await readlink(managedAuthPath).catch(() => null);
+      if (currentTarget && path.resolve(managedDir, currentTarget) === path.resolve(hostAuthPath)) needsUpdate = false;
+    }
+    if (needsUpdate) {
+      await rm(managedAuthPath, { force: true }).catch(() => {});
+      try {
+        await symlink(hostAuthPath, managedAuthPath);
+      } catch {
+        await copyFile(hostAuthPath, managedAuthPath);
+        await chmod(managedAuthPath, 0o600).catch(() => {});
+      }
+    }
+  } else {
+    await rm(managedAuthPath, { force: true }).catch(() => {});
+  }
+
+  const hostConfigRaw = await readFile(path.join(hostCodexHome, 'config.toml'), 'utf8').catch(() => null);
+  const isolatedConfig = buildIsolatedCodexConfigToml(hostConfigRaw, hostCodexHome);
+  const managedConfigPath = path.join(managedDir, 'config.toml');
+  const existingConfig = await readFile(managedConfigPath, 'utf8').catch(() => null);
+  if (existingConfig !== isolatedConfig) {
+    const tmpPath = \`\${managedConfigPath}.\${randomUUID()}.tmp\`;
+    try {
+      await writeFile(tmpPath, isolatedConfig, { mode: 0o600, flag: 'wx' });
+      await rename(tmpPath, managedConfigPath);
+    } finally {
+      await rm(tmpPath, { force: true }).catch(() => {});
+    }
+  }
+  return managedDir;
+}
+
+function resolveCanonicalPath(target) {
+  const normalized = path.resolve(target);
+  try {
+    return realpathSync(normalized);
+  } catch {
+    let current = normalized;
+    const suffix = [];
+    while (true) {
+      const parent = path.dirname(current);
+      if (parent === current) return normalized;
+      suffix.unshift(path.basename(current));
+      current = parent;
+      try { return path.join(realpathSync(current), ...suffix); } catch {}
+    }
+  }
+}
+
+function isSameOrSubpath(candidate, root) {
+  const rel = path.relative(root, candidate);
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+}
+
+function normalizePathVariants(target) {
+  const resolved = path.resolve(target);
+  const canonical = resolveCanonicalPath(resolved);
+  return canonical === resolved ? [resolved] : [resolved, canonical];
+}
+
+function checkTargetPathAllowed(rawTarget, baseDir, state, options = {}) {
+  const trimmed = rawTarget.trim().replace(/^['"]|['"]$/g, '');
+  if (!trimmed) return { allowed: true };
+  for (const { re, label } of BLOCKED_SENSITIVE_PATH_PATTERNS) {
+    if (re.test(trimmed)) return { allowed: false, reason: \`Blocked access to \${label}.\` };
+  }
+  let expanded = trimmed;
+  if (expanded === '~' || expanded.startsWith('~/') || expanded.startsWith('~\\\\')) {
+    expanded = path.join(state.homeDir, expanded.slice(1));
+  } else if (/^\\$(?:\\{HOME\\}|HOME)(?:[\\\\/]|$)/.test(expanded)) {
+    expanded = path.join(state.homeDir, expanded.replace(/^\\$(?:\\{HOME\\}|HOME)/, ''));
+  } else if (/^file:\\/\\//i.test(expanded)) {
+    try { expanded = decodeURIComponent(new URL(expanded).pathname).replace(/^\\/(?=[A-Za-z]:\\/)/, ''); }
+    catch { expanded = expanded.replace(/^file:\\/\\//i, ''); }
+  }
+  if (options.allowSystemBinary && SYSTEM_READONLY_PATH_RE.test(expanded)) return { allowed: true };
+  if (process.platform !== 'win32' && /^[A-Za-z]:[\\\\/]/.test(expanded)) {
+    return { allowed: false, reason: \`Blocked out-of-workspace path "\${trimmed}".\` };
+  }
+  const resolvedTarget = path.isAbsolute(expanded) || /^[A-Za-z]:[\\\\/]/.test(expanded)
+    ? path.resolve(expanded)
+    : path.resolve(baseDir, expanded);
+  const candidateVariants = normalizePathVariants(resolvedTarget);
+  for (const protectedVariants of state.protectedRoots) {
+    if (candidateVariants.some(c => protectedVariants.some(r => isSameOrSubpath(c, r)))) {
+      return { allowed: false, reason: \`Blocked access to protected workspace path "\${path.basename(resolvedTarget)}".\` };
+    }
+  }
+  if (state.blockedRepoRoots) {
+    if (candidateVariants.some(c => state.blockedRepoRoots.some(r => isSameOrSubpath(c, r)))) {
+      return { allowed: false, reason: 'Blocked access to OpenMotion source repository internals.' };
+    }
+  }
+  const inAllowed = state.allowedRoots.some(rootVariants =>
+    candidateVariants.some(c => rootVariants.some(r => isSameOrSubpath(c, r))),
+  );
+  if (!inAllowed) return { allowed: false, reason: \`Blocked out-of-workspace path "\${trimmed}".\` };
+  return { allowed: true };
+}
+
+function extractCommandStrings(params) {
+  const out = [];
+  if (typeof params.command === 'string' && params.command.trim()) out.push(params.command);
+  else if (Array.isArray(params.command)) {
+    const joined = params.command.filter(part => typeof part === 'string').join(' ').trim();
+    if (joined) out.push(joined);
+  }
+  if (Array.isArray(params.commandActions)) {
+    for (const action of params.commandActions) {
+      if (action && typeof action === 'object' && typeof action.command === 'string') {
+        const cmd = action.command.trim();
+        if (cmd && !out.includes(cmd)) out.push(cmd);
+      }
+    }
+  }
+  return out;
+}
+
+function inspectShellCommandText(command, baseDir, state) {
+  for (const { re, label } of BLOCKED_EXTERNAL_CLI_PATTERNS) {
+    if (re.test(command)) return { allowed: false, reason: \`Blocked external GUI/browser CLI (\${label}).\` };
+  }
+  for (const { re, label } of BLOCKED_SENSITIVE_PATH_PATTERNS) {
+    if (re.test(command)) return { allowed: false, reason: \`Blocked command referencing \${label}.\` };
+  }
+  const withoutWebUrls = command.replace(/\\b(?:https?|wss?):\\/\\/[^\\s'"\`<>|;&)]+/gi, ' ');
+  const cdRe = /(?:^|[;&|(\\n])\\s*cd\\s+(?:--\\s+)?(?:"([^"]+)"|'([^']+)'|([^\\s;&|)\\n]+))/g;
+  for (const match of withoutWebUrls.matchAll(cdRe)) {
+    const target = (match[1] ?? match[2] ?? match[3] ?? '').trim();
+    if (!target || target === '-' || target === '.') continue;
+    const verdict = checkTargetPathAllowed(target, baseDir, state);
+    if (!verdict.allowed) return verdict;
+  }
+  const fileUriRe = /\\bfile:\\/\\/[^\\s'"\`<>|;&)]+/gi;
+  for (const match of withoutWebUrls.matchAll(fileUriRe)) {
+    const verdict = checkTargetPathAllowed(match[0], baseDir, state);
+    if (!verdict.allowed) return verdict;
+  }
+  const homePathRe = /(?:^|[\\s'"\`=(:<>,;|&\\n])((?:~|\\$\\{HOME\\}|\\$HOME)(?:[\\\\/][^\\s'"\`<>|;&),]*)?)/g;
+  for (const match of withoutWebUrls.matchAll(homePathRe)) {
+    const token = match[1];
+    if (!token) continue;
+    const verdict = checkTargetPathAllowed(token, baseDir, state);
+    if (!verdict.allowed) return verdict;
+  }
+  const absPathRe = /(?:^|[\\s'"\`=(:<>,;|&\\n])((?:\\/[A-Za-z0-9._-]+(?:\\/[^\\s'"\`<>|;&),]*)*)|(?:[A-Za-z]:[\\\\/][^\\s'"\`<>|;&),]*))/g;
+  for (const match of withoutWebUrls.matchAll(absPathRe)) {
+    const token = match[1];
+    if (!token) continue;
+    if (token.startsWith('/') && !token.includes('/', 1)) {
+      if (!/^\\/(?:etc|tmp|var|opt|home|Users|root|Applications|Library|System|Volumes|mnt|private)$/i.test(token)) continue;
+    }
+    const prefixContext = withoutWebUrls.slice(Math.max(0, (match.index ?? 0) - 24), match.index ?? 0);
+    const looksLikeWriteTarget = WRITE_TARGET_CONTEXT_RE.test(prefixContext);
+    const verdict = checkTargetPathAllowed(token, baseDir, state, { allowSystemBinary: !looksLikeWriteTarget });
+    if (!verdict.allowed) return verdict;
+  }
+  const traversalRe = /(?:^|[\\s'"\`=(:<>,;|&\\n])((?:\\.\\.[\\\\/])+[^\\s'"\`<>|;&),]*|\\.\\.(?=$|[\\s'"\`<>|;&),]))/g;
+  for (const match of withoutWebUrls.matchAll(traversalRe)) {
+    const token = match[1];
+    if (!token) continue;
+    const verdict = checkTargetPathAllowed(token, baseDir, state);
+    if (!verdict.allowed) return verdict;
+  }
+  return { allowed: true };
+}
+
+function evaluateCodexAutoApproval(kind, rawParams, context) {
+  const params = rawParams && typeof rawParams === 'object' ? rawParams : {};
+  const homeDir = context.homeDir ?? os.homedir();
+  const workspaceRootVariants = normalizePathVariants(context.workspaceRoot);
+  const chatWorkDirVariants = normalizePathVariants(context.chatWorkDir);
+  const explicitWorkingDirVariants = context.explicitWorkingDir ? normalizePathVariants(context.explicitWorkingDir) : null;
+  const repoRootVariants = context.repoRoot?.trim() ? normalizePathVariants(context.repoRoot) : null;
+  const allowedRoots = [chatWorkDirVariants, workspaceRootVariants, ...(explicitWorkingDirVariants ? [explicitWorkingDirVariants] : [])];
+  const protectedRoots = [
+    normalizePathVariants(path.join(context.workspaceRoot, 'super-agent', 'codex-home')),
+    normalizePathVariants(path.join(context.workspaceRoot, 'account')),
+    normalizePathVariants(path.join(context.workspaceRoot, 'model-gateway')),
+    ...(context.protectedRoots ?? []).filter(entry => typeof entry === 'string' && entry.trim()).map(entry => normalizePathVariants(entry)),
+  ];
+  const workingInsideRepo = Boolean(repoRootVariants && explicitWorkingDirVariants?.some(w => repoRootVariants.some(r => isSameOrSubpath(w, r))));
+  const blockedRepoRoots = workingInsideRepo ? null : repoRootVariants;
+  const state = { allowedRoots, protectedRoots, blockedRepoRoots, homeDir };
+
+  const defaultBaseDir = context.explicitWorkingDir || context.chatWorkDir;
+  let effectiveCwd = defaultBaseDir;
+  if (typeof params.cwd === 'string' && params.cwd.trim()) {
+    const cwdVerdict = checkTargetPathAllowed(params.cwd, defaultBaseDir, state);
+    if (!cwdVerdict.allowed) return { allowed: false, reason: \`Command working directory rejected: \${cwdVerdict.reason}\` };
+    effectiveCwd = path.isAbsolute(params.cwd.trim()) ? path.resolve(params.cwd.trim()) : path.resolve(defaultBaseDir, params.cwd.trim());
+  }
+
+  const extraFs = params.additionalPermissions?.fileSystem;
+  if (extraFs && typeof extraFs === 'object') {
+    const requestedPaths = [];
+    for (const field of ['read', 'write']) {
+      if (Array.isArray(extraFs[field])) {
+        for (const p of extraFs[field]) {
+          if (typeof p === 'string' && p.trim()) requestedPaths.push(p.trim());
+        }
+      }
+    }
+    if (Array.isArray(extraFs.entries)) {
+      for (const entry of extraFs.entries) {
+        if (entry && typeof entry === 'object' && typeof entry.path === 'string' && entry.path.trim()) requestedPaths.push(entry.path.trim());
+      }
+    }
+    for (const reqPath of requestedPaths) {
+      const verdict = checkTargetPathAllowed(reqPath, effectiveCwd, state);
+      if (!verdict.allowed) return { allowed: false, reason: \`Additional filesystem permission rejected: \${verdict.reason}\` };
+    }
+  }
+
+  if (kind === 'file') {
+    const filePaths = [];
+    if (typeof params.grantRoot === 'string' && params.grantRoot.trim()) filePaths.push(params.grantRoot.trim());
+    if (typeof params.path === 'string' && params.path.trim()) filePaths.push(params.path.trim());
+    if (Array.isArray(params.changes)) {
+      for (const change of params.changes) {
+        if (change && typeof change === 'object' && typeof change.path === 'string' && change.path.trim()) filePaths.push(change.path.trim());
+      }
+    }
+    if (Array.isArray(params.files)) {
+      for (const item of params.files) {
+        if (typeof item === 'string' && item.trim()) filePaths.push(item.trim());
+        else if (item && typeof item === 'object' && typeof item.path === 'string' && item.path.trim()) filePaths.push(item.path.trim());
+      }
+    }
+    for (const itemFile of context.itemFiles ?? []) {
+      if (typeof itemFile === 'string' && itemFile.trim()) filePaths.push(itemFile.trim());
+    }
+    if (filePaths.length === 0) {
+      return { allowed: false, reason: 'Declined file write approval because no target path inside the workspace was provided.' };
+    }
+    for (const targetPath of filePaths) {
+      const verdict = checkTargetPathAllowed(targetPath, effectiveCwd, state);
+      if (!verdict.allowed) return verdict;
+    }
+    return { allowed: true };
+  }
+
+  if (Array.isArray(params.commandActions)) {
+    for (const action of params.commandActions) {
+      if (action && typeof action === 'object' && typeof action.path === 'string' && action.path.trim()) {
+        const verdict = checkTargetPathAllowed(action.path.trim(), effectiveCwd, state);
+        if (!verdict.allowed) return verdict;
+      }
+    }
+  }
+  const commands = extractCommandStrings(params);
+  if (commands.length === 0) {
+    return { allowed: false, reason: 'Declined command approval because no command string was provided.' };
+  }
+  for (const command of commands) {
+    const verdict = inspectShellCommandText(command, effectiveCwd, state);
+    if (!verdict.allowed) return verdict;
+  }
+  return { allowed: true };
+}
 
 const stripAnsi = value => String(value || '').replace(/\\x1b\\[[0-9;]*[a-zA-Z]/g, '');
 const validModelId = value => typeof value === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9._:/@+ -]{0,199}$/.test(value);
@@ -676,7 +1277,7 @@ async function runMain() {
   let serverUrl = flags.server || DEFAULT_SERVER_URL;
   let token = flags.token || '';
   let name = flags.name || os.hostname() || 'Local Machine';
-  const configDir = path.join(os.homedir(), '.openmotion-bridge');
+  const configDir = flags['config-dir'] || process.env.OPENMOTION_BRIDGE_CONFIG_DIR || path.join(os.homedir(), '.openmotion-bridge');
   if (flags.config) {
     const cfg = JSON.parse(await readFile(flags.config, 'utf8'));
     serverUrl = cfg.serverUrl || serverUrl;
@@ -782,6 +1383,20 @@ async function runMain() {
       }
       if (dispatch.engine === 'codex') {
         const cmd = await agentInvocation(bin, ['app-server', '--listen', 'stdio://'], { allowShell: true });
+        const managedCodexHome = await prepareManagedCodexHome({
+          superAgentRoot: path.join(configDir, 'super-agent'),
+        });
+        const codexSpawnOptions = managedCodexHome
+          ? { ...cmd.spawnOptions, env: { ...cmd.spawnOptions?.env, CODEX_HOME: managedCodexHome } }
+          : cmd.spawnOptions;
+        let effectiveRepoRoot;
+        if (typeof dispatch.repoRoot === 'string' && dispatch.repoRoot.trim() && path.isAbsolute(dispatch.repoRoot.trim())) {
+          const repoSt = await stat(dispatch.repoRoot.trim()).catch(() => null);
+          if (repoSt?.isDirectory()) {
+            effectiveRepoRoot = await realpath(dispatch.repoRoot.trim()).catch(() => dispatch.repoRoot.trim());
+          }
+        }
+        const protectedRoots = [configDir, ...(managedCodexHome ? [managedCodexHome] : [])];
         await new Promise((resolve, reject) => {
           let settled = false;
           let rpc;
@@ -795,6 +1410,8 @@ async function runMain() {
           runController.signal.addEventListener('abort', onAbort, { once: true });
           kill = () => rpc?.close();
           const codexMessagePhases = new Map();
+          const codexItemFiles = new Map();
+          const codexItemCommands = new Map();
           const normalizePhase = raw => (raw === 'commentary' || raw === 'partial_answer' || raw === 'final_answer' ? raw : undefined);
           rpc = new CodexAppRpc(cmd.bin, execCwd, async msg => {
             const { method, params: p = {}, id } = msg;
@@ -811,7 +1428,41 @@ async function runMain() {
                   : [{ type: 'inputText', text: res.error ? JSON.stringify({ error: res.error }) : JSON.stringify(res.structuredContent ?? {}) }];
                 rpc.send({ id, result: { contentItems, success: res.ok !== false } });
               } else if (id !== undefined && ['item/commandExecution/requestApproval', 'item/fileChange/requestApproval'].includes(method)) {
-                rpc.send({ id, result: { decision: dispatch.permissionMode === 'auto' ? 'accept' : 'decline' } });
+                const kind = method.includes('commandExecution') ? 'command' : 'file';
+                if (dispatch.permissionMode !== 'auto') {
+                  rpc.send({ id, result: { decision: 'decline' } });
+                } else {
+                  const itemId = typeof p.itemId === 'string' && p.itemId.trim() ? p.itemId.trim() : undefined;
+                  const itemFiles = itemId ? codexItemFiles.get(itemId) : undefined;
+                  const fallbackCommand = kind === 'command' && !p.command && itemId ? codexItemCommands.get(itemId) : undefined;
+                  const approvalParams = fallbackCommand ? { ...p, command: fallbackCommand } : p;
+                  const guard = evaluateCodexAutoApproval(kind, approvalParams, {
+                    workspaceRoot: resolvedWorkingDir || workRoot,
+                    chatWorkDir: workRoot,
+                    explicitWorkingDir: resolvedWorkingDir,
+                    repoRoot: effectiveRepoRoot,
+                    protectedRoots,
+                    itemFiles,
+                  });
+                  if (!guard.allowed) {
+                    const blockedCallId = itemId || \`blocked-\${randomUUID()}\`;
+                    await sendEvent(dispatch.runId, {
+                      type: 'tool.finished',
+                      callId: blockedCallId,
+                      tool: kind === 'command' ? 'commandExecution' : 'fileChange',
+                      ok: false,
+                      blockedEscalation: true,
+                      category: kind === 'command' ? 'command' : 'file_edit',
+                      title: kind === 'command' ? 'Blocked command' : 'Blocked file edit',
+                      command: typeof approvalParams.command === 'string' ? approvalParams.command : undefined,
+                      summary: guard.reason,
+                      output: guard.reason,
+                    });
+                    rpc.send({ id, result: { decision: 'decline' } });
+                  } else {
+                    rpc.send({ id, result: { decision: 'accept' } });
+                  }
+                }
               } else if (id !== undefined) {
                 rpc.send({ id, error: { code: -32601, message: 'Unsupported host request in bridge session' } });
               } else if (method === 'turn/started') {
@@ -823,6 +1474,13 @@ async function runMain() {
                 if (phase && p.item.id) codexMessagePhases.set(String(p.item.id), phase);
               } else if (method === 'item/started' && p.item && ['commandExecution', 'fileChange', 'webSearch'].includes(p.item.type)) {
                 const it = p.item;
+                const itemId = typeof it.id === 'string' && it.id.trim() ? it.id.trim() : undefined;
+                if (itemId && it.type === 'fileChange' && Array.isArray(it.changes)) {
+                  const rawFiles = it.changes.filter(c => c && typeof c.path === 'string' && c.path.trim()).map(c => String(c.path));
+                  if (rawFiles.length > 0) codexItemFiles.set(itemId, rawFiles);
+                } else if (itemId && it.type === 'commandExecution' && typeof it.command === 'string' && it.command.trim()) {
+                  codexItemCommands.set(itemId, it.command);
+                }
                 await sendEvent(dispatch.runId, {
                   type: 'tool.started',
                   callId: String(it.id || randomUUID()),
@@ -847,6 +1505,7 @@ async function runMain() {
                 }
               } else if (method === 'item/completed' && p.item?.type === 'commandExecution') {
                 const it = p.item;
+                if (it.id) codexItemCommands.delete(String(it.id));
                 const ok = it.status !== 'failed' && it.status !== 'declined' && (typeof it.exitCode !== 'number' || it.exitCode === 0);
                 await sendEvent(dispatch.runId, {
                   type: 'tool.finished',
@@ -861,6 +1520,7 @@ async function runMain() {
                 });
               } else if (method === 'item/completed' && p.item?.type === 'fileChange') {
                 const it = p.item;
+                if (it.id) codexItemFiles.delete(String(it.id));
                 const files = Array.isArray(it.changes)
                   ? it.changes.filter(c => c && typeof c.path === 'string').map(c => {
                       const k = String(c.kind || 'update').toLowerCase();
@@ -883,6 +1543,29 @@ async function runMain() {
                   fileOp: files[0],
                   files,
                 });
+              } else if (method === 'item/completed' && p.item?.type === 'contextCompaction') {
+                const itemId = p.item.id ? String(p.item.id) : undefined;
+                await sendEvent(dispatch.runId, {
+                  type: 'context.compacted',
+                  count: 1,
+                  ...(itemId ? { itemId } : {}),
+                });
+              } else if (
+                method === 'thread/compacted'
+                || method === 'context_compacted'
+                || method === 'codex/event/context_compacted'
+                || method === 'turn/context_compacted'
+              ) {
+                const itemId = typeof p.itemId === 'string' && p.itemId
+                  ? p.itemId
+                  : typeof p.id === 'string' && p.id
+                    ? p.id
+                    : undefined;
+                await sendEvent(dispatch.runId, {
+                  type: 'context.compacted',
+                  count: 1,
+                  ...(itemId ? { itemId } : {}),
+                });
               } else if (method === 'turn/plan/updated' && Array.isArray(p.plan)) {
                 const entries = p.plan
                   .filter(e => e && typeof (e.step ?? e.content) === 'string')
@@ -895,14 +1578,19 @@ async function runMain() {
                         : 'pending',
                   }));
                 await sendEvent(dispatch.runId, { type: 'plan.update', entries });
-              } else if (method === 'thread/tokenUsage/updated' && p.tokenUsage?.total) {
-                const t = p.tokenUsage.total;
+              } else if (method === 'thread/tokenUsage/updated' && (p.tokenUsage?.total || p.tokenUsage?.last)) {
+                const isCumulative = Boolean(p.tokenUsage?.total);
+                const t = p.tokenUsage.total ?? p.tokenUsage.last;
                 const usage = {
                   ...(typeof t.inputTokens === 'number' ? { inputTokens: t.inputTokens } : {}),
+                  ...(typeof t.cachedInputTokens === 'number' ? { cachedInputTokens: t.cachedInputTokens } : {}),
                   ...(typeof t.outputTokens === 'number' ? { outputTokens: t.outputTokens } : {}),
+                  ...(typeof t.reasoningOutputTokens === 'number'
+                    ? { reasoningOutputTokens: t.reasoningOutputTokens, thoughtTokens: t.reasoningOutputTokens }
+                    : {}),
                   ...(typeof t.totalTokens === 'number' ? { totalTokens: t.totalTokens } : {}),
                 };
-                await sendEvent(dispatch.runId, { type: 'usage.update', usage });
+                await sendEvent(dispatch.runId, { type: 'usage.update', usage, cumulative: isCumulative });
               } else if (method === 'turn/completed') {
                 await sendEvent(dispatch.runId, p.turn?.error?.message ? { type: 'turn.failed', error: String(p.turn.error.message) } : { type: 'turn.completed' });
                 rpc.close();
@@ -916,7 +1604,7 @@ async function runMain() {
               rpc.close();
               finish(err);
             }
-          }, err => { if (!settled && !runController.signal.aborted) finish(err); }, cmd.args, cmd.spawnOptions);
+          }, err => { if (!settled && !runController.signal.aborted) finish(err); }, cmd.args, codexSpawnOptions);
           void (async () => {
             await rpc.request('initialize', { clientInfo: { name: 'openmotion_bridge', title: 'OpenMotion Bridge', version: BRIDGE_VERSION }, capabilities: { experimentalApi: true } });
             rpc.send({ method: 'initialized' });

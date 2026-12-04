@@ -67,6 +67,9 @@ export function mapResourceTabToMentionCategory(tab: ResourceCategoryTab): Menti
 
 export type ComposerCommandId = 'compact' | 'export-logs' | 'feedback';
 
+type AttachmentView = 'attachments' | 'workspace';
+export type ComposerMentionMenuSource = 'at' | 'plus' | 'slash' | AttachmentView;
+
 export type ComposerMentionMenuHandle = {
   move: (delta: -1 | 1) => void;
   confirm: () => boolean;
@@ -74,9 +77,9 @@ export type ComposerMentionMenuHandle = {
 
 type MenuActionEntry = {
   entryType: 'action';
-  id: 'upload-files' | 'upload-folder';
+  id: 'upload-files' | 'upload-folder' | 'browse-workspace';
   label: string;
-  subtitle: string;
+  subtitle?: string;
   icon: string;
 };
 
@@ -214,7 +217,7 @@ export const ComposerMentionMenu = forwardRef<
   ComposerMentionMenuHandle,
   {
     open: boolean;
-    source: 'at' | 'plus' | 'slash';
+    source: ComposerMentionMenuSource;
     anchorRef: React.RefObject<HTMLElement | null>;
     query: string;
     category?: MentionMenuCategory;
@@ -228,6 +231,7 @@ export const ComposerMentionMenu = forwardRef<
     onSelectItem: (item: SuperAgentResourceAttachment) => void;
     onUploadFiles: () => void;
     onUploadFolder: () => void;
+    onAttachmentViewChange?: (view: AttachmentView) => void;
     onRunCommand?: (command: ComposerCommandId) => void;
     onClose: (refocusComposer?: boolean) => void;
   }
@@ -247,12 +251,16 @@ export const ComposerMentionMenu = forwardRef<
     onSelectItem,
     onUploadFiles,
     onUploadFolder,
+    onAttachmentViewChange,
     onRunCommand,
     onClose,
   },
   ref,
 ) {
   const { t } = useI18n();
+  const isAttachmentMenu = source === 'attachments';
+  const showsSearch = source === 'plus' || source === 'workspace';
+  const browsesResources = open && !isAttachmentMenu && source !== 'slash';
   const rootRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const scrollTimerRef = useRef<number | null>(null);
@@ -290,18 +298,19 @@ export const ComposerMentionMenu = forwardRef<
 
   useEffect(() => {
     lastPointerRef.current = null;
-  }, [open]);
-
-  useEffect(() => {
-    if (!open || source !== 'plus') return;
-    const raf = window.requestAnimationFrame(() => {
-      searchInputRef.current?.focus();
-    });
-    return () => window.cancelAnimationFrame(raf);
   }, [open, source]);
 
   useEffect(() => {
-    if (!open || source === 'slash' || (category !== 'all' && category !== 'file')) {
+    if (!open || (!showsSearch && !isAttachmentMenu)) return;
+    const raf = window.requestAnimationFrame(() => {
+      if (showsSearch) searchInputRef.current?.focus();
+      else listRef.current?.focus();
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [open, showsSearch, isAttachmentMenu]);
+
+  useEffect(() => {
+    if (!browsesResources || (category !== 'all' && category !== 'file')) {
       setLoadingFiles(false);
       return;
     }
@@ -329,10 +338,10 @@ export const ComposerMentionMenu = forwardRef<
       cancelled = true;
       if (timer !== undefined) window.clearTimeout(timer);
     };
-  }, [open, source, category, currentChatId, workingDir, query]);
+  }, [browsesResources, category, currentChatId, workingDir, query]);
 
   useEffect(() => {
-    if (!open || source === 'slash' || category === 'file' || category === 'chat') {
+    if (!browsesResources || category === 'file' || category === 'chat') {
       setLoadingResources(false);
       return;
     }
@@ -369,7 +378,7 @@ export const ComposerMentionMenu = forwardRef<
       cancelled = true;
       if (timer !== undefined) window.clearTimeout(timer);
     };
-  }, [open, source, category, query]);
+  }, [browsesResources, category, query]);
 
   const selectedKeys = useMemo(() => new Set(selected.map(resourceKey)), [selected]);
   const queryLower = useMemo(() => query.trim().toLowerCase(), [query]);
@@ -380,6 +389,18 @@ export const ComposerMentionMenu = forwardRef<
 
   const sections = useMemo<MenuSection[]>(() => {
     if (!open) return [];
+    if (isAttachmentMenu) {
+      return [{
+        id: 'add',
+        title: '',
+        topScore: -1,
+        entries: [
+          { entryType: 'action', id: 'upload-files', label: t('Upload files…'), icon: 'upload-2-line' },
+          { entryType: 'action', id: 'upload-folder', label: t('Attach folder…'), icon: 'folder-add-line' },
+          { entryType: 'action', id: 'browse-workspace', label: t('Select from workspace'), icon: 'folder-line' },
+        ],
+      }];
+    }
     const built: MenuSection[] = [];
     const perSectionCap = category === 'all' ? 6 : 80;
     const hasSearch = terms.length > 0;
@@ -407,7 +428,7 @@ export const ComposerMentionMenu = forwardRef<
     };
 
     let commandsSection: MenuSection | null = null;
-    if (onRunCommand && (source === 'slash' || category === 'all')) {
+    if (onRunCommand && (source === 'slash' || (source !== 'workspace' && category === 'all'))) {
       const commandDefs: Array<{
         id: ComposerCommandId;
         label: string;
@@ -460,7 +481,7 @@ export const ComposerMentionMenu = forwardRef<
     }
 
     let addSection: MenuSection | null = null;
-    if (category === 'all' || category === 'file') {
+    if (source !== 'workspace' && (category === 'all' || category === 'file')) {
       const actionEntries: MenuActionEntry[] = [];
       const uploadText = `${t('Upload files…')} upload file attach`.toLowerCase();
       const folderText = `${t('Attach folder…')} folder directory attach`.toLowerCase();
@@ -583,7 +604,7 @@ export const ComposerMentionMenu = forwardRef<
     }
 
     return built;
-  }, [open, source, category, queryLower, terms, activeArtifacts, workspaceFiles, conversations, currentChatId, catalog, onRunCommand, t]);
+  }, [open, source, isAttachmentMenu, category, queryLower, terms, activeArtifacts, workspaceFiles, conversations, currentChatId, catalog, onRunCommand, t]);
 
   const flatEntries = useMemo(
     () => sections.flatMap(sec => sec.entries),
@@ -592,7 +613,7 @@ export const ComposerMentionMenu = forwardRef<
 
   useEffect(() => {
     setActiveIndex(0);
-  }, [open, query, category]);
+  }, [open, source, query, category]);
 
   useEffect(() => {
     if (flatEntries.length === 0) {
@@ -610,7 +631,7 @@ export const ComposerMentionMenu = forwardRef<
     if (node && typeof node.scrollIntoView === 'function') {
       node.scrollIntoView({ block: 'nearest' });
     }
-  }, [open, activeIndex]);
+  }, [open, source, activeIndex]);
 
   useEffect(() => {
     if (!open) {
@@ -642,7 +663,8 @@ export const ComposerMentionMenu = forwardRef<
       if (!entry) return false;
       if (entry.entryType === 'action') {
         if (entry.id === 'upload-files') onUploadFiles();
-        else onUploadFolder();
+        else if (entry.id === 'upload-folder') onUploadFolder();
+        else onAttachmentViewChange?.('workspace');
         return true;
       }
       if (entry.entryType === 'command') {
@@ -652,7 +674,7 @@ export const ComposerMentionMenu = forwardRef<
       onSelectItem(entry.item);
       return true;
     },
-    [onSelectItem, onUploadFiles, onUploadFolder, onRunCommand],
+    [onSelectItem, onUploadFiles, onUploadFolder, onAttachmentViewChange, onRunCommand],
   );
 
   const confirmActive = useCallback((): boolean => {
@@ -701,6 +723,9 @@ export const ComposerMentionMenu = forwardRef<
       }
       if (event.key === 'Enter' || event.key === 'Tab') {
         const targetEl = event.target as HTMLElement | null;
+        if (isAttachmentMenu || source === 'workspace') {
+          if (event.key === 'Tab' || targetEl?.closest('button')) return;
+        }
         if (
           targetEl?.getAttribute('role') === 'tab'
           || targetEl?.closest('.om-sa-mention-search-clear, .om-sa-mention-menu-close')
@@ -711,7 +736,7 @@ export const ComposerMentionMenu = forwardRef<
         confirmActive();
       }
     },
-    [flatEntries.length, confirmActive, onClose],
+    [flatEntries.length, confirmActive, isAttachmentMenu, source, onClose],
   );
 
   let runningFlatIndex = -1;
@@ -766,8 +791,17 @@ export const ComposerMentionMenu = forwardRef<
             data-source={source}
             onKeyDown={handlePopupKeyDown}
           >
-            {source === 'plus' && (
+            {showsSearch && (
               <div className="om-sa-mention-menu-head">
+                {source === 'workspace' && (
+                  <IconButton
+                    variant="plain"
+                    className="om-sa-mention-menu-close"
+                    aria-label={t('Back to attachment options')}
+                    onClick={() => onAttachmentViewChange?.('attachments')}
+                    icon={<RemixIcon name="arrow-left-line" size={15} />}
+                  />
+                )}
                 <div className="om-sa-mention-search">
                   <RemixIcon name="search-line" size={14} />
                   <input
@@ -804,6 +838,7 @@ export const ComposerMentionMenu = forwardRef<
               data-scrolling={listScrolling || undefined}
               data-fade-bottom={listFadeBottom || undefined}
               onScroll={handleListScroll}
+              tabIndex={isAttachmentMenu ? 0 : undefined}
               role="listbox"
               aria-label={t('Mentionable items')}
               aria-activedescendant={flatEntries.length > 0 ? `om-sa-mention-opt-${activeIndex}` : undefined}
@@ -821,7 +856,7 @@ export const ComposerMentionMenu = forwardRef<
               ) : (
                 sections.map(section => (
                   <div key={section.id} className="om-sa-mention-section">
-                    <div className="om-sa-mention-section-label">{section.title}</div>
+                    {section.title && <div className="om-sa-mention-section-label">{section.title}</div>}
                     {section.entries.map(entry => {
                       runningFlatIndex += 1;
                       const flatIdx = runningFlatIndex;
@@ -838,6 +873,7 @@ export const ComposerMentionMenu = forwardRef<
                             variant="plain"
                             type="button"
                             role="option"
+                            tabIndex={isAttachmentMenu ? -1 : undefined}
                             aria-selected={isActive}
                             data-active={isActive || undefined}
                             className="om-sa-mention-row"
@@ -855,10 +891,11 @@ export const ComposerMentionMenu = forwardRef<
                             </span>
                             <span className="om-sa-mention-row-main">
                               <strong>{entry.label}</strong>
-                              <small>{entry.subtitle}</small>
+                              {entry.subtitle && <small>{entry.subtitle}</small>}
                             </span>
                             <span className="om-sa-mention-row-trailing" aria-hidden="true">
-                              {isActive && <kbd className="om-sa-mention-kbd">↵</kbd>}
+                              {entry.id === 'browse-workspace' && <RemixIcon name="arrow-right-s-line" size={16} />}
+                              {!isAttachmentMenu && isActive && <kbd className="om-sa-mention-kbd">↵</kbd>}
                             </span>
                           </Button>
                         );

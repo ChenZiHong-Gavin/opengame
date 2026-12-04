@@ -23,5 +23,141 @@
       "controls": "点击相邻花朵或滑动交换 · 方向键选择，空格 / 回车确认 · P / Esc 暂停 · R 重开"
     }
   },
-  "orientation": "landscape"
+  "orientation": "landscape",
+  "remix": {
+    "skins": [
+      {
+        "id": "original",
+        "name": "Moon garden",
+        "thumb": "themes/original.webp",
+        "hero": "assets/hero.webp",
+        "heroes": [
+          {
+            "id": "h0",
+            "name": "Sunflower",
+            "src": "heroes/h0.webp"
+          },
+          {
+            "id": "h1",
+            "name": "Sakura",
+            "src": "heroes/h1.webp"
+          }
+        ]
+      },
+      {
+        "id": "gems",
+        "name": "Gem cave",
+        "thumb": "themes/gems.webp",
+        "hero": "skins/gems/assets/hero.webp",
+        "heroes": [
+          {
+            "id": "h0",
+            "name": "Sunflower",
+            "src": "heroes/h0.webp"
+          },
+          {
+            "id": "h1",
+            "name": "Sakura",
+            "src": "heroes/h1.webp"
+          }
+        ]
+      },
+      {
+        "id": "sea",
+        "name": "Seashells",
+        "thumb": "themes/sea.webp",
+        "hero": "skins/sea/assets/hero.webp",
+        "heroes": [
+          {
+            "id": "h0",
+            "name": "Sunflower",
+            "src": "heroes/h0.webp"
+          },
+          {
+            "id": "h1",
+            "name": "Sakura",
+            "src": "heroes/h1.webp"
+          }
+        ]
+      },
+      {
+        "id": "bakery",
+        "name": "Sweet shop",
+        "thumb": "themes/bakery.webp",
+        "hero": "skins/bakery/assets/hero.webp",
+        "heroes": [
+          {
+            "id": "h0",
+            "name": "Sunflower",
+            "src": "heroes/h0.webp"
+          },
+          {
+            "id": "h1",
+            "name": "Sakura",
+            "src": "heroes/h1.webp"
+          }
+        ]
+      }
+    ],
+    "params": [
+      {
+        "id": "moves",
+        "label": "Moves",
+        "unit": "",
+        "min": 10,
+        "max": 60,
+        "step": 1,
+        "default": 24
+      },
+      {
+        "id": "target",
+        "label": "Target score",
+        "unit": "",
+        "min": 1000,
+        "max": 4000,
+        "step": 100,
+        "default": 2200
+      },
+      {
+        "id": "points",
+        "label": "Points per match",
+        "unit": "×",
+        "min": 0.5,
+        "max": 3,
+        "step": 0.1,
+        "default": 1
+      }
+    ],
+    "heroAsset": "hero",
+    "heroNoun": "flower",
+    "heroAi": {
+      "enabled": true,
+      "view": "front",
+      "subject": "object"
+    },
+    "themeAi": {
+      "enabled": true,
+      "parts": [
+        {
+          "asset": "garden",
+          "role": "scene",
+          "file": "assets/garden.webp",
+          "width": 800,
+          "height": 450,
+          "fit": "cover",
+          "describe": "The backdrop around a match-three board: a calm garden or room scene, quieter on the right half where the board sits"
+        },
+        {
+          "asset": "hero",
+          "role": "hero",
+          "file": "assets/hero.webp",
+          "width": 128,
+          "height": 128,
+          "view": "front",
+          "subject": "object",
+          "describe": "One round tile piece of the match-three board, a single glossy object filling a square"
+        }
+      ]
+    }
+  }
 }

@@ -80,6 +80,470 @@ function slugifyAssetName(raw: string): string {
   return slug || 'asset';
 }
 
+const WINDOWS_RESERVED_EXPORT_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
+const MAX_DIAGNOSTIC_RUNS_PER_PROJECT = 5;
+const MAX_VERIFY_VIEWPORTS = 6;
+const MAX_VERIFY_STEPS = 40;
+const MAX_VERIFY_CONTACT_TILES = 9;
+const MAX_VERIFY_DECK_SLIDE_SHOTS = 6;
+
+/**
+ * Preserve valid Unicode characters (including CJK scripts) for export filenames while stripping
+ * control characters, path separators, shell/filesystem unsafe symbols, leading/trailing dots,
+ * and Windows reserved device names.
+ */
+export function safeDesignExportBasename(rawTitle: string, fallback = 'design-project'): string {
+  const normalized = String(rawTitle ?? '')
+    .normalize('NFC')
+    .replace(/[\x00-\x1f\x7f/\\:*?"<>|]+/g, ' ')
+    .replace(/\s+/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^[.-]+|[.-]+$/g, '');
+  const trimmed = Array.from(normalized).slice(0, 80).join('').replace(/^[.-]+|[.-]+$/g, '');
+  if (!trimmed || WINDOWS_RESERVED_EXPORT_RE.test(trimmed)) return fallback;
+  return trimmed;
+}
+
+export type DesignExportRecord = {
+  exportId: string;
+  projectId: string;
+  format: DesignExportFormat;
+  filename: string;
+  mime: string;
+  sizeBytes: number;
+  createdAt: number;
+  versionId: string | null;
+  projectRevision?: string | null;
+  filePath: string | null;
+  blobFile: string;
+};
+
+export type DesignVerifyViewport = {
+  width: number;
+  height: number;
+  label?: string;
+};
+
+export type DesignVerifyStep = {
+  type: 'click' | 'fill' | 'select' | 'wait' | 'assertSelector' | 'assertNoOverflow';
+  selector?: string;
+  value?: string;
+  ms?: number;
+  textContains?: string;
+  visible?: boolean;
+  minCount?: number;
+  viewport?: string;
+  label?: string;
+};
+
+export type DesignVerifyStepResult = {
+  index: number;
+  type: DesignVerifyStep['type'];
+  viewport: string;
+  label?: string;
+  selector?: string;
+  passed: boolean;
+  detail?: string;
+  overflowX?: boolean;
+  overflowDeltaPx?: number;
+};
+
+export type DesignVerifyViewportReport = {
+  label: string;
+  width: number;
+  height: number;
+  clientWidth: number;
+  scrollWidth: number;
+  clientHeight: number;
+  scrollHeight: number;
+  overflowX: boolean;
+  overflowDeltaPx: number;
+  overflowingSelectors: string[];
+  consoleErrors: string[];
+  pageErrors: string[];
+  failedLocalRequests: Array<{ url: string; status?: number; reason?: string }>;
+  brokenImages: Array<{ src: string; alt: string; selector: string }>;
+  screenshotPath: string;
+  afterStepsScreenshotPath?: string;
+};
+
+export type DesignPptxSlideAudit = {
+  slideNumber: number;
+  hasContent: boolean;
+  hasNotes: boolean;
+  notesLength: number;
+};
+
+export type DesignPptxAudit = {
+  ok: boolean;
+  found: boolean;
+  exportId?: string;
+  filename?: string;
+  projectRevision?: string | null;
+  matchesCurrentRevision?: boolean;
+  staleExport?: boolean;
+  validZip: boolean;
+  slideCount: number;
+  dimensions: {
+    widthEmu: number;
+    heightEmu: number;
+    widthInches: number;
+    heightInches: number;
+    aspectRatio: number;
+    is16x9: boolean;
+  } | null;
+  notesSlideFileCount: number;
+  notesSlideCount: number;
+  notesCoverage: number;
+  missingNotesSlides: number[];
+  emptySlides: number[];
+  slides: DesignPptxSlideAudit[];
+  issues: string[];
+};
+
+export type DesignDeckHtmlAudit = {
+  slideCount: number;
+  notesCount: number;
+  missingNotesSlides: number[];
+  emptySlides: number[];
+  slideOverflows: Array<{ slideNumber: number; overflowX: boolean; overflowDeltaPx: number }>;
+};
+
+export type DesignVerifyResult = {
+  ok: boolean;
+  passed: boolean;
+  projectId: string;
+  scenario: DesignScenarioId;
+  entry: string;
+  revision: string;
+  viewports: DesignVerifyViewportReport[];
+  steps: DesignVerifyStepResult[];
+  consoleErrors: string[];
+  pageErrors: string[];
+  brokenImages: Array<{ viewport: string; src: string; alt: string; selector: string }>;
+  overflowX: boolean;
+  maxOverflowDeltaPx: number;
+  screenshots: Array<{ label: string; path: string }>;
+  contactSheetPath: string;
+  contactSheetLegend: string;
+  deckHtmlAudit?: DesignDeckHtmlAudit;
+  pptxAudit?: DesignPptxAudit;
+  staleExport?: boolean;
+  blockedExternalResources?: string[];
+  blockedExternalResourceCount?: number;
+  blockedExternalCountIsLowerBound?: boolean;
+  warnings?: string[];
+  issues: string[];
+};
+
+function decodeXmlEntities(raw: string): string {
+  return raw
+    .replace(/&#x([0-9a-fA-F]+);/g, (_m, hex) => {
+      const cp = parseInt(hex, 16);
+      return Number.isFinite(cp) && cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : '';
+    })
+    .replace(/&#(\d+);/g, (_m, dec) => {
+      const cp = parseInt(dec, 10);
+      return Number.isFinite(cp) && cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : '';
+    })
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&amp;/g, '&');
+}
+
+function parseXmlAttrs(tag: string): Record<string, string> {
+  const attrs: Record<string, string> = {};
+  for (const match of tag.matchAll(/([A-Za-z_][\w:.-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')/g)) {
+    attrs[match[1]] = match[2] ?? match[3] ?? '';
+  }
+  return attrs;
+}
+
+function parseOoxmlRelationships(xml: string | undefined, baseDir: string): Array<{ id: string; type: string; target: string }> {
+  if (!xml) return [];
+  const rels: Array<{ id: string; type: string; target: string }> = [];
+  for (const match of xml.matchAll(/<Relationship\b[^>]*\/?>/gi)) {
+    const attrs = parseXmlAttrs(match[0]);
+    if (!attrs.Id || !attrs.Target) continue;
+    const rawTarget = attrs.Target.trim();
+    const resolved = rawTarget.startsWith('/')
+      ? path.posix.normalize(rawTarget.slice(1))
+      : path.posix.normalize(path.posix.join(baseDir, rawTarget));
+    rels.push({ id: attrs.Id, type: attrs.Type ?? '', target: resolved });
+  }
+  return rels;
+}
+
+function stripXmlComments(xml: string): string {
+  return xml.replace(/<!--[\s\S]*?-->/g, '');
+}
+
+function extractNotesTextFromXml(xml: string): string {
+  let cleaned = stripXmlComments(xml);
+  // Exclude non-body placeholder shapes (slide image, slide number, header, footer, date).
+  cleaned = cleaned.replace(/<p:sp\b[\s\S]*?<\/p:sp>/gi, block => {
+    const phMatch = /<p:ph\b[^>]*>/i.exec(block);
+    if (phMatch) {
+      const phType = (parseXmlAttrs(phMatch[0]).type ?? '').toLowerCase();
+      if (phType && phType !== 'body') return '';
+    }
+    return block;
+  });
+  cleaned = cleaned.replace(/<a:fld\b[^>]*type=["']slidenum["'][^>]*>[\s\S]*?<\/a:fld>/gi, '');
+  const parts: string[] = [];
+  for (const match of cleaned.matchAll(/<a:t\b[^>]*>([\s\S]*?)<\/a:t>/gi)) {
+    const text = decodeXmlEntities(match[1]).trim();
+    if (text) parts.push(text);
+  }
+  return parts.join(' ').trim();
+}
+
+function slideHasVisualOrTextContent(
+  slideXml: string,
+  slideRels: Array<{ id: string; type: string; target: string }>,
+  entries: Map<string, Buffer>,
+): boolean {
+  const cleaned = stripXmlComments(slideXml);
+  const withoutSlideNum = cleaned
+    .replace(/<p:sp\b[\s\S]*?<\/p:sp>/gi, block => {
+      const phMatch = /<p:ph\b[^>]*>/i.exec(block);
+      if (phMatch && (parseXmlAttrs(phMatch[0]).type ?? '').toLowerCase() === 'sldnum') return '';
+      return block;
+    })
+    .replace(/<a:fld\b[^>]*type=["']slidenum["'][^>]*>[\s\S]*?<\/a:fld>/gi, '');
+  for (const match of withoutSlideNum.matchAll(/<a:t\b[^>]*>([\s\S]*?)<\/a:t>/gi)) {
+    if (decodeXmlEntities(match[1]).trim().length > 0) return true;
+  }
+  const relById = new Map(slideRels.map(rel => [rel.id, rel]));
+  let sawBlip = false;
+  for (const match of cleaned.matchAll(/<a:blip\b[^>]*>/gi)) {
+    sawBlip = true;
+    const attrs = parseXmlAttrs(match[0]);
+    const embedId = attrs['r:embed'] || attrs['r:link'];
+    if (embedId) {
+      const rel = relById.get(embedId);
+      const mediaBytes = rel ? entries.get(rel.target) : undefined;
+      if (mediaBytes && mediaBytes.length > 0) return true;
+    }
+  }
+  if (!sawBlip && /<(?:a:tbl|p:graphicFrame|p:cxnSp|p:oleObj)\b/i.test(cleaned)) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Deterministically inspect a `.pptx` OpenXML ZIP archive in pure Node using `readProjectZip`.
+ * Reports slide count, slide dimensions / 16:9 check, actual speaker-notes coverage per slide
+ * (ignoring empty placeholder notesSlides emitted by pptxgenjs), and empty slides.
+ */
+export function inspectPptxBuffer(
+  data: Buffer,
+  meta: {
+    exportId?: string;
+    filename?: string;
+    projectRevision?: string | null;
+    matchesCurrentRevision?: boolean;
+    staleExport?: boolean;
+  } = {},
+): DesignPptxAudit {
+  const revisionMeta = {
+    ...(meta.projectRevision !== undefined ? { projectRevision: meta.projectRevision } : {}),
+    ...(meta.matchesCurrentRevision !== undefined ? { matchesCurrentRevision: meta.matchesCurrentRevision } : {}),
+    ...(meta.staleExport !== undefined ? { staleExport: meta.staleExport } : {}),
+  };
+  let entries: Map<string, Buffer>;
+  try {
+    entries = readProjectZip(data);
+  } catch (error) {
+    return {
+      ok: false,
+      found: true,
+      ...(meta.exportId ? { exportId: meta.exportId } : {}),
+      ...(meta.filename ? { filename: meta.filename } : {}),
+      ...revisionMeta,
+      validZip: false,
+      slideCount: 0,
+      dimensions: null,
+      notesSlideFileCount: 0,
+      notesSlideCount: 0,
+      notesCoverage: 0,
+      missingNotesSlides: [],
+      emptySlides: [],
+      slides: [],
+      issues: [`Invalid PPTX ZIP archive: ${error instanceof Error ? error.message : String(error)}`],
+    };
+  }
+
+  const presentationXml = entries.get('ppt/presentation.xml')?.toString('utf8');
+  const presentationRels = parseOoxmlRelationships(
+    entries.get('ppt/_rels/presentation.xml.rels')?.toString('utf8'),
+    'ppt',
+  );
+  const presRelById = new Map(presentationRels.map(rel => [rel.id, rel]));
+
+  let dimensions: DesignPptxAudit['dimensions'] = null;
+  if (presentationXml) {
+    const sldSzMatch = /<p:sldSz\b[^>]*\/?>/i.exec(presentationXml);
+    if (sldSzMatch) {
+      const attrs = parseXmlAttrs(sldSzMatch[0]);
+      const cx = Number(attrs.cx);
+      const cy = Number(attrs.cy);
+      if (Number.isFinite(cx) && Number.isFinite(cy) && cx > 0 && cy > 0) {
+        const widthInches = Number((cx / 914400).toFixed(3));
+        const heightInches = Number((cy / 914400).toFixed(3));
+        const aspectRatio = Number((cx / cy).toFixed(4));
+        const is16x9 = Math.abs(cx / cy - 16 / 9) <= 0.03;
+        dimensions = { widthEmu: cx, heightEmu: cy, widthInches, heightInches, aspectRatio, is16x9 };
+      }
+    }
+  }
+
+  // Discover slides in presentation order first, falling back to ppt/slides/slideN.xml natural order.
+  const orderedSlidePaths: string[] = [];
+  if (presentationXml) {
+    const sldIdLst = /<p:sldIdLst\b[^>]*>([\s\S]*?)<\/p:sldIdLst>/i.exec(presentationXml)?.[1] ?? '';
+    for (const match of sldIdLst.matchAll(/<p:sldId\b[^>]*\/?>/gi)) {
+      const attrs = parseXmlAttrs(match[0]);
+      const relId = attrs['r:id'] ?? attrs.id;
+      const target = relId ? presRelById.get(relId)?.target : undefined;
+      if (target && entries.has(target) && !orderedSlidePaths.includes(target)) {
+        orderedSlidePaths.push(target);
+      }
+    }
+  }
+  if (!orderedSlidePaths.length) {
+    const fallbackSlides = [...entries.keys()]
+      .filter(k => /^ppt\/slides\/slide\d+\.xml$/i.test(k))
+      .sort((a, b) => {
+        const na = Number(/(\d+)\.xml$/i.exec(a)?.[1] ?? 0);
+        const nb = Number(/(\d+)\.xml$/i.exec(b)?.[1] ?? 0);
+        return na - nb;
+      });
+    orderedSlidePaths.push(...fallbackSlides);
+  }
+
+  const notesSlideFileCount = [...entries.keys()].filter(k => /^ppt\/notesSlides\/notesSlide\d+\.xml$/i.test(k)).length;
+  const slides: DesignPptxSlideAudit[] = [];
+
+  for (let idx = 0; idx < orderedSlidePaths.length; idx++) {
+    const slideNumber = idx + 1;
+    const slidePath = orderedSlidePaths[idx];
+    const slideBase = path.posix.basename(slidePath);
+    const slideDir = path.posix.dirname(slidePath);
+    const slideXml = entries.get(slidePath)?.toString('utf8') ?? '';
+    const relsPath = path.posix.join(slideDir, '_rels', `${slideBase}.rels`);
+    const slideRels = parseOoxmlRelationships(entries.get(relsPath)?.toString('utf8'), slideDir);
+    const hasContent = slideHasVisualOrTextContent(slideXml, slideRels, entries);
+
+    const notesRel = slideRels.find(rel => /\/notesSlide$/i.test(rel.type));
+    const fallbackNotesPath = `ppt/notesSlides/notesSlide${slideNumber}.xml`;
+    const notesPath = notesRel && entries.has(notesRel.target)
+      ? notesRel.target
+      : entries.has(fallbackNotesPath)
+        ? fallbackNotesPath
+        : null;
+    const notesText = notesPath ? extractNotesTextFromXml(entries.get(notesPath)!.toString('utf8')) : '';
+    slides.push({
+      slideNumber,
+      hasContent,
+      hasNotes: notesText.length > 0,
+      notesLength: notesText.length,
+    });
+  }
+
+  const slideCount = slides.length;
+  const notesSlideCount = slides.filter(s => s.hasNotes).length;
+  const notesCoverage = slideCount > 0 ? Number((notesSlideCount / slideCount).toFixed(3)) : 0;
+  const missingNotesSlides = slides.filter(s => !s.hasNotes).map(s => s.slideNumber);
+  const emptySlides = slides.filter(s => !s.hasContent).map(s => s.slideNumber);
+
+  const issues: string[] = [];
+  if (slideCount === 0) issues.push('PPTX contains no slides');
+  if (!dimensions) {
+    issues.push('PPTX is missing slide size metadata (p:sldSz)');
+  } else if (!dimensions.is16x9) {
+    issues.push(`PPTX slide aspect ratio is ${dimensions.aspectRatio.toFixed(2)}:1 (${dimensions.widthInches}in x ${dimensions.heightInches}in), expected 16:9`);
+  }
+  if (emptySlides.length > 0) {
+    issues.push(`PPTX has empty slide(s): ${emptySlides.join(', ')}`);
+  }
+  if (missingNotesSlides.length > 0) {
+    issues.push(`PPTX is missing speaker notes on slide(s): ${missingNotesSlides.join(', ')}`);
+  }
+
+  return {
+    ok: issues.length === 0,
+    found: true,
+    ...(meta.exportId ? { exportId: meta.exportId } : {}),
+    ...(meta.filename ? { filename: meta.filename } : {}),
+    ...revisionMeta,
+    validZip: true,
+    slideCount,
+    dimensions,
+    notesSlideFileCount,
+    notesSlideCount,
+    notesCoverage,
+    missingNotesSlides,
+    emptySlides,
+    slides,
+    issues,
+  };
+}
+
+function escapeHtmlText(raw: string): string {
+  return raw.replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]!));
+}
+
+function buildContactSheetHtml(
+  tiles: Array<{ label: string; dataUri: string; badge: string; failed: boolean }>,
+  cols: number,
+  tileWidth: number,
+  tileHeight: number,
+): { html: string; width: number; height: number } {
+  const rows = Math.max(1, Math.ceil(tiles.length / cols));
+  const pad = 16;
+  const gap = 16;
+  const headerHeight = 32;
+  const cardHeight = headerHeight + tileHeight;
+  const width = pad * 2 + cols * tileWidth + (cols - 1) * gap;
+  const height = pad * 2 + rows * cardHeight + (rows - 1) * gap;
+  const cards = tiles.map((tile, idx) => `
+    <figure class="tile${tile.failed ? ' tile-fail' : ''}">
+      <figcaption>
+        <span class="label">[${idx + 1}] ${escapeHtmlText(tile.label)}</span>
+        <span class="badge ${tile.failed ? 'bad' : 'ok'}">${escapeHtmlText(tile.badge)}</span>
+      </figcaption>
+      <div class="frame"><img src="${tile.dataUri}" alt="" /></div>
+    </figure>`).join('\n');
+  const html = `<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body { width: ${width}px; height: ${height}px; overflow: hidden; background: #111318; color: #f3f4f6; font-family: system-ui, -apple-system, sans-serif; }
+    .grid { display: grid; grid-template-columns: repeat(${cols}, ${tileWidth}px); gap: ${gap}px; padding: ${pad}px; }
+    .tile { width: ${tileWidth}px; height: ${cardHeight}px; background: #181b24; border: 1px solid #2b3142; border-radius: 10px; overflow: hidden; display: flex; flex-direction: column; }
+    .tile.tile-fail { border-color: #ef4444; }
+    figcaption { height: ${headerHeight}px; padding: 0 10px; display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; background: #1f2430; border-bottom: 1px solid #2b3142; }
+    .label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; color: #e5e7eb; }
+    .badge { flex-shrink: 0; padding: 2px 7px; border-radius: 999px; font-size: 11px; font-weight: 600; }
+    .badge.ok { background: rgba(16, 185, 129, 0.18); color: #6ee7b7; }
+    .badge.bad { background: rgba(239, 68, 68, 0.2); color: #fca5a5; }
+    .frame { width: ${tileWidth}px; height: ${tileHeight}px; display: grid; place-items: center; background: #0d1016; overflow: hidden; }
+    .frame img { max-width: 100%; max-height: 100%; object-fit: contain; display: block; }
+  </style>
+</head>
+<body>
+  <main class="grid">${cards}</main>
+</body>
+</html>`;
+  return { html, width, height };
+}
+
 const MIME_BY_EXT: Record<string, string> = {
   html: 'text/html; charset=utf-8', htm: 'text/html; charset=utf-8', css: 'text/css; charset=utf-8',
   js: 'text/javascript; charset=utf-8', mjs: 'text/javascript; charset=utf-8', cjs: 'text/javascript; charset=utf-8',
@@ -786,6 +1250,8 @@ export class DesignProjects {
   private readonly blobsDir: string;
   private readonly commentsDir: string;
   private readonly requestsDir: string;
+  private readonly exportsDir: string;
+  private readonly diagnosticsDir: string;
   private readonly catalogPath: string;
   private readonly lockPath: string;
   private readonly commentPreviews = new Map<string, CommentPreview>();
@@ -801,12 +1267,22 @@ export class DesignProjects {
     this.blobsDir = path.join(this.root, 'blobs');
     this.commentsDir = path.join(this.root, 'comments');
     this.requestsDir = path.join(this.root, 'requests');
+    this.exportsDir = path.join(this.root, 'exports');
+    this.diagnosticsDir = path.join(this.root, 'diagnostics');
     this.catalogPath = path.join(this.root, 'projects.json');
     this.lockPath = path.join(this.root, 'design.lock');
   }
 
   private async ensureDirs() {
-    await Promise.all([this.projectsDir, this.versionsDir, this.blobsDir, this.commentsDir, this.requestsDir].map(dir => mkdir(dir, { recursive: true })));
+    await Promise.all([
+      this.projectsDir,
+      this.versionsDir,
+      this.blobsDir,
+      this.commentsDir,
+      this.requestsDir,
+      this.exportsDir,
+      this.diagnosticsDir,
+    ].map(dir => mkdir(dir, { recursive: true })));
   }
 
   private async lock<T>(fn: () => Promise<T>): Promise<T> {
@@ -1102,7 +1578,10 @@ export class DesignProjects {
         rm(this.projectDir(pid), { recursive: true, force: true }),
         rm(this.versionPath(pid), { force: true }),
         rm(this.commentPath(pid), { force: true }),
+        rm(path.join(this.diagnosticsDir, pid), { recursive: true, force: true }),
       ]);
+      // Best-effort cleanup of managed export artifacts belonging to this deleted project.
+      await this.pruneProjectExports(pid).catch(() => {});
       return { deletedId: pid };
     }));
   }
@@ -1744,7 +2223,10 @@ export class DesignProjects {
         rel = decodeURIComponent(u.pathname).replace(/^\/+/, '');
       } catch { res.writeHead(400); res.end('Invalid path'); return; }
       const body = files.get(rel);
-      if (!body) { res.writeHead(404); res.end('Not found'); return; }
+      if (!body) {
+        if (rel === 'favicon.ico') { res.writeHead(204, { 'Cache-Control': 'no-store' }); res.end(); return; }
+        res.writeHead(404); res.end('Not found'); return;
+      }
       const mime = mimeFor(rel);
       const headers: Record<string, string> = { 'Content-Type': mime, 'Cache-Control': 'no-store' };
       if (options?.isolated) {
@@ -1811,6 +2293,7 @@ export class DesignProjects {
     filename: string;
     mime: string;
     data: Buffer;
+    projectRevision: string;
     blockedExternalResources?: string[];
     blockedExternalResourceCount?: number;
     blockedExternalCountIsLowerBound?: boolean;
@@ -1818,7 +2301,10 @@ export class DesignProjects {
   }> {
     if (!designExportFormats.includes(input.format)) throw new DesignError('INVALID_ARGUMENT', `Unsupported export format: ${input.format}`);
     const { stored, files, entry: snapshotEntry } = await this.snapshotMap(id, input.versionId);
-    const slug = stored.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'design-project';
+    const projectRevision = computeRevision(
+      [...files.entries()].map(([p, b]) => ({ path: p, size: b.length, sha256: sha256(b) })),
+    );
+    const slug = safeDesignExportBasename(stored.title);
     const entry = input.filePath ? cleanDesignPath(input.filePath) : snapshotEntry;
 
     if (input.format === 'zip' || input.format === 'open-design') {
@@ -1833,11 +2319,11 @@ export class DesignProjects {
         }
         entries.push({ name: '.open-design/project.json', data: Buffer.from(JSON.stringify(buildOpenDesignProjectJson(stored), null, 2), 'utf8') });
       }
-      return { filename: `${slug}${input.format === 'open-design' ? '-opendesign' : ''}.zip`, mime: 'application/zip', data: zip(entries) };
+      return { filename: `${slug}${input.format === 'open-design' ? '-opendesign' : ''}.zip`, mime: 'application/zip', data: zip(entries), projectRevision };
     }
 
     if (input.format === 'html') {
-      return { filename: `${slug}.html`, mime: 'text/html; charset=utf-8', data: Buffer.from(this.inlineHtml(entry, files), 'utf8') };
+      return { filename: `${slug}.html`, mime: 'text/html; charset=utf-8', data: Buffer.from(this.inlineHtml(entry, files), 'utf8'), projectRevision };
     }
 
     if (!files.has(entry)) throw new DesignError('NOT_FOUND', `Entry file ${entry} not found`);
@@ -1933,14 +2419,14 @@ export class DesignProjects {
 
             if (input.format === 'png') {
               const buf = Buffer.from(await page.screenshot({ type: 'png', fullPage: !isDeck }));
-              return { filename: `${slug}.png`, mime: 'image/png', data: buf, ...diagnostics() };
+              return { filename: `${slug}.png`, mime: 'image/png', data: buf, projectRevision, ...diagnostics() };
             }
 
             if (input.format === 'pdf') {
               const pdf = Buffer.from(await page.pdf(isDeck
                 ? { width: '1920px', height: '1080px', printBackground: true, margin: { top: 0, right: 0, bottom: 0, left: 0 } }
                 : { format: 'A4', printBackground: true, preferCSSPageSize: true }));
-              return { filename: `${slug}.pdf`, mime: 'application/pdf', data: pdf, ...diagnostics() };
+              return { filename: `${slug}.pdf`, mime: 'application/pdf', data: pdf, projectRevision, ...diagnostics() };
             }
 
             // PPTX: capture every slide (via OD deck protocol or slide elements) + speaker notes.
@@ -1979,6 +2465,7 @@ export class DesignProjects {
               filename: `${slug}.pptx`,
               mime: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
               data: Buffer.from(out),
+              projectRevision,
               ...diagnostics(),
             };
           } finally {
@@ -1991,6 +2478,883 @@ export class DesignProjects {
         await browser.close().catch(() => {});
       }
     }, { isolated: true, allowLocalFrames: true });
+  }
+
+  private exportMetaPath(exportId: string): string {
+    if (typeof exportId !== 'string' || !UUID_RE.test(exportId)) {
+      throw new DesignError('INVALID_ARGUMENT', 'Invalid design export id');
+    }
+    return path.join(this.exportsDir, `${exportId}.json`);
+  }
+
+  private exportBlobPath(blobFile: string): string {
+    if (!/^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}\.bin$/.test(blobFile)) {
+      throw new DesignError('INVALID_ARGUMENT', 'Invalid design export blob name');
+    }
+    const resolved = path.resolve(this.exportsDir, blobFile);
+    const rootPrefix = path.resolve(this.exportsDir) + path.sep;
+    if (!resolved.startsWith(rootPrefix)) {
+      throw new DesignError('INVALID_ARGUMENT', 'Unsafe design export path');
+    }
+    return resolved;
+  }
+
+  async saveExportRecord(
+    projectId: string,
+    exported: { filename: string; mime: string; data: Buffer; projectRevision?: string | null },
+    meta: { format: DesignExportFormat; versionId?: string | null; projectRevision?: string | null; filePath?: string | null; outputPath?: string },
+  ): Promise<{ exportId: string; record: DesignExportRecord; downloadUrl: string }> {
+    const pid = validateId(projectId);
+    await this.ensureDirs();
+    const exportId = randomUUID();
+    const blobFile = `${exportId}.bin`;
+    const blobPath = this.exportBlobPath(blobFile);
+    const tmpBlob = `${blobPath}.${randomUUID()}.tmp`;
+    await writeFile(tmpBlob, exported.data);
+    await rename(tmpBlob, blobPath);
+
+    if (typeof meta.outputPath === 'string' && meta.outputPath.trim()) {
+      const explicitOut = path.resolve(meta.outputPath);
+      await mkdir(path.dirname(explicitOut), { recursive: true });
+      await writeFile(explicitOut, exported.data);
+    }
+
+    let projectRevision = meta.projectRevision !== undefined
+      ? meta.projectRevision
+      : exported.projectRevision;
+    if (projectRevision === undefined) {
+      try {
+        const { files } = await this.snapshotMap(pid, meta.versionId);
+        projectRevision = computeRevision(
+          [...files.entries()].map(([p, b]) => ({ path: p, size: b.length, sha256: sha256(b) })),
+        );
+      } catch {
+        projectRevision = null;
+      }
+    }
+
+    const record: DesignExportRecord = {
+      exportId,
+      projectId: pid,
+      format: meta.format,
+      filename: exported.filename,
+      mime: exported.mime,
+      sizeBytes: exported.data.length,
+      createdAt: Date.now(),
+      versionId: meta.versionId ?? null,
+      projectRevision,
+      filePath: meta.filePath ?? null,
+      blobFile,
+    };
+    await atomicJson(this.exportMetaPath(exportId), record);
+    return {
+      exportId,
+      record,
+      downloadUrl: designRoutes.exportDownload(pid, exportId),
+    };
+  }
+
+  async readExportRecord(exportId: string, expectedProjectId?: string): Promise<{ record: DesignExportRecord; data: Buffer }> {
+    const metaPath = this.exportMetaPath(exportId);
+    const expectedPid = expectedProjectId !== undefined ? validateId(expectedProjectId) : undefined;
+    const record = await jsonFile<DesignExportRecord | null>(metaPath, null);
+    if (!record || record.exportId !== exportId) {
+      throw new DesignError('NOT_FOUND', `Design export ${exportId} not found`);
+    }
+    if (expectedPid && record.projectId !== expectedPid) {
+      throw new DesignError('NOT_FOUND', `Design export ${exportId} not found for project ${expectedPid}`);
+    }
+    const blobPath = this.exportBlobPath(record.blobFile);
+    if (!existsSync(blobPath)) {
+      throw new DesignError('NOT_FOUND', `Design export payload missing for ${exportId}`);
+    }
+    return { record, data: await readFile(blobPath) };
+  }
+
+  async findLatestExport(projectId: string, format: DesignExportFormat): Promise<{ record: DesignExportRecord; data: Buffer } | null> {
+    const pid = validateId(projectId);
+    let entries;
+    try {
+      entries = await readdir(this.exportsDir, { withFileTypes: true });
+    } catch {
+      return null;
+    }
+    let latest: DesignExportRecord | null = null;
+    for (const entry of entries) {
+      if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
+      const candidateId = entry.name.slice(0, -'.json'.length);
+      if (!UUID_RE.test(candidateId)) continue;
+      const rec = await jsonFile<DesignExportRecord | null>(path.join(this.exportsDir, entry.name), null);
+      if (!rec || rec.projectId !== pid || rec.format !== format) continue;
+      if (!latest || rec.createdAt > latest.createdAt) latest = rec;
+    }
+    if (!latest) return null;
+    try {
+      return await this.readExportRecord(latest.exportId, pid);
+    } catch {
+      return null;
+    }
+  }
+
+  private async pruneProjectExports(projectId: string): Promise<void> {
+    let entries;
+    try {
+      entries = await readdir(this.exportsDir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
+      const metaPath = path.join(this.exportsDir, entry.name);
+      const rec = await jsonFile<DesignExportRecord | null>(metaPath, null);
+      if (!rec || rec.projectId !== projectId) continue;
+      await rm(metaPath, { force: true }).catch(() => {});
+      if (/^[a-f0-9-]+\.bin$/.test(rec.blobFile)) {
+        await rm(path.join(this.exportsDir, rec.blobFile), { force: true }).catch(() => {});
+      }
+    }
+  }
+
+  private async pruneProjectDiagnostics(projectId: string): Promise<void> {
+    const root = path.join(this.diagnosticsDir, projectId);
+    let entries;
+    try {
+      entries = await readdir(root, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    const dirs = entries.filter(e => e.isDirectory()).map(e => e.name).sort();
+    const excess = dirs.length - MAX_DIAGNOSTIC_RUNS_PER_PROJECT;
+    for (let i = 0; i < excess; i++) {
+      await rm(path.join(root, dirs[i]), { recursive: true, force: true }).catch(() => {});
+    }
+  }
+
+  async verify(
+    id: string,
+    input: {
+      entry?: string;
+      viewports?: DesignVerifyViewport[];
+      steps?: DesignVerifyStep[];
+      checkExportedPptx?: boolean;
+      exportId?: string;
+    } = {},
+  ): Promise<DesignVerifyResult> {
+    const pid = validateId(id);
+    const { stored, files, entry: snapshotEntry } = await this.snapshotMap(pid);
+    const fileManifest = [...files.entries()].map(([p, b]) => ({ path: p, size: b.length, sha256: sha256(b) }));
+    const revision = computeRevision(fileManifest);
+    const entry = input.entry ? cleanDesignPath(input.entry) : snapshotEntry;
+    if (!files.has(entry)) throw new DesignError('NOT_FOUND', `Entry file ${entry} not found`);
+    if (fileKind(entry) !== 'html') {
+      throw new DesignError('INVALID_ARGUMENT', `Design verify requires an HTML entry file: ${entry}`);
+    }
+
+    const rawViewports = Array.isArray(input.viewports) && input.viewports.length > 0
+      ? input.viewports
+      : [{ width: 1280, height: 800, label: 'desktop' }];
+    if (rawViewports.length > MAX_VERIFY_VIEWPORTS) {
+      throw new DesignError('INVALID_ARGUMENT', `At most ${MAX_VERIFY_VIEWPORTS} viewports per verify call`);
+    }
+    const seenLabels = new Map<string, number>();
+    const viewports = rawViewports.map(vp => {
+      const width = Math.round(Number(vp?.width));
+      const height = Math.round(Number(vp?.height));
+      if (!Number.isSafeInteger(width) || width < 240 || width > 3840 || !Number.isSafeInteger(height) || height < 240 || height > 3840) {
+        throw new DesignError('INVALID_ARGUMENT', 'Viewport width and height must be integers between 240 and 3840');
+      }
+      const baseLabel = (typeof vp?.label === 'string' && vp.label.trim() ? vp.label.trim().slice(0, 40) : `${width}x${height}`);
+      const count = (seenLabels.get(baseLabel) ?? 0) + 1;
+      seenLabels.set(baseLabel, count);
+      const label = count === 1 ? baseLabel : `${baseLabel}-${count}`;
+      return { width, height, label };
+    });
+
+    const steps = Array.isArray(input.steps) ? input.steps : [];
+    if (steps.length > MAX_VERIFY_STEPS) {
+      throw new DesignError('INVALID_ARGUMENT', `At most ${MAX_VERIFY_STEPS} steps per verify call`);
+    }
+
+    await this.ensureDirs();
+    const runId = `${Date.now()}-${randomUUID().slice(0, 8)}`;
+    const diagDir = path.join(this.diagnosticsDir, pid, runId);
+    await mkdir(diagDir, { recursive: true });
+
+    const measureLayout = async (page: Page) => page.evaluate(() => {
+      const docEl = document.documentElement;
+      const body = document.body;
+      const clientWidth = docEl.clientWidth || window.innerWidth;
+      const scrollWidth = Math.max(docEl.scrollWidth || 0, body?.scrollWidth || 0);
+      const clientHeight = docEl.clientHeight || window.innerHeight;
+      const scrollHeight = Math.max(docEl.scrollHeight || 0, body?.scrollHeight || 0);
+      const overflowDeltaPx = Math.max(0, Math.round(scrollWidth - clientWidth));
+      const overflowX = overflowDeltaPx > 0;
+      const overflowingSelectors: string[] = [];
+      if (overflowX) {
+        const describeEl = (el: Element): string => {
+          const tag = el.tagName.toLowerCase();
+          const idPart = el.id ? `#${el.id}` : '';
+          const classPart = typeof el.className === 'string'
+            ? el.className.trim().split(/\s+/).filter(Boolean).slice(0, 2).map(c => `.${c}`).join('')
+            : '';
+          return `${tag}${idPart}${classPart}`;
+        };
+        const candidates = Array.from(document.querySelectorAll('body *'));
+        for (const el of candidates) {
+          if (overflowingSelectors.length >= 8) break;
+          const style = getComputedStyle(el);
+          if (style.display === 'none' || style.visibility === 'hidden') continue;
+          const rect = el.getBoundingClientRect();
+          if (rect.width <= 0 || rect.height <= 0) continue;
+          if (rect.right > clientWidth + 1) {
+            // Skip elements cleanly clipped by an overflow-hidden ancestor.
+            let clipped = false;
+            let parent = el.parentElement;
+            while (parent && parent !== docEl) {
+              const pStyle = getComputedStyle(parent);
+              if (pStyle.overflowX === 'hidden' || pStyle.overflowX === 'clip' || pStyle.overflowX === 'auto' || pStyle.overflowX === 'scroll') {
+                const pRect = parent.getBoundingClientRect();
+                if (pRect.right <= clientWidth + 1) { clipped = true; break; }
+              }
+              parent = parent.parentElement;
+            }
+            if (!clipped) {
+              const desc = `${describeEl(el)} (+${Math.round(rect.right - clientWidth)}px)`;
+              if (!overflowingSelectors.includes(desc)) overflowingSelectors.push(desc);
+            }
+          }
+        }
+      }
+      return { clientWidth, scrollWidth, clientHeight, scrollHeight, overflowX, overflowDeltaPx, overflowingSelectors };
+    });
+
+    const measureBrokenImages = async (page: Page) => page.evaluate(() => {
+      const describeEl = (el: Element): string => {
+        const tag = el.tagName.toLowerCase();
+        const idPart = el.id ? `#${el.id}` : '';
+        const classPart = typeof el.className === 'string'
+          ? el.className.trim().split(/\s+/).filter(Boolean).slice(0, 2).map(c => `.${c}`).join('')
+          : '';
+        return `${tag}${idPart}${classPart}`;
+      };
+      const out: Array<{ src: string; alt: string; selector: string }> = [];
+      for (const img of Array.from(document.querySelectorAll('img'))) {
+        if (out.length >= 20) break;
+        const rawSrc = img.getAttribute('src') || img.currentSrc || '';
+        if (!rawSrc.trim()) continue;
+        const style = getComputedStyle(img);
+        if (style.display === 'none' || style.visibility === 'hidden') continue;
+        const rect = img.getBoundingClientRect();
+        const inViewport = rect.bottom > 0 && rect.top < window.innerHeight && rect.right > 0 && rect.left < window.innerWidth;
+        const broken = (img.complete && img.naturalWidth === 0) || (!img.complete && inViewport);
+        if (broken) {
+          out.push({
+            src: rawSrc.slice(0, 200),
+            alt: (img.getAttribute('alt') || '').slice(0, 120),
+            selector: describeEl(img),
+          });
+        }
+      }
+      return out;
+    });
+
+    const blockedExternalSeen = new Set<string>();
+    let blockedExternalCountTruncated = false;
+    const blockedExternalSamples: string[] = [];
+    const viewportReports: DesignVerifyViewportReport[] = [];
+    const stepResults: DesignVerifyStepResult[] = [];
+    const screenshots: Array<{ label: string; path: string }> = [];
+    const contactTiles: Array<{ label: string; png: Buffer; badge: string; failed: boolean }> = [];
+    let deckHtmlAudit: DesignDeckHtmlAudit | undefined;
+
+    await this.withSnapshotServer(files, async baseUrl => {
+      const recordBlockedExternal = (rawUrl?: string) => {
+        if (!rawUrl) return;
+        const formatted = formatBlockedExternalResource(rawUrl, baseUrl);
+        if (!formatted || blockedExternalSeen.has(formatted)) return;
+        if (blockedExternalSeen.size >= MAX_BLOCKED_EXTERNAL_RESOURCE_COUNT) {
+          blockedExternalCountTruncated = true;
+          return;
+        }
+        blockedExternalSeen.add(formatted);
+        if (blockedExternalSamples.length < MAX_BLOCKED_EXTERNAL_RESOURCES) blockedExternalSamples.push(formatted);
+      };
+
+      const browser = await this.launchHeadless('export', { allowedOrigin: baseUrl });
+      try {
+        const snapshotHost = new URL(baseUrl).host;
+        const context = await browser.createBrowserContext({
+          downloadBehavior: { policy: 'deny' },
+          proxyServer: `http://${snapshotHost}`,
+          proxyBypassList: ['<-loopback>', snapshotHost],
+        });
+        try {
+          const pageUrl = `${baseUrl}/${entry.split('/').map(encodeURIComponent).join('/')}`;
+          const validViewportLabels = new Set(viewports.map(v => v.label));
+          const executedStepIndexes = new Set<number>();
+
+          for (let vpIndex = 0; vpIndex < viewports.length; vpIndex++) {
+            const vp = viewports[vpIndex];
+            const page = await context.newPage();
+            const cdp = await page.createCDPSession().catch(() => null);
+            try {
+              await page.setViewport({ width: vp.width, height: vp.height, deviceScaleFactor: 1 });
+              await page.setBypassServiceWorker(true);
+
+              const consoleErrors: string[] = [];
+              const pageErrors: string[] = [];
+              const failedLocalRequests: Array<{ url: string; status?: number; reason?: string }> = [];
+              let viewportBlockedExternal = false;
+
+              if (cdp) {
+                cdp.on('Audits.issueAdded', (event?: { issue?: { code?: string; details?: { contentSecurityPolicyIssueDetails?: { blockedURL?: string } } } }) => {
+                  const issue = event?.issue;
+                  if (issue?.code === 'ContentSecurityPolicyIssue') {
+                    viewportBlockedExternal = true;
+                    recordBlockedExternal(issue.details?.contentSecurityPolicyIssueDetails?.blockedURL);
+                  }
+                });
+                await cdp.send('Audits.enable').catch(() => {});
+              }
+
+              page.on('pageerror', error => {
+                const msg = error instanceof Error ? error.message : String(error);
+                if (msg && pageErrors.length < 50) pageErrors.push(msg.slice(0, 500));
+              });
+              page.on('console', msg => {
+                if (msg.type() !== 'error') return;
+                const text = msg.text().trim();
+                if (!text) return;
+                // Do not double-report isolated external resource blocks as runtime console errors.
+                if (
+                  viewportBlockedExternal
+                  && (
+                    /^Failed to load resource:\s*net::ERR_BLOCKED_BY_CLIENT\b/i.test(text)
+                    || /^Refused to (?:load|connect|execute)\b.*Content Security Policy/i.test(text)
+                  )
+                ) return;
+                if (consoleErrors.length < 50) consoleErrors.push(text.slice(0, 500));
+              });
+              page.on('response', response => {
+                const resUrl = response.url();
+                if (resUrl.startsWith(`${baseUrl}/`) && response.status() >= 400 && failedLocalRequests.length < 30) {
+                  failedLocalRequests.push({
+                    url: resUrl.slice(baseUrl.length),
+                    status: response.status(),
+                  });
+                }
+              });
+
+              await page.setRequestInterception(true);
+              let loadedEntry = false;
+              let subframeNavigations = 0;
+              page.on('request', request => {
+                const reqUrl = request.url();
+                const isNavigation = request.isNavigationRequest();
+                const isMainFrame = request.frame() === page.mainFrame();
+                const allowed = isAllowedVisualExportRequest({
+                  url: reqUrl,
+                  baseUrl,
+                  pageUrl,
+                  resourceType: request.resourceType(),
+                  isNavigation,
+                  isMainFrame,
+                  loadedEntry,
+                  subframeNavigations,
+                });
+                if (allowed && isNavigation) {
+                  if (isMainFrame) loadedEntry = true;
+                  else subframeNavigations++;
+                }
+                if (!allowed) {
+                  viewportBlockedExternal = true;
+                  recordBlockedExternal(reqUrl);
+                }
+                void (allowed ? request.continue() : request.abort('blockedbyclient')).catch(() => {});
+              });
+
+              const response = await page.goto(pageUrl, { waitUntil: 'load', timeout: 20_000 });
+              if (!response?.ok()) {
+                throw new DesignError('NOT_FOUND', `Design verify could not load ${entry} (HTTP ${response?.status() ?? 'error'})`);
+              }
+              await Promise.race([
+                page.evaluate(() => document.fonts?.ready).catch(() => undefined),
+                new Promise(resolve => setTimeout(resolve, 3000)),
+              ]);
+              await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))).catch(() => {});
+              await new Promise(resolve => setTimeout(resolve, 120));
+
+              let layout = await measureLayout(page);
+              const brokenImages = await measureBrokenImages(page);
+
+              const safeVpSlug = safeDesignExportBasename(vp.label, `vp-${vpIndex + 1}`);
+              const shotPath = path.join(diagDir, `viewport-${vpIndex + 1}-${safeVpSlug}.png`);
+              const shotBuf = Buffer.from(await page.screenshot({ type: 'png' }));
+              await writeFile(shotPath, shotBuf);
+              const shotLabel = `${vp.label} (${vp.width}x${vp.height})`;
+              screenshots.push({ label: shotLabel, path: shotPath });
+              if (contactTiles.length < MAX_VERIFY_CONTACT_TILES) {
+                contactTiles.push({
+                  label: shotLabel,
+                  png: shotBuf,
+                  badge: layout.overflowX ? `OVERFLOW +${layout.overflowDeltaPx}px` : 'OK',
+                  failed: layout.overflowX || consoleErrors.length > 0 || pageErrors.length > 0 || brokenImages.length > 0,
+                });
+              }
+
+              // Deck HTML audit on the primary viewport.
+              if (stored.scenario === 'deck' && vpIndex === 0) {
+                const deckMeta = await page.evaluate(selector => {
+                  const slides = Array.from(document.querySelectorAll(selector))
+                    .filter(el => !el.parentElement?.closest(selector));
+                  let notes: string[] = [];
+                  const script = document.getElementById('speaker-notes');
+                  if (script?.textContent) {
+                    try {
+                      const parsed = JSON.parse(script.textContent);
+                      notes = Array.isArray(parsed) ? parsed.map(String) : Array.isArray(parsed?.notes) ? parsed.notes.map(String) : [];
+                    } catch {}
+                  }
+                  if (!notes.length) {
+                    notes = slides.map(el => el.querySelector('aside.notes, .notes')?.textContent?.trim() ?? '');
+                  }
+                  return { slideCount: slides.length, notes };
+                }, DESIGN_DECK_SLIDE_SELECTOR);
+
+                if (deckMeta.slideCount > 0) {
+                  const missingNotesSlides: number[] = [];
+                  const emptySlides: number[] = [];
+                  const slideOverflows: Array<{ slideNumber: number; overflowX: boolean; overflowDeltaPx: number }> = [];
+                  const captureSlideThumbs = deckMeta.slideCount > 1 && viewports.length === 1 && steps.length === 0;
+                  for (let s = 0; s < deckMeta.slideCount; s++) {
+                    if (deckMeta.slideCount > 1) await showSnapshotSlide(page, s);
+                    const slideNumber = s + 1;
+                    if (!deckMeta.notes[s]?.trim()) missingNotesSlides.push(slideNumber);
+                    const slideCheck = await page.evaluate(({ selector, index }) => {
+                      const slides = Array.from(document.querySelectorAll(selector))
+                        .filter(el => !el.parentElement?.closest(selector));
+                      const el = slides[index] as HTMLElement | undefined;
+                      if (!el) return { hasContent: false, overflowX: false, overflowDeltaPx: 0 };
+                      const text = (el.innerText || el.textContent || '').trim();
+                      const hasMedia = Boolean(el.querySelector('img, svg, canvas, video, table'));
+                      const rect = el.getBoundingClientRect();
+                      const docOverflow = Math.max(0, Math.round(Math.max(document.documentElement.scrollWidth, document.body?.scrollWidth ?? 0) - document.documentElement.clientWidth));
+                      const elOverflow = Math.max(0, Math.round(el.scrollWidth - el.clientWidth));
+                      const overflowDeltaPx = Math.max(docOverflow, elOverflow);
+                      return {
+                        hasContent: (text.length > 0 || hasMedia) && rect.width > 0 && rect.height > 0,
+                        overflowX: overflowDeltaPx > 0,
+                        overflowDeltaPx,
+                      };
+                    }, { selector: DESIGN_DECK_SLIDE_SELECTOR, index: s });
+                    if (!slideCheck.hasContent) emptySlides.push(slideNumber);
+                    if (slideCheck.overflowX) {
+                      slideOverflows.push({ slideNumber, overflowX: true, overflowDeltaPx: slideCheck.overflowDeltaPx });
+                    }
+                    if (captureSlideThumbs && s > 0 && s < MAX_VERIFY_DECK_SLIDE_SHOTS && contactTiles.length < MAX_VERIFY_CONTACT_TILES) {
+                      const slideShotPath = path.join(diagDir, `slide-${slideNumber}.png`);
+                      const slideShotBuf = Buffer.from(await page.screenshot({ type: 'png' }));
+                      await writeFile(slideShotPath, slideShotBuf);
+                      screenshots.push({ label: `slide ${slideNumber}`, path: slideShotPath });
+                      contactTiles.push({
+                        label: `slide ${slideNumber}`,
+                        png: slideShotBuf,
+                        badge: slideCheck.overflowX ? `OVERFLOW +${slideCheck.overflowDeltaPx}px` : 'OK',
+                        failed: slideCheck.overflowX || !slideCheck.hasContent,
+                      });
+                    }
+                  }
+                  if (deckMeta.slideCount > 1) await showSnapshotSlide(page, 0);
+                  deckHtmlAudit = {
+                    slideCount: deckMeta.slideCount,
+                    notesCount: deckMeta.slideCount - missingNotesSlides.length,
+                    missingNotesSlides,
+                    emptySlides,
+                    slideOverflows,
+                  };
+                }
+              }
+
+              // Execute interaction steps scoped to this viewport (defaulting untargeted steps to viewport 0).
+              const targetedSteps = steps
+                .map((step, index) => ({ step, index }))
+                .filter(({ step }) => (step.viewport ? step.viewport === vp.label : vpIndex === 0));
+
+              let ranMutatingStep = false;
+              let afterStepsScreenshotPath: string | undefined;
+
+              for (const { step, index } of targetedSteps) {
+                executedStepIndexes.add(index);
+                const stepResult: DesignVerifyStepResult = {
+                  index,
+                  type: step.type,
+                  viewport: vp.label,
+                  ...(step.label ? { label: step.label } : {}),
+                  ...(step.selector ? { selector: step.selector } : {}),
+                  passed: false,
+                };
+                try {
+                  if (step.type === 'click') {
+                    if (!step.selector) throw new Error('click step requires selector');
+                    await page.waitForSelector(step.selector, { visible: true, timeout: 2500 });
+                    await page.click(step.selector);
+                    await new Promise(resolve => setTimeout(resolve, 150));
+                    ranMutatingStep = true;
+                    stepResult.passed = true;
+                    stepResult.detail = `Clicked ${step.selector}`;
+                  } else if (step.type === 'fill') {
+                    if (!step.selector) throw new Error('fill step requires selector');
+                    const value = typeof step.value === 'string' ? step.value : '';
+                    await page.waitForSelector(step.selector, { visible: true, timeout: 2500 });
+                    await page.focus(step.selector);
+                    await page.$eval(step.selector, (el, nextVal) => {
+                      if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
+                        el.value = nextVal;
+                        el.dispatchEvent(new Event('input', { bubbles: true }));
+                        el.dispatchEvent(new Event('change', { bubbles: true }));
+                      } else if ((el as HTMLElement).isContentEditable) {
+                        el.textContent = nextVal;
+                        el.dispatchEvent(new Event('input', { bubbles: true }));
+                      } else {
+                        throw new Error('Target element is not fillable');
+                      }
+                    }, value);
+                    await new Promise(resolve => setTimeout(resolve, 100));
+                    ranMutatingStep = true;
+                    stepResult.passed = true;
+                    stepResult.detail = `Filled ${step.selector}`;
+                  } else if (step.type === 'select') {
+                    if (!step.selector) throw new Error('select step requires selector');
+                    const value = typeof step.value === 'string' ? step.value : '';
+                    await page.waitForSelector(step.selector, { visible: true, timeout: 2500 });
+                    const selected = await page.select(step.selector, value);
+                    if (!selected.includes(value)) {
+                      throw new Error(`Option "${value}" was not selected on ${step.selector}`);
+                    }
+                    await new Promise(resolve => setTimeout(resolve, 100));
+                    ranMutatingStep = true;
+                    stepResult.passed = true;
+                    stepResult.detail = `Selected "${value}" on ${step.selector}`;
+                  } else if (step.type === 'wait') {
+                    const timeoutMs = Math.max(0, Math.min(10_000, Math.round(Number(step.ms ?? (step.selector ? 3000 : 250)))));
+                    if (step.selector) {
+                      await page.waitForSelector(step.selector, { visible: step.visible !== false, timeout: timeoutMs });
+                      stepResult.detail = `Selector ${step.selector} appeared`;
+                    } else {
+                      await new Promise(resolve => setTimeout(resolve, timeoutMs));
+                      stepResult.detail = `Waited ${timeoutMs}ms`;
+                    }
+                    ranMutatingStep = true;
+                    stepResult.passed = true;
+                  } else if (step.type === 'assertSelector') {
+                    if (!step.selector) throw new Error('assertSelector step requires selector');
+                    const check = await page.evaluate(({ selector, textContains, requireVisible, minCount }) => {
+                      const nodes = Array.from(document.querySelectorAll(selector));
+                      const matching = nodes.filter(node => {
+                        if (requireVisible) {
+                          const style = getComputedStyle(node);
+                          const rect = node.getBoundingClientRect();
+                          if (style.display === 'none' || style.visibility === 'hidden' || rect.width <= 0 || rect.height <= 0) {
+                            return false;
+                          }
+                        }
+                        if (textContains !== undefined) {
+                          const normalized = ((node as HTMLElement).innerText || node.textContent || '').replace(/\s+/g, ' ').trim();
+                          if (!normalized.includes(textContains)) return false;
+                        }
+                        return true;
+                      });
+                      return { total: nodes.length, matched: matching.length, passed: matching.length >= minCount };
+                    }, {
+                      selector: step.selector,
+                      textContains: step.textContains,
+                      requireVisible: step.visible !== false,
+                      minCount: step.minCount ?? 1,
+                    });
+                    stepResult.passed = check.passed;
+                    stepResult.detail = check.passed
+                      ? `Matched ${check.matched} element(s) for ${step.selector}`
+                      : `Expected at least ${step.minCount ?? 1} matching element(s) for ${step.selector}, found ${check.matched} (total DOM nodes: ${check.total})`;
+                  } else if (step.type === 'assertNoOverflow') {
+                    const currentLayout = await measureLayout(page);
+                    stepResult.overflowX = currentLayout.overflowX;
+                    stepResult.overflowDeltaPx = currentLayout.overflowDeltaPx;
+                    stepResult.passed = !currentLayout.overflowX;
+                    stepResult.detail = currentLayout.overflowX
+                      ? `Horizontal overflow detected: scrollWidth ${currentLayout.scrollWidth} > clientWidth ${currentLayout.clientWidth} (+${currentLayout.overflowDeltaPx}px)`
+                      : `No horizontal overflow (${currentLayout.scrollWidth} <= ${currentLayout.clientWidth})`;
+                  } else {
+                    throw new Error(`Unsupported step type: ${(step as { type?: unknown }).type}`);
+                  }
+                } catch (err) {
+                  stepResult.passed = false;
+                  stepResult.detail = err instanceof Error ? err.message : String(err);
+                }
+                stepResults.push(stepResult);
+              }
+
+              if (ranMutatingStep) {
+                const postLayout = await measureLayout(page);
+                if (postLayout.overflowDeltaPx > layout.overflowDeltaPx) {
+                  layout = postLayout;
+                }
+                afterStepsScreenshotPath = path.join(diagDir, `viewport-${vpIndex + 1}-${safeVpSlug}-after-steps.png`);
+                const afterBuf = Buffer.from(await page.screenshot({ type: 'png' }));
+                await writeFile(afterStepsScreenshotPath, afterBuf);
+                const afterLabel = `${vp.label} after steps`;
+                screenshots.push({ label: afterLabel, path: afterStepsScreenshotPath });
+                if (contactTiles.length < MAX_VERIFY_CONTACT_TILES) {
+                  const anyStepFailed = stepResults.some(s => s.viewport === vp.label && !s.passed);
+                  contactTiles.push({
+                    label: afterLabel,
+                    png: afterBuf,
+                    badge: postLayout.overflowX
+                      ? `OVERFLOW +${postLayout.overflowDeltaPx}px`
+                      : anyStepFailed ? 'STEP FAILED' : 'AFTER STEPS',
+                    failed: postLayout.overflowX || anyStepFailed,
+                  });
+                }
+              }
+
+              // Allow any trailing async console/page errors to flush.
+              await new Promise(resolve => setTimeout(resolve, 40));
+
+              viewportReports.push({
+                label: vp.label,
+                width: vp.width,
+                height: vp.height,
+                clientWidth: layout.clientWidth,
+                scrollWidth: layout.scrollWidth,
+                clientHeight: layout.clientHeight,
+                scrollHeight: layout.scrollHeight,
+                overflowX: layout.overflowX,
+                overflowDeltaPx: layout.overflowDeltaPx,
+                overflowingSelectors: layout.overflowingSelectors,
+                consoleErrors,
+                pageErrors,
+                failedLocalRequests,
+                brokenImages,
+                screenshotPath: shotPath,
+                ...(afterStepsScreenshotPath ? { afterStepsScreenshotPath } : {}),
+              });
+            } finally {
+              await cdp?.detach().catch(() => {});
+              await page.close().catch(() => {});
+            }
+          }
+
+          // Report any step targeting an unknown viewport label.
+          for (let index = 0; index < steps.length; index++) {
+            if (executedStepIndexes.has(index)) continue;
+            const step = steps[index];
+            stepResults.push({
+              index,
+              type: step.type,
+              viewport: step.viewport ?? '',
+              ...(step.label ? { label: step.label } : {}),
+              ...(step.selector ? { selector: step.selector } : {}),
+              passed: false,
+              detail: `Step targeted unknown viewport "${step.viewport}" (available: ${[...validViewportLabels].join(', ')})`,
+            });
+          }
+
+          // Build a downscaled labeled contact sheet PNG inside the isolated browser (no external binaries).
+          const contactSheetPath = path.join(diagDir, 'contact-sheet.png');
+          const cols = contactTiles.length <= 1 ? 1 : contactTiles.length <= 4 ? 2 : 3;
+          const tileWidth = cols === 1 ? 960 : cols === 2 ? 560 : 400;
+          const tileHeight = cols === 1 ? 600 : cols === 2 ? 360 : 260;
+          const sheet = buildContactSheetHtml(
+            contactTiles.map(tile => ({
+              label: tile.label,
+              dataUri: `data:image/png;base64,${tile.png.toString('base64')}`,
+              badge: tile.badge,
+              failed: tile.failed,
+            })),
+            cols,
+            tileWidth,
+            tileHeight,
+          );
+          const sheetPage = await context.newPage();
+          try {
+            await sheetPage.setViewport({ width: sheet.width, height: sheet.height, deviceScaleFactor: 1 });
+            await sheetPage.setRequestInterception(true);
+            sheetPage.on('request', req => {
+              const u = req.url();
+              const okUrl = u === 'about:blank' || u.startsWith('data:image/png;');
+              void (okUrl ? req.continue() : req.abort('blockedbyclient')).catch(() => {});
+            });
+            await sheetPage.setContent(sheet.html, { waitUntil: 'load' });
+            await sheetPage.screenshot({ path: contactSheetPath, type: 'png' });
+          } finally {
+            await sheetPage.close().catch(() => {});
+          }
+        } finally {
+          await context.close().catch(() => {});
+        }
+      } finally {
+        await browser.close().catch(() => {});
+      }
+    }, { isolated: true, allowLocalFrames: true });
+
+    await this.pruneProjectDiagnostics(pid).catch(() => {});
+
+    const issues: string[] = [];
+    const warnings: string[] = [];
+
+    // Optional / automatic PPTX structural & speaker-notes verification.
+    let pptxAudit: DesignPptxAudit | undefined;
+    let staleExport = false;
+    if (input.exportId) {
+      const { record, data } = await this.readExportRecord(input.exportId, pid);
+      if (record.format !== 'pptx') {
+        throw new DesignError('INVALID_ARGUMENT', `Export ${input.exportId} is format "${record.format}", expected "pptx"`);
+      }
+      const matchesCurrentRevision = Boolean(record.projectRevision && record.projectRevision === revision);
+      const isStale = !matchesCurrentRevision;
+      pptxAudit = inspectPptxBuffer(data, {
+        exportId: record.exportId,
+        filename: record.filename,
+        projectRevision: record.projectRevision ?? null,
+        matchesCurrentRevision,
+        staleExport: isStale,
+      });
+      if (isStale) {
+        staleExport = true;
+        warnings.push(
+          `Audited PPTX "${record.filename}" (${record.exportId}) does not match the current project revision (${record.projectRevision ? record.projectRevision.slice(0, 12) : 'unknown'} vs ${revision.slice(0, 12)}). Re-export with format="pptx" to verify the latest slides.`,
+        );
+      }
+    } else if (input.checkExportedPptx === true || (stored.scenario === 'deck' && input.checkExportedPptx !== false)) {
+      const latestPptx = await this.findLatestExport(pid, 'pptx');
+      if (latestPptx) {
+        const matchesCurrentRevision = Boolean(
+          latestPptx.record.projectRevision && latestPptx.record.projectRevision === revision,
+        );
+        if (matchesCurrentRevision || input.checkExportedPptx === true) {
+          const isStale = !matchesCurrentRevision;
+          pptxAudit = inspectPptxBuffer(latestPptx.data, {
+            exportId: latestPptx.record.exportId,
+            filename: latestPptx.record.filename,
+            projectRevision: latestPptx.record.projectRevision ?? null,
+            matchesCurrentRevision,
+            staleExport: isStale,
+          });
+          if (isStale) {
+            staleExport = true;
+            warnings.push(
+              `Audited PPTX "${latestPptx.record.filename}" (${latestPptx.record.exportId}) does not match the current project revision (${latestPptx.record.projectRevision ? latestPptx.record.projectRevision.slice(0, 12) : 'unknown'} vs ${revision.slice(0, 12)}). Re-export with format="pptx" to verify the latest slides.`,
+            );
+          }
+        } else {
+          // Automatic deck verification skips exports that predate the current revision so HTML edits never fail on stale PPTX issues.
+          staleExport = true;
+          warnings.push(
+            `Skipped automatic PPTX audit because latest export "${latestPptx.record.filename}" (${latestPptx.record.exportId}) predates the current project revision (${latestPptx.record.projectRevision ? latestPptx.record.projectRevision.slice(0, 12) : 'unknown'} vs ${revision.slice(0, 12)}). Re-export with format="pptx" to verify the latest slides, or pass checkExportedPptx=true / exportId to audit the older export explicitly.`,
+          );
+        }
+      } else if (input.checkExportedPptx === true) {
+        pptxAudit = {
+          ok: false,
+          found: false,
+          validZip: false,
+          slideCount: 0,
+          dimensions: null,
+          notesSlideFileCount: 0,
+          notesSlideCount: 0,
+          notesCoverage: 0,
+          missingNotesSlides: [],
+          emptySlides: [],
+          slides: [],
+          issues: ['No exported .pptx file found for this project. Export with format="pptx" first.'],
+        };
+      }
+    }
+
+    const allConsoleErrors = viewportReports.flatMap(vp => vp.consoleErrors.map(msg => `[${vp.label}] ${msg}`));
+    const allPageErrors = viewportReports.flatMap(vp => vp.pageErrors.map(msg => `[${vp.label}] ${msg}`));
+    const allBrokenImages = viewportReports.flatMap(vp => vp.brokenImages.map(img => ({ viewport: vp.label, ...img })));
+    const overflowX = viewportReports.some(vp => vp.overflowX);
+    const maxOverflowDeltaPx = viewportReports.reduce((max, vp) => Math.max(max, vp.overflowDeltaPx), 0);
+
+    for (const vp of viewportReports) {
+      if (vp.overflowX) {
+        const offenderHint = vp.overflowingSelectors.length ? ` (offenders: ${vp.overflowingSelectors.slice(0, 3).join(', ')})` : '';
+        issues.push(`Horizontal overflow at ${vp.label} (${vp.width}x${vp.height}): scrollWidth ${vp.scrollWidth} > clientWidth ${vp.clientWidth} (+${vp.overflowDeltaPx}px)${offenderHint}`);
+      }
+      if (vp.consoleErrors.length) {
+        issues.push(`Console error(s) at ${vp.label}: ${vp.consoleErrors.slice(0, 3).join(' | ')}`);
+      }
+      if (vp.pageErrors.length) {
+        issues.push(`Uncaught page error(s) at ${vp.label}: ${vp.pageErrors.slice(0, 3).join(' | ')}`);
+      }
+      if (vp.failedLocalRequests.length) {
+        issues.push(`Failed local request(s) at ${vp.label}: ${vp.failedLocalRequests.slice(0, 3).map(r => `${r.url} (${r.status ?? r.reason ?? 'failed'})`).join(', ')}`);
+      }
+      if (vp.brokenImages.length) {
+        issues.push(`Broken image(s) at ${vp.label}: ${vp.brokenImages.slice(0, 3).map(img => img.src).join(', ')}`);
+      }
+    }
+    for (const step of stepResults) {
+      if (!step.passed) {
+        issues.push(`Step #${step.index + 1} (${step.type}) failed: ${step.detail ?? 'assertion failed'}`);
+      }
+    }
+    if (deckHtmlAudit) {
+      if (deckHtmlAudit.emptySlides.length) {
+        issues.push(`Deck HTML has empty slide(s): ${deckHtmlAudit.emptySlides.join(', ')}`);
+      }
+      if (deckHtmlAudit.slideOverflows.length) {
+        issues.push(`Deck HTML slide overflow on slide(s): ${deckHtmlAudit.slideOverflows.map(s => `${s.slideNumber} (+${s.overflowDeltaPx}px)`).join(', ')}`);
+      }
+      if (deckHtmlAudit.missingNotesSlides.length) {
+        warnings.push(`Deck HTML is missing speaker notes on slide(s): ${deckHtmlAudit.missingNotesSlides.join(', ')}`);
+      }
+    }
+    if (pptxAudit && !pptxAudit.ok) {
+      issues.push(...pptxAudit.issues);
+    }
+    if (blockedExternalSeen.size > 0) {
+      warnings.push(buildBlockedResourceWarning(blockedExternalSamples, blockedExternalSeen.size, blockedExternalCountTruncated));
+    }
+
+    const cols = contactTiles.length <= 1 ? 1 : contactTiles.length <= 4 ? 2 : 3;
+    const rows = Math.max(1, Math.ceil(contactTiles.length / cols));
+    const contactSheetPath = path.join(diagDir, 'contact-sheet.png');
+    const contactSheetLegend = `Grid ${cols}x${rows} (row-major): ` + contactTiles.map((tile, idx) => {
+      const r = Math.floor(idx / cols) + 1;
+      const c = (idx % cols) + 1;
+      return `[${idx + 1}] r${r}c${c}=${tile.label}`;
+    }).join(', ');
+
+    const ok = issues.length === 0;
+    return {
+      ok,
+      passed: ok,
+      projectId: pid,
+      scenario: stored.scenario,
+      entry,
+      revision,
+      viewports: viewportReports,
+      steps: stepResults,
+      consoleErrors: allConsoleErrors,
+      pageErrors: allPageErrors,
+      brokenImages: allBrokenImages,
+      overflowX,
+      maxOverflowDeltaPx,
+      screenshots,
+      contactSheetPath,
+      contactSheetLegend,
+      ...(deckHtmlAudit ? { deckHtmlAudit } : {}),
+      ...(pptxAudit ? { pptxAudit } : {}),
+      ...(staleExport ? { staleExport: true } : {}),
+      ...(blockedExternalSeen.size > 0 ? {
+        blockedExternalResources: blockedExternalSamples,
+        blockedExternalResourceCount: blockedExternalSeen.size,
+        ...(blockedExternalCountTruncated ? { blockedExternalCountIsLowerBound: true } : {}),
+      } : {}),
+      ...(warnings.length > 0 ? { warnings } : {}),
+      issues,
+    };
   }
 
   private async registerImportedFiles(rawEntries: Map<string, Buffer>, titleHint?: string, origin = ''): Promise<DesignProjectDetail> {
@@ -2502,6 +3866,41 @@ export async function designHttp(
       return true;
     }
 
+    const sendExportDownload = async (rawExportId: string, rawProjectId?: string) => {
+      const fetchSite = Array.isArray(req.headers['sec-fetch-site']) ? req.headers['sec-fetch-site'][0] : req.headers['sec-fetch-site'];
+      if (fetchSite !== undefined && fetchSite !== 'same-origin' && fetchSite !== 'none') {
+        return sendJson(403, { error: { code: 'INVALID_ARGUMENT', message: 'Cross-site design export downloads are not permitted' } });
+      }
+      const rawPath = (req.url || '').split('?', 1)[0];
+      if (/(?:^|\/)\.\.(?:\/|$)|%2e%2e|%2f|%5c|\\/i.test(rawPath)) {
+        throw new DesignError('INVALID_ARGUMENT', 'Unsafe export download path');
+      }
+      const decodedExportId = decodeURIComponent(rawExportId);
+      const decodedProjectId = rawProjectId !== undefined ? decodeURIComponent(rawProjectId) : undefined;
+      const { record, data } = await service.readExportRecord(decodedExportId, decodedProjectId);
+      res.writeHead(200, {
+        'Content-Type': record.mime,
+        'Content-Disposition': attachmentDisposition(record.filename),
+        'Content-Length': data.length,
+        'Cache-Control': 'private, no-store',
+        'Cross-Origin-Resource-Policy': 'same-origin',
+        'Content-Security-Policy': 'sandbox',
+        'X-Content-Type-Options': 'nosniff',
+      });
+      res.end(req.method === 'HEAD' ? undefined : data);
+      return true;
+    };
+
+    const projectExportDownload = /^projects\/([^/]+)\/exports\/([^/]+)$/.exec(sub);
+    if (projectExportDownload && (req.method === 'GET' || req.method === 'HEAD')) {
+      return await sendExportDownload(projectExportDownload[2], projectExportDownload[1]);
+    }
+
+    const directExportDownload = /^exports\/([^/]+)$/.exec(sub);
+    if (directExportDownload && (req.method === 'GET' || req.method === 'HEAD')) {
+      return await sendExportDownload(directExportDownload[1]);
+    }
+
     const deployMatch = /^projects\/([^/]+)\/deploy$/.exec(sub);
     if (deployMatch) {
       const id = deployMatch[1];
@@ -2676,18 +4075,22 @@ export async function dispatchDesignTool(
       case 'export': {
         if (!args.projectId || !args.format) throw new DesignError('INVALID_ARGUMENT', 'projectId and format are required');
         const exported = await service.exportProject(args.projectId, { format: args.format, versionId: args.versionId, filePath: args.filePath });
-        const exportDir = path.join(service.root, 'exports');
-        await mkdir(exportDir, { recursive: true });
-        const outPath = args.outputPath ? path.resolve(args.outputPath) : path.join(exportDir, `${Date.now()}-${exported.filename}`);
-        await mkdir(path.dirname(outPath), { recursive: true });
-        await writeFile(outPath, exported.data);
+        const saved = await service.saveExportRecord(args.projectId, exported, {
+          format: args.format,
+          versionId: args.versionId,
+          projectRevision: exported.projectRevision,
+          filePath: args.filePath,
+          outputPath: typeof args.outputPath === 'string' && args.outputPath.trim() ? args.outputPath : undefined,
+        });
         return {
           projectId: args.projectId,
+          exportId: saved.exportId,
           format: args.format,
           filename: exported.filename,
           mime: exported.mime,
+          sizeBytes: exported.data.length,
           bytes: exported.data.length,
-          outputPath: outPath,
+          downloadUrl: saved.downloadUrl,
           ...(exported.blockedExternalResourceCount ? {
             blockedExternalResources: exported.blockedExternalResources,
             blockedExternalResourceCount: exported.blockedExternalResourceCount,
@@ -2838,6 +4241,17 @@ export async function dispatchDesignTool(
       }
       default: throw new DesignError('INVALID_ARGUMENT', `Unknown comments action: ${args.action}`);
     }
+  }
+
+  if (name === 'motion_design_verify') {
+    if (!args.projectId) throw new DesignError('INVALID_ARGUMENT', 'projectId is required');
+    return service.verify(args.projectId, {
+      entry: args.entry,
+      viewports: args.viewports,
+      steps: args.steps,
+      checkExportedPptx: args.checkExportedPptx,
+      exportId: args.exportId,
+    });
   }
 
   throw new DesignError('INVALID_ARGUMENT', `Unknown design tool: ${name}`);

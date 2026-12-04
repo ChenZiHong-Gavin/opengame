@@ -227,7 +227,7 @@ async function maybeCompressRasterForPublish(
     return { data: originalBytes, ext, optimized: false };
   }
   const compressed = await transcodeRasterToWebp(sourcePath, originalBytes, isPng ? 'image/png' : 'image/jpeg', {
-    losslessPng: isPng,
+    losslessPng: false,
     quality: 82,
   });
   if (compressed) return { data: compressed, ext: '.webp', optimized: true };

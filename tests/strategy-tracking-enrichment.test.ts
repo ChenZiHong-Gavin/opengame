@@ -21,6 +21,8 @@ import { resumableDownload } from '../gateway/resumable-download.ts';
 import {
   approvedCapabilityIds,
   extractHttpStatus,
+  extractInvalidParam,
+  extractInvalidReason,
   extractUpstreamErrorCode,
   mediaGenerationError,
   mediaGenerationErrorCategory,
@@ -41,7 +43,7 @@ import { pluginRoot } from '../hyperframes.ts';
 import { ScenarioRuns } from '../gateway/scenario-runs.ts';
 import { SuperAgentConversations } from '../gateway/super-agent.ts';
 import { resolveCodexTraceSampleRate, shouldSampleCodexTurn } from '../shared/codex-session-tracking.ts';
-import { providerTrackingMeta, sanitizeScriptTelemetryAttribution, scriptProviderTrackingMeta } from '../gateway/media-telemetry.ts';
+import { providerTrackingMeta, recordMediaGenerationResult, resolveResultErrorFields, sanitizeScriptTelemetryAttribution, scriptProviderTrackingMeta } from '../gateway/media-telemetry.ts';
 import { productionApi } from '../gateway/opendesign.ts';
 
 function fakeTracker() {
@@ -628,7 +630,7 @@ test('Media tracking completeness: conservation funnel, failure_phase, http_stat
     pollMs: 5,
     fetcher: async (url, init = {}) => {
       const target = String(url);
-      if (target.endsWith('/api/v1/media/models?include_audio=true')) {
+      if (target.endsWith('/api/v1/media/models?include_audio=true&expand=schema')) {
         return Response.json({ models: [{ model: 'gpt-image-2', kind: 'image' }] });
       }
       if (target.endsWith('/images/generations') && init.method === 'POST') {
@@ -872,7 +874,7 @@ test('Media tracking review regressions: storage PUT 403, Cloud entitlement 403,
     pollMs: 10,
     fetcher: async (url, init = {}) => {
       const target = String(url);
-      if (target.endsWith('/api/v1/media/models?include_audio=true')) {
+      if (target.endsWith('/api/v1/media/models?include_audio=true&expand=schema')) {
         return Response.json({
           models: [
             { model: 'gpt-image-2', kind: 'image', capabilities: { edits: true, max_input_images: 4 } },
@@ -2144,7 +2146,7 @@ test('Multimodal failure attribution blind spots: AMR upstream codes, CONTENT_BL
       if (target.includes('speech-compat.example.com/v1/audio/speech')) {
         return new Response(JSON.stringify({ error: { code: 'content_policy_violation' } }), { status: 400, headers: { 'Content-Type': 'application/json' } });
       }
-      if (target.endsWith('/api/v1/media/models?include_audio=true')) {
+      if (target.endsWith('/api/v1/media/models?include_audio=true&expand=schema')) {
         return Response.json({ models: [{ model: 'gpt-image-2', kind: 'image', capabilities: { edits: true } }] });
       }
       if (target.endsWith('/images/generations')) {
@@ -2276,7 +2278,7 @@ test('Multimodal failure attribution blind spots: AMR upstream codes, CONTENT_BL
     pollMs: 5,
     fetcher: async (url, init = {}) => {
       const target = String(url);
-      if (target.endsWith('/api/v1/media/models?include_audio=true')) {
+      if (target.endsWith('/api/v1/media/models?include_audio=true&expand=schema')) {
         return Response.json({
           models: [
             { model: 'seedance-2.0', kind: 'video', capabilities: {} },
@@ -2386,7 +2388,7 @@ test('Multimodal failure attribution blind spots: AMR upstream codes, CONTENT_BL
     pollMs: 5,
     fetcher: async (url, init = {}) => {
       const target = String(url);
-      if (target.endsWith('/api/v1/media/models?include_audio=true')) {
+      if (target.endsWith('/api/v1/media/models?include_audio=true&expand=schema')) {
         return Response.json({ models: [{ model: 'seedream-5.5', kind: 'image', capabilities: {} }] });
       }
       if (target.endsWith('/images/generations') && init.method === 'POST') {
@@ -3027,4 +3029,145 @@ test('dynamic spatial model telemetry and audioKind attribution avoid hardcoded 
     }).audio_kind,
     'music',
   );
+});
+
+test('media_generation_result records bounded invalid_param and invalid_reason only on official API HTTP 400 invalid_request', async () => {
+  const captured: PendingEvent[] = [];
+  const tracking = createTracker({
+    registry: omEvents,
+    entrypoint: 'worker',
+    enabled: true,
+    flushIntervalMs: 0,
+    send: async (batch) => {
+      captured.push(...batch);
+      return 'accepted';
+    },
+  });
+
+  const emitResult = (
+    routeChannel: 'amr_account' | 'amr_opendesign' | 'byok_builtin' | 'byok_custom',
+    providerKind: 'account' | 'builtin' | 'custom',
+    cause: unknown,
+    jobState: 'failed' | 'completed' | 'cancelled' = 'failed',
+  ) => {
+    const jobId = randomUUID();
+    const fields = recordMediaGenerationResult(tracking, {
+      modality: 'image',
+      executorKind: 'gateway',
+      providerKind,
+      routeChannel,
+      modelProvider: providerKind === 'account' ? 'account' : providerKind === 'builtin' ? 'opendesign' : undefined,
+      modelId: providerKind === 'custom' ? undefined : 'gpt-image-2',
+      entrySurface: 'mcp_capability_run',
+      destination: 'library',
+      referenceCount: 0,
+      isEdit: false,
+      jobId,
+      attemptKind: 'initial',
+      jobState,
+      assetCount: jobState === 'completed' ? 1 : 0,
+      durationMs: 120,
+      endToEndMs: 150,
+      hasRemoteId: false,
+      failurePhase: jobState === 'failed' ? 'submitting' : undefined,
+      cause,
+    });
+    return { jobId, fields };
+  };
+
+  // 1) Official subscription 400 invalid_request on non-model parameter: records invalid_param, omits invalid_reason
+  const sizeErr = withErrorMeta(new Error('OpenDesign rejected this request'), {
+    status: 400,
+    upstreamCode: 'invalid_request',
+    errorSource: 'api',
+    invalidParam: 'size',
+  });
+  const accountSize = emitResult('amr_account', 'account', sizeErr);
+  assert.equal(accountSize.fields.invalidParam, 'size');
+  assert.equal(accountSize.fields.invalidReason, undefined);
+
+  // 2) Nested issue path (`output.resolution`) normalizes to top-level allowlisted `output`
+  const nestedOutputErr = new ProviderError('Invalid output', 400, 'invalid_request', 'api', undefined, 'output.resolution');
+  const accountOutput = emitResult('amr_account', 'account', nestedOutputErr);
+  assert.equal(accountOutput.fields.invalidParam, 'output');
+  assert.equal(accountOutput.fields.invalidReason, undefined);
+
+  // 3) Official OD Cloud 400 invalid_request with model_unavailable (error_code=PROVIDER_UNAVAILABLE) records both fields
+  const modelUnavailableErr = new ProviderError('Model unavailable', 400, 'invalid_request', 'api', undefined, 'model', 'model_unavailable');
+  const cloudUnavailable = emitResult('amr_opendesign', 'builtin', modelUnavailableErr);
+  assert.equal(cloudUnavailable.fields.errorCode, 'PROVIDER_UNAVAILABLE');
+  assert.equal(cloudUnavailable.fields.invalidParam, 'model');
+  assert.equal(cloudUnavailable.fields.invalidReason, 'model_unavailable');
+
+  // 4) Official OD Cloud 400 invalid_request with model_edits_unsupported records both fields
+  const editsUnsupportedErr = new ProviderError('Model edits unsupported', 400, 'invalid_request', 'api', undefined, 'model', 'model_edits_unsupported');
+  const cloudEditsUnsupported = emitResult('amr_opendesign', 'builtin', editsUnsupportedErr);
+  assert.equal(cloudEditsUnsupported.fields.errorCode, 'INVALID_REQUEST');
+  assert.equal(cloudEditsUnsupported.fields.invalidParam, 'model');
+  assert.equal(cloudEditsUnsupported.fields.invalidReason, 'model_edits_unsupported');
+
+  // 5) Unallowlisted / raw provider param or reason strings are stripped and never echoed
+  const rawLeakErr = Object.assign(new Error('raw secret details'), {
+    status: 400,
+    upstreamCode: 'invalid_request',
+    errorSource: 'api',
+    invalidParam: 'secret_internal_prompt_text',
+    invalidReason: 'raw upstream explanation text',
+  });
+  assert.equal(extractInvalidParam(rawLeakErr), undefined);
+  assert.equal(extractInvalidReason(rawLeakErr), undefined);
+  const rawLeak = emitResult('amr_account', 'account', rawLeakErr);
+  assert.equal(rawLeak.fields.invalidParam, undefined);
+  assert.equal(rawLeak.fields.invalidReason, undefined);
+
+  // 6) Non-official routes, custom providers, non-400 statuses, local errors, and non-failed states omit both fields
+  const byok400 = emitResult('byok_builtin', 'builtin', nestedOutputErr);
+  const custom400 = emitResult('byok_custom', 'custom', nestedOutputErr);
+  const non400 = emitResult('amr_account', 'account', new ProviderError('Forbidden', 403, 'invalid_request', 'api', undefined, 'model', 'model_unavailable'));
+  const local400 = emitResult('amr_account', 'account', withErrorMeta(new Error('local reject'), {
+    status: 400,
+    upstreamCode: 'invalid_request',
+    errorSource: 'local',
+    invalidParam: 'size',
+  }));
+  const cancelled400 = emitResult('amr_account', 'account', nestedOutputErr, 'cancelled');
+  for (const res of [byok400, custom400, non400, local400, cancelled400]) {
+    assert.equal(res.fields.invalidParam, undefined);
+    assert.equal(res.fields.invalidReason, undefined);
+  }
+  assert.deepEqual(
+    resolveResultErrorFields({ jobState: 'completed', routeChannel: 'amr_account', providerKind: 'account', cause: nestedOutputErr }),
+    {},
+  );
+
+  // Flush through real createTracker -> omEvents schema validator (rejects entire event if undeclared/invalid)
+  await tracking.flush();
+  const byJob = new Map(captured.filter(e => e.event === 'media_generation_result').map(e => [e.properties.job_id, e.properties]));
+  assert.equal(byJob.size, 10);
+
+  assert.equal(byJob.get(accountSize.jobId)?.invalid_param, 'size');
+  assert.equal('invalid_reason' in (byJob.get(accountSize.jobId) ?? {}), false);
+
+  assert.equal(byJob.get(accountOutput.jobId)?.invalid_param, 'output');
+  assert.equal('invalid_reason' in (byJob.get(accountOutput.jobId) ?? {}), false);
+
+  assert.equal(byJob.get(cloudUnavailable.jobId)?.invalid_param, 'model');
+  assert.equal(byJob.get(cloudUnavailable.jobId)?.invalid_reason, 'model_unavailable');
+
+  assert.equal(byJob.get(cloudEditsUnsupported.jobId)?.invalid_param, 'model');
+  assert.equal(byJob.get(cloudEditsUnsupported.jobId)?.invalid_reason, 'model_edits_unsupported');
+
+  for (const jobId of [rawLeak.jobId, byok400.jobId, custom400.jobId, non400.jobId, local400.jobId, cancelled400.jobId]) {
+    const props = byJob.get(jobId);
+    assert.ok(props, `expected validated media_generation_result event for ${jobId}`);
+    assert.equal('invalid_param' in props, false);
+    assert.equal('invalid_reason' in props, false);
+  }
+
+  // Event contract explicitly rejects raw/unlisted values
+  const baseValid = { modality: 'image', job_id: randomUUID(), job_state: 'failed', asset_count: 0 };
+  assert.equal(validProperties(omEvents, 'media_generation_result', { ...baseValid, invalid_param: 'size' }), true);
+  assert.equal(validProperties(omEvents, 'media_generation_result', { ...baseValid, invalid_param: 'model', invalid_reason: 'model_unavailable' }), true);
+  assert.equal(validProperties(omEvents, 'media_generation_result', { ...baseValid, invalid_param: 'secret_raw_field' }), false);
+  assert.equal(validProperties(omEvents, 'media_generation_result', { ...baseValid, invalid_reason: 'other' }), false);
 });

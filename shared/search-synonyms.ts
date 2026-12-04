@@ -297,7 +297,7 @@ export const SYNONYM_CLUSTERS: readonly SynonymCluster[] = [
   {
     id: 'game-strategy-td',
     terms: [
-      '塔防', '策略', '策略塔防', '防守', '守城', '炮塔', '炮台', '防御', '猛鬼', '猛鬼宿舍', '躺平发育',
+      '塔防', '策略', '策略塔防', '防守', '守城', '保卫战', '守卫战', '炮塔', '炮台', '防御', '猛鬼', '猛鬼宿舍', '躺平发育',
       '植物大战僵尸', '战棋', '排兵布阵', '攻城', '推塔', 'ta fang', 'ce lue',
       'strategy', 'tower defense', 'td', 'turret', 'defense', 'tactics', 'bastion', 'siege',
       'ストラテジー', 'タワーディフェンス', '전략', '타워 디펜스',
@@ -328,7 +328,7 @@ export const SYNONYM_CLUSTERS: readonly SynonymCluster[] = [
     terms: [
       '消除', '三消', '消消乐', '合成', '二合', '堆叠', '叠叠乐', '大西瓜', '抓大鹅', '羊了个羊',
       '拧螺丝', '拆螺丝', '打螺丝', '螺丝', '水排序', '倒水', '排序', '收纳', '整理', '俄罗斯方块',
-      '麻将', '连连看', '泡泡龙',
+      '方块', 'fangkuai', 'fangkua', '麻将', '连连看', '泡泡龙',
       'match', 'match-3', 'match3', 'merge', 'stack', 'sort', 'screw', 'mahjong', 'tetris', 'bubble', 'block', 'tile',
     ],
     related: ['益智', '解压', '休闲', '闯关', 'puzzle', 'casual', 'brain'],
@@ -336,8 +336,8 @@ export const SYNONYM_CLUSTERS: readonly SynonymCluster[] = [
   {
     id: 'game-runner-parkour',
     terms: [
-      '跑酷', '地铁', '地铁跑酷', '铁路', '火车', '铁道', '疾跑', '冲刺', '跳跃', '平台跳跃', '跳一跳', '翻越', '攀爬',
-      'di tie', 'tie lu', 'pao ku', 'huo che',
+      '跑酷', '地铁', '地铁跑酷', '铁路', '鐵路', '火车', '铁道', '疾跑', '冲刺', '跳跃', '平台跳跃', '跳一跳', '翻越', '攀爬',
+      'di tie', 'tie lu', 'pao ku', 'huo che', 'tiao yi tiao', 'tiaoyitiao',
       'runner', 'parkour', 'platformer', 'subway', 'railway', 'train', 'dash', 'jump', 'hop', 'endless runner',
     ],
     related: ['3d', '赛道', '躲避', '闯关', '街机', 'arcade', 'action', 'racing'],
@@ -345,19 +345,35 @@ export const SYNONYM_CLUSTERS: readonly SynonymCluster[] = [
   {
     id: 'game-shooter',
     terms: [
-      '射击', '枪战', '打枪', '狙击', '飞机大战', '空战', '弹幕射击', '第一人称', '弓箭', '射箭', '大炮', '炮弹',
-      'fps', 'shooter', 'shoot', 'sniper', 'gun', 'archer', 'bow', 'cannon', 'space shooter',
+      '射击', '枪战', '打枪', '狙击', '飞机', '飞机大战', '战机', '空战', '弹幕射击', '第一人称', '弓箭', '射箭', '大炮', '炮弹',
+      'fps', 'shooter', 'shoot', 'sniper', 'gun', 'archer', 'bow', 'cannon', 'space shooter', 'plane', 'aircraft', 'shmup',
     ],
     related: ['动作', '战斗', '僵尸', '策略', 'action', 'combat', 'arcade'],
   },
   {
+    id: 'game-idle-clicker',
+    terms: [
+      '放置', '点击', '点击放置', '挂机', '点点',
+      'idle', 'clicker', 'incremental', 'tap',
+    ],
+    related: ['模拟', '经营', '大亨', 'tycoon', 'sim', 'simulation'],
+  },
+  {
     id: 'game-sim-idle',
     terms: [
-      '模拟', '模拟经营', '经营', '放置', '挂机', '开店', '餐厅', '厨房', '烹饪', '做饭', '汉堡', '超市',
-      '诊所', '农场', '花园', '养成', '大亨', '赚钱', '挖矿', '钓鱼',
-      'tycoon', 'idle', 'sim', 'simulator', 'cafe', 'bistro', 'kitchen', 'chef', 'shop', 'mart', 'farm', 'clinic', 'miner',
+      '模拟', '模拟经营', '经营', '开店', '餐厅', '厨房', '烹饪', '做饭', '汉堡', '超市',
+      '诊所', '农场', '花园', '养成', '大亨', '赚钱', '挖矿', '钓鱼', '民宿', '酒店', '奶茶', '奶茶店',
+      'management', 'tycoon', 'sim', 'simulator', 'simulation', 'cafe', 'bistro', 'kitchen', 'chef', 'shop', 'mart', 'farm', 'clinic', 'miner',
     ],
-    related: ['休闲', '管理', '升级', '策略', 'casual', 'cozy'],
+    related: ['放置', '挂机', '休闲', '管理', '升级', 'idle', 'casual', 'cozy'],
+  },
+  {
+    id: 'game-rpg',
+    terms: [
+      'rpg', '角色扮演', '修仙', '仙侠', '玄幻', '魔塔', '回合制', '打怪升级',
+      'role playing', 'role-playing', 'cultivation', 'fantasy rpg', 'dungeon crawler',
+    ],
+    related: ['地牢', '冒险', '策略', 'dungeon', 'adventure', 'fantasy'],
   },
   {
     id: 'game-puzzle-board',
@@ -432,9 +448,10 @@ const EXTRA_CJK_LEXICON: readonly string[] = [
   '开放权重', '材质', '片尾', '片头', '转场', '边框', '标题', '封面',
   '对比', '榜单', '排行', '时间线', '工作流', '自动化', '素材', '字体',
   '品牌色', '配色', '图标', '网页版', '手机端', '横屏', '方屏',
-  '塔防', '策略', '赛车', '竞速', '漂移', '跑酷', '地铁', '铁路', '火车', '肉鸽', '割草', '僵尸',
+  '塔防', '策略', '赛车', '竞速', '漂移', '跑酷', '地铁', '铁路', '火车', '肉鸽', '割草', '僵尸', '生存', '幸存者',
   '消除', '三消', '合成', '螺丝', '收纳', '挪车', '猛鬼', '迷你', '小游戏', '象棋', '五子棋', '台球',
-  '足球', '篮球', '模拟', '经营', '挂机', '放置', '解谜', '益智', '恐怖', '剧情', '像素', '体素',
+  '足球', '篮球', '模拟', '经营', '挂机', '放置', '点击', '解谜', '益智', '恐怖', '剧情', '像素', '体素',
+  '飞机', '战机', '修仙', '仙侠', '角色扮演', '魔塔',
 ];
 
 function collectCjkTerms(): Set<string> {

@@ -8,7 +8,7 @@ import { transport } from './http.ts';
 // Run only in a child process against an extracted package; never contact a collector.
 const [root, mode] = process.argv.slice(2);
 assert(root && ['test', 'stable', 'local'].includes(mode));
-for (const key of ['OPENMOTION_TELEMETRY', 'DO_NOT_TRACK', 'OPENMOTION_POSTHOG_HOST', 'OPENMOTION_POSTHOG_KEY']) delete process.env[key];
+for (const key of ['OPENMOTION_TELEMETRY', 'DO_NOT_TRACK', 'OPENMOTION_POSTHOG_HOST', 'OPENMOTION_POSTHOG_KEY', 'OPENMOTION_TRACERT_ENDPOINT', 'OPENMOTION_TRACERT_SPM_A']) delete process.env[key];
 process.env.OPENMOTION_TRACKING_ENV = 'test'; process.env.OPENMOTION_TRACKING_TEST_RUN_ID = crypto.randomUUID();
 const directory = await mkdtemp(path.join(tmpdir(), 'motion-tracking-package-'));
 process.env.MOTION_DATA_DIR = directory;
@@ -19,7 +19,20 @@ const { deviceContext } = await load('tracking/core.ts');
 const packet = () => ({ event: 'ui_click', event_id: crypto.randomUUID(), occurred_at: new Date().toISOString(), entrypoint: 'studio',
   ...deviceContext(), properties: { page_name: 'home', area: 'workspace', element: 'new_creation' } });
 const bodies: any[] = [];
-globalThis.fetch = async (_url, init) => { bodies.push(JSON.parse(String(init?.body))); return Response.json({ status: 'Ok' }); };
+const tracertBodies: any[] = [];
+globalThis.fetch = async (url, init) => {
+  const parsed = JSON.parse(String(init?.body));
+  if (String(url).includes('/t/events')) {
+    tracertBodies.push(parsed);
+    return Response.json({
+      schema_version: 1,
+      request_id: 'req-pkg',
+      results: parsed.batch.map((item: any, index: number) => ({ index, id: item.id, status: 'accepted' })),
+    });
+  }
+  bodies.push(parsed);
+  return Response.json({ status: 'Ok' });
+};
 const runtimes: any[] = [];
 try {
   for (const entry of ['mcp', 'worker']) runtimes.push(await createAppTracking(directory, entry));
@@ -39,7 +52,8 @@ try {
       assert.equal(await runtime.flush(), 'disabled');
     }
     const before = bodies.length;
-    await send(); assert.equal(bodies.length, before);
+    const beforeTracert = tracertBodies.length;
+    await send(); assert.equal(bodies.length, before); assert.equal(tracertBodies.length, beforeTracert);
     const restarted = await createAppTracking(directory, 'mcp'); runtimes.push(restarted);
     assert.equal(restarted.enabled(), false);
     assert.equal((await set(true)).status, 200);
@@ -47,8 +61,11 @@ try {
       assert.equal(runtime.ingest(packet()), 'queued'); assert.equal(await runtime.flush(), 'accepted');
     }
     assert.equal(bodies.length, before + runtimes.length);
+    assert.equal(tracertBodies.length, beforeTracert + runtimes.length);
   }
   assert.equal(new Set(bodies.flatMap(body => body.batch.map((event: any) => event.properties.installation_id))).size, 1);
+  assert.equal(new Set(tracertBodies.flatMap(body => body.batch.map((event: any) => event.identity.anonymous_id))).size, 1);
+  assert(tracertBodies.every(body => body.spmA === 3 && body.schema_version === 1));
   const properties = bodies.flatMap(body => body.batch.map((event: any) => event.properties));
   assert(properties.every((value: any) => value.distinct_id === value.installation_id));
   assert(properties.every((value: any) => value.device_id_source === 'platform'

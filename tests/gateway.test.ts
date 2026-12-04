@@ -16,7 +16,7 @@ import { transport } from './http.ts';
 import { ModelGateway, DEFAULT_MAX_QUEUE_DEPTH, gatewayFor } from '../gateway/service.ts';
 import { compatibleProvider, COMPATIBLE_IMAGE_TIMEOUT_MS } from '../gateway/compatible.ts';
 import { classifyModel, discoverModels, normalizeModels } from '../gateway/catalog.ts';
-import { apiJson, downloadMedia, isPublicAddress, mediaType, providerOrigin, publicProviderFetch, resolvePublicAddresses, type Fetcher } from '../gateway/network.ts';
+import { apiJson, downloadMedia, isPublicAddress, mediaType, providerOrigin, publicProviderFetch, resolvePublicAddresses, resolveSafeMediaRedirectUrl, streamMedia, type Fetcher } from '../gateway/network.ts';
 import { publicBrandAddress, brandWebsite } from '../gateway/brand-network.ts';
 import { callTool } from '../mcp.ts';
 import { createTracker, validProperties, type PendingEvent } from '../tracking/core.ts';
@@ -474,6 +474,67 @@ test('media import rejects non-public URLs, unexpected file signatures and wrong
   assert.deepEqual(await downloadMedia('data:image/png;base64,' + png.toString('base64'), new AbortController().signal), png);
 });
 
+test('streamMedia rejects malformed or unsafe nested redirect Locations cleanly without uncaught exceptions', async () => {
+  const base = new URL('https://cdn.example/hop-1');
+  assert.equal(resolveSafeMediaRedirectUrl('/hop-2?sig=ok', base), 'https://cdn.example/hop-2?sig=ok');
+  for (const bad of ['', 'http://[::1', 'https://[::bad', 'http://cdn.example/file.glb', 'https://user:pass@cdn.example/file.glb', 'https://cdn.example:8443/file.glb']) {
+    assert.throws(() => resolveSafeMediaRedirectUrl(bad, base), /redirect/);
+  }
+
+  const fakeResolveAddresses = async () => [{ address: '93.184.216.34', family: 4 }];
+  const makeFakeGet = (responses: Array<{ statusCode: number; headers?: Record<string, string>; body?: Buffer }>) => {
+    let idx = 0;
+    return ((_url: any, _opts: any, cb: (res: any) => void) => {
+      const req = Object.assign(new EventEmitter(), {
+        setTimeout() { return req; },
+        destroy(err?: Error) { if (err) req.emit('error', err); return req; },
+      });
+      const spec = responses[idx++] ?? { statusCode: 500 };
+      const res = Object.assign(Readable.from(spec.body ? [spec.body] : []), {
+        statusCode: spec.statusCode,
+        headers: spec.headers ?? {},
+      });
+      queueMicrotask(() => cb(res));
+      return req;
+    }) as unknown as typeof https.get;
+  };
+
+  // Hop 1 -> Hop 2 returns malformed Location: must reject cleanly instead of throwing uncaught inside callback
+  await assert.rejects(
+    streamMedia('https://s3-1.example/a.glb', { signal: new AbortController().signal }, 0, {
+      resolveAddresses: fakeResolveAddresses,
+      requestGet: makeFakeGet([
+        { statusCode: 302, headers: { location: 'https://s3-2.example/b.glb' } },
+        { statusCode: 302, headers: { location: 'http://[::1' } },
+      ]),
+    }),
+    /redirect Location URL is invalid/,
+  );
+
+  // Hop 2 downgrade to plain HTTP must also reject cleanly
+  await assert.rejects(
+    streamMedia('https://s3-1.example/a.glb', { signal: new AbortController().signal }, 0, {
+      resolveAddresses: fakeResolveAddresses,
+      requestGet: makeFakeGet([
+        { statusCode: 302, headers: { location: 'https://s3-2.example/b.glb' } },
+        { statusCode: 302, headers: { location: 'http://s3-3.example/c.glb' } },
+      ]),
+    }),
+    /clean public HTTPS/,
+  );
+
+  // Valid 2-hop HTTPS redirect streams body cleanly
+  const okRes = await streamMedia('https://s3-1.example/a.glb', { signal: new AbortController().signal }, 0, {
+    resolveAddresses: fakeResolveAddresses,
+    requestGet: makeFakeGet([
+      { statusCode: 302, headers: { location: 'https://s3-2.example/b.glb' } },
+      { statusCode: 200, headers: { 'content-type': 'model/gltf-binary' }, body: Buffer.from('glTF-ok') },
+    ]),
+  });
+  assert.equal(okRes.status, 200);
+  assert.equal(await okRes.text(), 'glTF-ok');
+});
+
 test('gateway and brand capture share one public-address rule', () => {
   for (const host of ['[2002:c000:204::1]', '[2001::1]', '[2001:db8::1]', '[2001:0:53aa:64c:0:0:0:1]', '198.18.0.1', '192.0.2.1', '192.0.0.1', '169.254.1.1'])
     assert.throws(() => providerOrigin(`https://${host}/`), /public HTTPS gateway origin/);
@@ -606,7 +667,7 @@ test('gateway runs up to 4 OpenDesign jobs concurrently while keeping BYOK and l
     download: async () => png,
     fetcher: (async (u, init = {}) => {
       const url = String(u);
-      if (/\/api\/v1\/media\/models(?:\?include_audio=true)?$/.test(url)) {
+      if (/\/api\/v1\/media\/models(?:\?include_audio=true(?:&expand=schema)?)?$/.test(url)) {
         return Response.json({ models: [{ model: 'seedream-5.0-flash', kind: 'image', capabilities: { edits: true } }] });
       }
       if (url.startsWith('https://queue.fal.run/') && init?.method === 'POST') {

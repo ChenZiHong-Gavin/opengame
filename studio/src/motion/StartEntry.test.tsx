@@ -7,7 +7,7 @@ import { studioEvents } from '../../../tracking/events.ts';
 import { validProperties } from '../../../tracking/core.ts';
 import { I18nProvider } from '../i18n/I18n';
 import { gatewayRequest } from './gatewayClient';
-import { StartEntry } from './StartEntry';
+import { resetStartEntrySession, StartEntry } from './StartEntry';
 import { trackMotion } from './tracking';
 
 vi.mock('./tracking', () => ({ trackMotion: vi.fn(async () => 'queued') }));
@@ -28,6 +28,7 @@ let container: HTMLDivElement;
 beforeEach(() => {
   vi.mocked(trackMotion).mockClear();
   vi.mocked(gatewayRequest).mockReset();
+  resetStartEntrySession();
   container = document.createElement('div');
   document.body.append(container);
   root = createRoot(container);
@@ -39,6 +40,17 @@ const render = (account: AccountSummary, openAccount = vi.fn()) => {
   return openAccount;
 };
 const button = () => container.querySelector('button')!;
+const hint = () => document.body.querySelector('[data-testid="start-entry-waiting-hint"]');
+// The visitor clicks Get started here; the account then reports the sign-in that click started.
+async function startHere(waiting: Omit<AccountSummary, 'state' | 'signInEntryId'>) {
+  vi.mocked(gatewayRequest).mockResolvedValueOnce({ state: 'authorizing' });
+  render({ state: 'signed-out', consoleUrl: '' });
+  await act(async () => { button().click(); });
+  const entryId = (vi.mocked(gatewayRequest).mock.calls[0]![2] as { entryId: string }).entryId;
+  const account: AccountSummary = { ...waiting, state: 'authorizing', signInEntryId: entryId };
+  render(account);
+  return account;
+}
 
 it('starts the OpenDesign sign-in in one click and stays on the current page', async () => {
   vi.mocked(gatewayRequest).mockResolvedValue({ state: 'authorizing' });
@@ -96,15 +108,13 @@ it('keeps the activation link closed once the account is finishing sign-in', asy
 });
 
 it('renders the trigger button directly for sidebar sizing and portals a short waiting guide', async () => {
-  vi.mocked(gatewayRequest).mockResolvedValue({ state: 'signed-out' });
-  render({
-    state: 'authorizing',
-    signInEntryId: 'd899471b-7d36-42ea-8512-788e2e32bd40',
+  await startHere({
     authorizationUrl: 'https://open-design.ai/cloud/cli/activate?code=ABCD-1234',
     userCode: 'ABCD-1234',
     browserOpened: false,
     consoleUrl: '',
   });
+  vi.mocked(gatewayRequest).mockResolvedValue({ state: 'signed-out' });
   // Direct button child preserves `.om-app-sidebar-start-wrap > button` sizing.
   expect(container.querySelector(':scope > button')).not.toBeNull();
   // Waiting hint is portaled to document.body outside overflow:hidden sidebar containers.
@@ -125,14 +135,13 @@ it('renders the trigger button directly for sidebar sizing and portals a short w
 });
 
 it('tells the visitor to approve on the opened page and counts the guide once per sign-in', async () => {
-  const waiting: AccountSummary = { state: 'authorizing', signInEntryId: '5d7b0c43-1f0e-4f0a-9d55-5f3f1e3b9c11', authorizationUrl: 'https://open-design.ai/activate', browserOpened: true, consoleUrl: '' };
-  render(waiting);
+  const waiting = await startHere({ authorizationUrl: 'https://open-design.ai/activate', browserOpened: true, consoleUrl: '' });
   render(waiting);
   const hint = document.body.querySelector('[data-testid="start-entry-waiting-hint"]')!;
   expect(hint.textContent).toContain('在打开的网页上点击「确认」，然后回到这里。');
   const views = vi.mocked(trackMotion).mock.calls.filter(([event]) => event === 'surface_view').map(([, fields]) => fields as Record<string, unknown>);
   expect(views).toHaveLength(1);
-  expect(views[0]).toMatchObject({ area: 'account', element: 'guide', offer_kind: 'sign_in', hook_id: 'header_signin', entry_id: '5d7b0c43-1f0e-4f0a-9d55-5f3f1e3b9c11' });
+  expect(views[0]).toMatchObject({ area: 'account', element: 'guide', offer_kind: 'sign_in', hook_id: 'header_signin', entry_id: waiting.signInEntryId });
   expect(validProperties(studioEvents, 'surface_view', views[0]!)).toBe(true);
 });
 
@@ -145,7 +154,7 @@ it('keeps the guide closed for an entry clipped off screen, such as the collapse
     disconnect() {}
   } as unknown as typeof IntersectionObserver;
   try {
-    render({ state: 'authorizing', signInEntryId: '0b4f2b1e-6f53-4d55-9a8e-3c1c3f6f8a20', authorizationUrl: 'https://open-design.ai/activate', consoleUrl: '' });
+    await startHere({ authorizationUrl: 'https://open-design.ai/activate', consoleUrl: '' });
     await act(async () => { report!([{ intersectionRatio: 0 }]); });
     expect(document.body.querySelector('[data-testid="start-entry-waiting-hint"]')).toBeNull();
     await act(async () => { report!([{ intersectionRatio: 1 }]); });
@@ -153,4 +162,27 @@ it('keeps the guide closed for an entry clipped off screen, such as the collapse
   } finally {
     globalThis.IntersectionObserver = previous;
   }
+});
+
+it('keeps the guide closed for a sign-in that was already waiting when the page opened, until the visitor clicks', async () => {
+  const open = vi.spyOn(window, 'open').mockReturnValue(null);
+  try {
+    // Started on the launch screen, by an agent card, publish or upgrade, or before a reload: the visitor clicked nothing here.
+    render({ state: 'authorizing', signInEntryId: '7c1d2e3f-4a5b-4c6d-8e7f-9a0b1c2d3e4f', authorizationUrl: 'https://open-design.ai/activate', browserOpened: true, consoleUrl: '' });
+    expect(button().textContent).toBe('在浏览器中继续');
+    expect(hint()).toBeNull();
+    expect(vi.mocked(trackMotion).mock.calls.some(([event]) => event === 'surface_view')).toBe(false);
+    // Clicking Continue in browser makes it this entry's sign-in: the guide now explains what to do.
+    await act(async () => { button().click(); });
+    expect(open).toHaveBeenCalledTimes(1);
+    expect(hint()).not.toBeNull();
+  } finally { open.mockRestore(); }
+});
+
+it('guides a sign-in that was already running elsewhere when the visitor clicks Get started', async () => {
+  vi.mocked(gatewayRequest).mockResolvedValueOnce({ state: 'authorizing', signInEntryId: '1f2e3d4c-5b6a-4978-8a6b-5c4d3e2f1a0b', authorizationUrl: 'https://open-design.ai/activate', consoleUrl: '' });
+  render({ state: 'signed-out', consoleUrl: '' });
+  await act(async () => { button().click(); });
+  render({ state: 'authorizing', signInEntryId: '1f2e3d4c-5b6a-4978-8a6b-5c4d3e2f1a0b', authorizationUrl: 'https://open-design.ai/activate', consoleUrl: '' });
+  expect(hint()).not.toBeNull();
 });

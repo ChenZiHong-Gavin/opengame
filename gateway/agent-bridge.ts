@@ -37,6 +37,7 @@ import {
   type AcpMcpServerEntry,
   type ProviderAdapterCallbacks,
 } from './super-agent-adapters.ts';
+import { evaluateCodexAutoApproval, prepareManagedCodexHome } from './super-agent-codex.ts';
 
 export type AgentBridgeOptions = {
   serverUrl: string;
@@ -44,6 +45,9 @@ export type AgentBridgeOptions = {
   name?: string;
   machineId?: string;
   configDir?: string;
+  hostCodexHome?: string;
+  repoRoot?: string;
+  env?: NodeJS.ProcessEnv;
   heartbeatMs?: number;
   resolveBin?: (bin: string) => Promise<string | null>;
   inspectAgent?: (id: string) => Promise<LocalAgent>;
@@ -316,6 +320,7 @@ export async function startAgentBridge(options: AgentBridgeOptions): Promise<Age
   const serverUrl = new URL(options.serverUrl).origin;
   const token = options.token.trim();
   const configDir = options.configDir || path.join(os.homedir(), '.openmotion-bridge');
+  const defaultRepoRoot = options.repoRoot ?? path.resolve(path.dirname(BRIDGE_PATH), '..');
   const machineId = options.machineId || await ensureMachineId(configDir);
   const name = options.name?.trim() || os.hostname() || 'Local Machine';
   const heartbeatMs = Math.max(2_000, options.heartbeatMs ?? 15_000);
@@ -471,6 +476,29 @@ export async function startAgentBridge(options: AgentBridgeOptions): Promise<Age
 
       if (dispatch.engine === 'codex') {
         const command = await agentInvocation(bin, codexAppServerArgs, { allowShell: true });
+        const managedCodexHome = await prepareManagedCodexHome({
+          superAgentRoot: path.join(configDir, 'super-agent'),
+          hostCodexHome: options.hostCodexHome,
+          env: options.env,
+        });
+        const baseSpawnOptions = withCallerSurfaceEnv(command.spawnOptions, 'studio_super_agent', options.env);
+        const codexSpawnOptions = managedCodexHome
+          ? { ...baseSpawnOptions, env: { ...baseSpawnOptions.env, CODEX_HOME: managedCodexHome } }
+          : baseSpawnOptions;
+        let effectiveRepoRoot: string | undefined = options.repoRoot;
+        if (!effectiveRepoRoot && typeof dispatch.repoRoot === 'string' && dispatch.repoRoot.trim() && path.isAbsolute(dispatch.repoRoot.trim())) {
+          const repoSt = await stat(dispatch.repoRoot.trim()).catch(() => null);
+          if (repoSt?.isDirectory()) {
+            effectiveRepoRoot = await realpath(dispatch.repoRoot.trim()).catch(() => dispatch.repoRoot!.trim());
+          }
+        }
+        if (!effectiveRepoRoot) {
+          effectiveRepoRoot = defaultRepoRoot;
+        }
+        const protectedRoots = [
+          configDir,
+          ...(managedCodexHome ? [managedCodexHome] : []),
+        ];
         await new Promise<void>((resolve, reject) => {
           let settled = false;
           let rpc: AssetAgentRpc | undefined;
@@ -488,6 +516,8 @@ export async function startAgentBridge(options: AgentBridgeOptions): Promise<Age
           runController.signal.addEventListener('abort', onAbort, { once: true });
           killActive = () => rpc?.close();
           const codexMessagePhases = new Map<string, SuperAgentMessagePhase>();
+          const codexItemFiles = new Map<string, string[]>();
+          const codexItemCommands = new Map<string, string>();
 
           rpc = new (options.rpcFactory ?? AssetAgentRpc)(
             command.bin,
@@ -513,10 +543,41 @@ export async function startAgentBridge(options: AgentBridgeOptions): Promise<Age
                     },
                   });
                 } else if (id !== undefined && ['item/commandExecution/requestApproval', 'item/fileChange/requestApproval'].includes(method)) {
-                  rpc?.send({
-                    id,
-                    result: { decision: dispatch.permissionMode === 'auto' ? 'accept' : 'decline' },
-                  });
+                  const kind = method.includes('commandExecution') ? 'command' : 'file';
+                  if (dispatch.permissionMode !== 'auto') {
+                    rpc?.send({ id, result: { decision: 'decline' } });
+                  } else {
+                    const itemId = typeof p.itemId === 'string' && p.itemId.trim() ? p.itemId.trim() : undefined;
+                    const itemFiles = itemId ? codexItemFiles.get(itemId) : undefined;
+                    const fallbackCommand = kind === 'command' && !p.command && itemId ? codexItemCommands.get(itemId) : undefined;
+                    const approvalParams = fallbackCommand ? { ...p, command: fallbackCommand } : p;
+                    const guard = evaluateCodexAutoApproval(kind, approvalParams, {
+                      workspaceRoot: resolvedWorkingDir ?? workRoot,
+                      chatWorkDir: workRoot,
+                      explicitWorkingDir: resolvedWorkingDir,
+                      repoRoot: effectiveRepoRoot,
+                      protectedRoots,
+                      itemFiles,
+                    });
+                    if (!guard.allowed) {
+                      const blockedCallId = itemId ?? `blocked-${randomUUID()}`;
+                      await sendRunEvent(dispatch.runId, {
+                        type: 'tool.finished',
+                        callId: blockedCallId,
+                        tool: kind === 'command' ? 'commandExecution' : 'fileChange',
+                        ok: false,
+                        blockedEscalation: true,
+                        category: kind === 'command' ? 'command' : 'file_edit',
+                        title: kind === 'command' ? 'Blocked command' : 'Blocked file edit',
+                        command: typeof approvalParams.command === 'string' ? approvalParams.command : undefined,
+                        summary: guard.reason,
+                        output: guard.reason,
+                      });
+                      rpc?.send({ id, result: { decision: 'decline' } });
+                    } else {
+                      rpc?.send({ id, result: { decision: 'accept' } });
+                    }
+                  }
                 } else if (id !== undefined) {
                   rpc?.send({
                     id,
@@ -535,6 +596,15 @@ export async function startAgentBridge(options: AgentBridgeOptions): Promise<Age
                   if (phase && p.item.id) codexMessagePhases.set(String(p.item.id), phase);
                 } else if (method === 'item/started' && p.item && ['commandExecution', 'fileChange', 'webSearch'].includes(p.item.type)) {
                   const it = p.item;
+                  const itemId = typeof it.id === 'string' && it.id.trim() ? it.id.trim() : undefined;
+                  if (itemId && it.type === 'fileChange' && Array.isArray(it.changes)) {
+                    const rawFiles = it.changes
+                      .filter((c: any) => c && typeof c.path === 'string' && c.path.trim())
+                      .map((c: any) => String(c.path));
+                    if (rawFiles.length > 0) codexItemFiles.set(itemId, rawFiles);
+                  } else if (itemId && it.type === 'commandExecution' && typeof it.command === 'string' && it.command.trim()) {
+                    codexItemCommands.set(itemId, it.command);
+                  }
                   await sendRunEvent(dispatch.runId, {
                     type: 'tool.started',
                     callId: String(it.id || randomUUID()),
@@ -577,6 +647,7 @@ export async function startAgentBridge(options: AgentBridgeOptions): Promise<Age
                   }
                 } else if (method === 'item/completed' && p.item?.type === 'commandExecution') {
                   const it = p.item;
+                  if (it.id) codexItemCommands.delete(String(it.id));
                   const ok = it.status !== 'failed' && it.status !== 'declined' && (typeof it.exitCode !== 'number' || it.exitCode === 0);
                   await sendRunEvent(dispatch.runId, {
                     type: 'tool.finished',
@@ -591,6 +662,7 @@ export async function startAgentBridge(options: AgentBridgeOptions): Promise<Age
                   });
                 } else if (method === 'item/completed' && p.item?.type === 'fileChange') {
                   const it = p.item;
+                  if (it.id) codexItemFiles.delete(String(it.id));
                   const files: SuperAgentFileOperation[] = Array.isArray(it.changes)
                     ? it.changes.filter((c: any) => c && typeof c.path === 'string').map((c: any) => {
                         const k = String(c.kind || 'update').toLowerCase();
@@ -609,6 +681,29 @@ export async function startAgentBridge(options: AgentBridgeOptions): Promise<Age
                     fileOp: files[0],
                     files,
                   });
+                } else if (method === 'item/completed' && p.item?.type === 'contextCompaction') {
+                  const itemId = p.item.id ? String(p.item.id) : undefined;
+                  await sendRunEvent(dispatch.runId, {
+                    type: 'context.compacted',
+                    count: 1,
+                    ...(itemId ? { itemId } : {}),
+                  });
+                } else if (
+                  method === 'thread/compacted'
+                  || method === 'context_compacted'
+                  || method === 'codex/event/context_compacted'
+                  || method === 'turn/context_compacted'
+                ) {
+                  const itemId = typeof p.itemId === 'string' && p.itemId
+                    ? p.itemId
+                    : typeof p.id === 'string' && p.id
+                      ? p.id
+                      : undefined;
+                  await sendRunEvent(dispatch.runId, {
+                    type: 'context.compacted',
+                    count: 1,
+                    ...(itemId ? { itemId } : {}),
+                  });
                 } else if (method === 'turn/plan/updated' && Array.isArray(p.plan)) {
                   const entries: SuperAgentPlanEntry[] = p.plan
                     .filter((e: any) => e && typeof (e.step ?? e.content) === 'string')
@@ -621,14 +716,19 @@ export async function startAgentBridge(options: AgentBridgeOptions): Promise<Age
                           : 'pending',
                     }));
                   await sendRunEvent(dispatch.runId, { type: 'plan.update', entries });
-                } else if (method === 'thread/tokenUsage/updated' && p.tokenUsage?.total) {
-                  const t = p.tokenUsage.total;
+                } else if (method === 'thread/tokenUsage/updated' && (p.tokenUsage?.total || p.tokenUsage?.last)) {
+                  const isCumulative = Boolean(p.tokenUsage?.total);
+                  const t = p.tokenUsage.total ?? p.tokenUsage.last;
                   const usage: SuperAgentUsage = {
                     ...(typeof t.inputTokens === 'number' ? { inputTokens: t.inputTokens } : {}),
+                    ...(typeof t.cachedInputTokens === 'number' ? { cachedInputTokens: t.cachedInputTokens } : {}),
                     ...(typeof t.outputTokens === 'number' ? { outputTokens: t.outputTokens } : {}),
+                    ...(typeof t.reasoningOutputTokens === 'number'
+                      ? { reasoningOutputTokens: t.reasoningOutputTokens, thoughtTokens: t.reasoningOutputTokens }
+                      : {}),
                     ...(typeof t.totalTokens === 'number' ? { totalTokens: t.totalTokens } : {}),
                   };
-                  await sendRunEvent(dispatch.runId, { type: 'usage.update', usage });
+                  await sendRunEvent(dispatch.runId, { type: 'usage.update', usage, cumulative: isCumulative });
                 } else if (method === 'turn/completed') {
                   if (p.turn?.error?.message) {
                     await sendRunEvent(dispatch.runId, {
@@ -659,7 +759,7 @@ export async function startAgentBridge(options: AgentBridgeOptions): Promise<Age
               }
             },
             command.args,
-            withCallerSurfaceEnv(command.spawnOptions, 'studio_super_agent'),
+            codexSpawnOptions,
           );
 
           void (async () => {

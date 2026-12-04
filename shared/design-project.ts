@@ -14,7 +14,13 @@ import type {
 } from './web-publish.ts';
 
 export const DESIGN_API = '/motion-api/design';
-export const DESIGN_TOOL_NAMES = ['openmotion_design_catalog', 'openmotion_design_project', 'openmotion_design_edit', 'openmotion_design_comments'] as const;
+export const DESIGN_TOOL_NAMES = [
+  'openmotion_design_catalog',
+  'openmotion_design_project',
+  'openmotion_design_edit',
+  'openmotion_design_comments',
+  'openmotion_design_verify',
+] as const;
 export type DesignToolName = typeof DESIGN_TOOL_NAMES[number];
 
 /** Preview mode decides editor chrome; the stored files are always plain HTML/CSS/JS/assets. */
@@ -142,6 +148,7 @@ export const designRoutes = {
   comment: (id: string, commentId: string) => `${DESIGN_API}/projects/${id}/comments/${commentId}`, // PATCH {status|text, expectedCommentRevision} · DELETE
   commentPreview: (id: string, commentId: string) => `${DESIGN_API}/projects/${encodeURIComponent(id)}/comments/${encodeURIComponent(commentId)}/preview?view=viewport`, // GET viewport image for a saved annotation
   exportProject: (id: string) => `${DESIGN_API}/projects/${id}/export`, // POST {format, versionId?, filePath?} → binary download
+  exportDownload: (id: string, exportId: string) => `${DESIGN_API}/projects/${encodeURIComponent(id)}/exports/${encodeURIComponent(exportId)}?download=1`, // GET safe same-origin attachment download
   deploy: (id: string) => `${DESIGN_API}/projects/${id}/deploy`, // GET status · POST {filePath?, workspaceId?, deployMode?} · DELETE unpublish
   importProjects: `${DESIGN_API}/import`,                         // POST multipart file (zip) or JSON {sourcePath}
   editors: `${DESIGN_API}/editors`,                               // GET DesignEditorApp[]

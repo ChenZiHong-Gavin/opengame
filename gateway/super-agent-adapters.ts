@@ -146,34 +146,30 @@ function previewText(value: unknown, max = 2400): string | undefined {
 
 function normalizeUsage(raw: any): SuperAgentUsage | undefined {
   if (!raw || typeof raw !== 'object') return undefined;
-  const inputTokens = typeof raw.inputTokens === 'number'
-    ? raw.inputTokens
-    : typeof raw.input_tokens === 'number'
-      ? raw.input_tokens
-      : undefined;
-  const outputTokens = typeof raw.outputTokens === 'number'
-    ? raw.outputTokens
-    : typeof raw.output_tokens === 'number'
-      ? raw.output_tokens
-      : undefined;
-  const thoughtTokens = typeof raw.thoughtTokens === 'number'
-    ? raw.thoughtTokens
-    : typeof raw.thought_tokens === 'number'
-      ? raw.thought_tokens
-      : undefined;
-  const totalTokens = typeof raw.totalTokens === 'number'
-    ? raw.totalTokens
-    : typeof raw.total_tokens === 'number'
-      ? raw.total_tokens
-      : typeof raw.used === 'number'
-        ? raw.used
-        : undefined;
-  if (inputTokens === undefined && outputTokens === undefined && totalTokens === undefined) {
+  const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? Math.round(v) : undefined);
+  const inputTokens = num(raw.inputTokens ?? raw.input_tokens);
+  const cachedInputTokens = num(
+    raw.cachedInputTokens ?? raw.cached_input_tokens ?? raw.cacheReadInputTokens ?? raw.cache_read_input_tokens,
+  );
+  const outputTokens = num(raw.outputTokens ?? raw.output_tokens);
+  const reasoningOutputTokens = num(raw.reasoningOutputTokens ?? raw.reasoning_output_tokens);
+  const thoughtTokens = num(raw.thoughtTokens ?? raw.thought_tokens ?? reasoningOutputTokens);
+  const totalTokens = num(raw.totalTokens ?? raw.total_tokens ?? raw.used);
+  if (
+    inputTokens === undefined
+    && cachedInputTokens === undefined
+    && outputTokens === undefined
+    && reasoningOutputTokens === undefined
+    && thoughtTokens === undefined
+    && totalTokens === undefined
+  ) {
     return undefined;
   }
   return {
     ...(inputTokens !== undefined ? { inputTokens } : {}),
+    ...(cachedInputTokens !== undefined ? { cachedInputTokens } : {}),
     ...(outputTokens !== undefined ? { outputTokens } : {}),
+    ...(reasoningOutputTokens !== undefined ? { reasoningOutputTokens } : {}),
     ...(thoughtTokens !== undefined ? { thoughtTokens } : {}),
     ...(totalTokens !== undefined ? { totalTokens } : {}),
   };
@@ -249,7 +245,7 @@ function unwrapToolNameAndArgs(
     if (typeof metaToolName === 'string' && metaToolName.trim()) {
       cleanName = metaToolName.trim();
     } else if (typeof metaTitle === 'string') {
-      const match = metaTitle.match(/(?:mcp_+openmotion_+)?(openmotion_[a-z0-9_]+)/);
+      const match = metaTitle.match(/(?:mcp_+(?:openmotion|opendesign|opengame)_+)?((?:openmotion|opendesign)_[a-z0-9_]+)/);
       if (match) cleanName = match[1];
     }
   }

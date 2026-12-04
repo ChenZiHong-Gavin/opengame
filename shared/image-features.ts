@@ -83,7 +83,8 @@ export type RelightChoices = Partial<Record<typeof relightControls[number]['key'
 export function imageFeaturePrompt(feature: ImageFeatureId, prompt: string, relight: RelightChoices = {}): string {
   const note = prompt.trim();
   if (feature === 'remove-background') return 'Remove the entire background and isolate only the main subject cleanly on a transparent background. '
-    + 'Keep the subject identical in shape, texture, and lighting.' + (note ? ' ' + note : '');
+    + 'Keep the subject identical in shape, texture, and lighting. '
+    + 'Do not render a checkerboard pattern, white backdrop, or cast background shadow.' + (note ? ' ' + note : '');
   if (feature === 'relight') {
     const light = relightControls.map(control => (control.choices.find(choice => choice.value === relight[control.key]) ?? control.choices[0]).prompt).join(', ');
     return 'Relight this image. Keep the subject, composition, pose and every detail unchanged; change only the lighting, shadows and reflections. '

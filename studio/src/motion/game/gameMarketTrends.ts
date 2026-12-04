@@ -273,13 +273,71 @@ export function detectDefaultTrendRegion(
   return defaultTrendRegionForLocale(locale);
 }
 
-export function opportunityPromptForLocale(mechanicId: MechanicId, locale: string, seoKeywords: string[]): string {
+const MAX_SEO_KEYWORDS = 6;
+const MAX_SEO_KEYWORD_LENGTH = 32;
+const MAX_RECOMMENDED_TEMPLATES = 12;
+const SAFE_TEMPLATE_ID_RE = /^[a-z0-9][a-z0-9-]{0,127}$/;
+// Allow only plain words, spaces, hyphens, and middle dots so remote keywords cannot smuggle
+// URLs, role prefixes, punctuation, or Unicode line/bidi control characters.
+const SAFE_SEO_KEYWORD_RE = /^[\p{L}\p{N}][\p{L}\p{N} \-·]{0,31}$/u;
+
+function sanitizeSeoKeyword(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const cleaned = raw
+    .replace(/[\u0000-\u001f\u007f\u2028\u2029\u200e\u200f\u202a-\u202e\u2066-\u2069]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned || cleaned.length > MAX_SEO_KEYWORD_LENGTH) return null;
+  if (!SAFE_SEO_KEYWORD_RE.test(cleaned)) return null;
+  return cleaned;
+}
+
+function sanitizeSeoKeywords(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of raw) {
+    const cleaned = sanitizeSeoKeyword(item);
+    if (!cleaned) continue;
+    const dedupeKey = cleaned.toLowerCase();
+    if (seen.has(dedupeKey)) continue;
+    seen.add(dedupeKey);
+    out.push(cleaned);
+    if (out.length >= MAX_SEO_KEYWORDS) break;
+  }
+  return out;
+}
+
+function sanitizeRecommendedTemplateIds(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== 'string') continue;
+    const normalized = item.trim().toLowerCase();
+    if (!SAFE_TEMPLATE_ID_RE.test(normalized) || seen.has(normalized)) continue;
+    seen.add(normalized);
+    out.push(normalized);
+    if (out.length >= MAX_RECOMMENDED_TEMPLATES) break;
+  }
+  return out;
+}
+
+const BUNDLED_SEO_KEYWORDS_BY_MECHANIC = new Map<MechanicId, readonly string[]>(
+  [...bundledMarketTrendsSnapshot.regions.global, ...bundledMarketTrendsSnapshot.opportunities]
+    .map(entry => [entry.mechanicId, sanitizeSeoKeywords(entry.seoKeywords)] as const),
+);
+
+export function opportunityPromptForLocale(mechanicId: MechanicId, locale: string, _seoKeywords?: string[]): string {
   const spec = MECHANIC_DESCRIPTORS[mechanicId];
   const base = locale === 'zh-CN' ? spec.promptZh : spec.promptEn;
-  const kwLine = seoKeywords.length
+  // Auto-sent prompts always draw keywords exclusively from OpenGame's local curated snapshot,
+  // never forwarding untrusted remote keyword strings into Agent instructions.
+  const safeKeywords = BUNDLED_SEO_KEYWORDS_BY_MECHANIC.get(mechanicId) ?? [];
+  const kwLine = safeKeywords.length
     ? locale === 'zh-CN'
-      ? `\n推荐自然玩法关键词：${seoKeywords.join('、')}`
-      : `\nSuggested generic gameplay keywords: ${seoKeywords.join(', ')}`
+      ? `\n推荐自然玩法关键词：${safeKeywords.join('、')}`
+      : `\nSuggested generic gameplay keywords: ${safeKeywords.join(', ')}`
     : '';
   return `${base}${kwLine}`;
 }
@@ -309,10 +367,8 @@ function normalizeTrendEntry(raw: unknown): DesensitizedMechanicTrend | null {
     crowdingLevel,
     opportunityScore: Number.isFinite(item.opportunityScore) ? Number(item.opportunityScore) : 50,
     platformCount: Number.isFinite(item.platformCount) ? Number(item.platformCount) : 1,
-    seoKeywords: Array.isArray(item.seoKeywords) ? item.seoKeywords.filter((k): k is string => typeof k === 'string') : [],
-    recommendedTemplateIds: Array.isArray(item.recommendedTemplateIds)
-      ? item.recommendedTemplateIds.filter((id): id is string => typeof id === 'string')
-      : [],
+    seoKeywords: sanitizeSeoKeywords(item.seoKeywords),
+    recommendedTemplateIds: sanitizeRecommendedTemplateIds(item.recommendedTemplateIds),
   };
 }
 

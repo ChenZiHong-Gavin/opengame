@@ -1,5 +1,192 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#080d1c"><link rel="icon" href="data:,"><title>Neon Drift</title><style>:root{--accent:#99eceb}
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><script data-og-skin>
+/* 1-click remix adapter, same in every template that ships looks; the game itself is untouched.
+   ?skin=<id> reads the pictures below from skins/<id>/assets/ (a picture the look lacks stays the original),
+   and the Studio's remix panel is told when the game is ready, and can start it with og-start. */
+(function () {
+  var cfg = {"skins":["rally","snow","toy"],"files":["player-car.webp","skyline.webp","traffic-amber.webp","traffic-violet.webp"],"keyart":"skyline.webp","hero":{"file":"player-car.webp","name":"player-car","align":"bottom"},"params":[["speed",0.5,2,1],["traffic",0.5,3,1],["steer",0.5,2,1],["recharge",0.5,3,1]]};
+  var q = new URLSearchParams(location.search).get("skin");
+  var skin = q && cfg.skins.indexOf(q) >= 0 ? q : "";
+  window.OG_SKIN = skin; // the theme in play ("" for the original), for games that tone their scene by theme
+  var src = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, "src"), heroImages = [], fileImages = {};
+  if (skin || cfg.hero) {
+    Object.defineProperty(HTMLImageElement.prototype, "src", {
+      configurable: true, enumerable: src.enumerable, get: src.get,
+      set: function (value) {
+        var m = /^(\.\/)?assets\/([^\/?#]+)$/.exec(String(value));
+        // Remember the hero's picture objects, so a hero the player picks can be swapped into them.
+        if (m && cfg.hero && m[2] === cfg.hero.file && heroImages.indexOf(this) < 0) heroImages.push(this);
+        // Every listed picture is remembered too, so a theme drawn in the Studio can be swapped in live.
+        if (m && cfg.files.indexOf(m[2]) >= 0) { var list = fileImages[m[2]] = fileImages[m[2]] || []; if (list.indexOf(this) < 0) list.push(this); }
+        if (m && skin && cfg.files.indexOf(m[2]) >= 0) {
+          // If the look's copy fails, retry the original before the game's own onerror hears about it.
+          var img = this, original = String(value), gameOnError = img.onerror;
+          img.onerror = function () { img.onerror = gameOnError; src.set.call(img, original); };
+          value = (m[1] || "") + "skins/" + skin + "/assets/" + m[2];
+        }
+        src.set.call(this, value);
+      },
+    });
+    if (skin && cfg.keyart) document.write("<style>.keyart{background-image:url('skins/" + skin + "/assets/" + cfg.keyart + "')!important}</style>");
+  }
+  // Tunable numbers: the game reads OG_TUNE; the address carries the player's values on load (?speed=1.4),
+  // and the remix panel changes them live with og-tune, without restarting the round.
+  var tune = window.OG_TUNE = {};
+  (cfg.params || []).forEach(function (p) {
+    var v = parseFloat(new URLSearchParams(location.search).get(p[0]));
+    tune[p[0]] = isFinite(v) ? Math.min(p[2], Math.max(p[1], v)) : p[3];
+  });
+  if (parent === window) return;
+  // The remix panel sometimes loads this frame before it has a size; games that size their canvas from the
+  // window then start with NaN and stop. Start over once the frame has been laid out.
+  if (!innerWidth || !innerHeight) {
+    addEventListener("resize", function again() { if (innerWidth && innerHeight) { removeEventListener("resize", again); location.reload(); } });
+    return;
+  }
+  // The same can happen mid-game when the Studio lays the panel out again: the frame is 0×0 for a moment and the
+  // game's resize handler divides by zero. Such a resize never reaches the game; the next real size does.
+  addEventListener("resize", function (e) { if (!innerWidth || !innerHeight) e.stopImmediatePropagation(); }, true);
+  var tell = function (event, mode) { try { parent.postMessage({ type: "og-state", event: event, mode: mode }, "*"); } catch (e) {} };
+  var button = function () { var b = document.getElementById("start"); return b && !b.disabled && b.offsetParent !== null ? b : null; };
+  var started = false;
+  var markStarted = function () { if (!started) { started = true; tell("level_start", "play"); } };
+  addEventListener("click", function (e) { if (e.target && e.target.closest && e.target.closest("#start")) markStarted(); }, true);
+  // The player's hero: fitted into the original picture's size (keeping its proportions) so the game draws it unstretched.
+  var heroTurn = 0;
+  var swapHero = function (url) {
+    var pic = new Image(), turn = ++heroTurn;
+    // The theme's own hero is a file under assets/; anything else (a preset, an upload, an AI drawing) is the
+    // player's. Games whose hero has several poses draw the player's one picture with code motion instead.
+    var own = String(url).split(/[?#]/)[0], tail = "assets/" + cfg.hero.file;
+    // The theme's own hero may come as "assets/x", "./assets/x" or a longer path ending in "/assets/x".
+    window.__ogHeroCustom = !(own === tail || own === "./" + tail || own.slice(-tail.length - 1) === "/" + tail);
+    pic.onload = function () {
+      if (turn !== heroTurn) return; // a later pick arrived first; it wins
+
+      heroImages.forEach(function (img) {
+        var w = img.naturalWidth || pic.naturalWidth, h = img.naturalHeight || pic.naturalHeight;
+        var c = document.createElement("canvas"); c.width = w; c.height = h;
+        // "fill" (a texture, like Stack the Moon's stone) covers the whole picture; otherwise proportions are kept.
+        var fill = cfg.hero.align === "fill", k = Math.min(w / pic.naturalWidth, h / pic.naturalHeight), dw = fill ? w : pic.naturalWidth * k, dh = fill ? h : pic.naturalHeight * k;
+        c.getContext("2d").drawImage(pic, (w - dw) / 2, cfg.hero.align === "bottom" ? h - dh : (h - dh) / 2, dw, dh);
+        // A frame without its own origin cannot read the canvas back; then the picture goes in as it is.
+        try { src.set.call(img, c.toDataURL("image/png")); } catch (err) { src.set.call(img, url); }
+      });
+    };
+    src.set.call(pic, url); // not through the setter above, so the loader is never registered as a hero picture
+  };
+  // A picture of a drawn theme: fitted into the original picture's size so the game draws it where it drew the
+  // original. Backdrops fill that size ("cover"); cut-outs keep their proportions ("contain").
+  var fileTurn = {};
+  var swapFile = function (file, url, fit) {
+    var pic = new Image(), turn = fileTurn[file] = (fileTurn[file] || 0) + 1;
+    pic.onload = function () {
+      if (turn !== fileTurn[file]) return;
+      (fileImages[file] || []).forEach(function (img) {
+        var w = img.naturalWidth || pic.naturalWidth, h = img.naturalHeight || pic.naturalHeight;
+        var c = document.createElement("canvas"); c.width = w; c.height = h;
+        var k = (fit === "cover" ? Math.max : Math.min)(w / pic.naturalWidth, h / pic.naturalHeight), dw = pic.naturalWidth * k, dh = pic.naturalHeight * k;
+        c.getContext("2d").drawImage(pic, (w - dw) / 2, (h - dh) / 2, dw, dh);
+        try { src.set.call(img, c.toDataURL(fit === "cover" ? "image/jpeg" : "image/png", 0.9)); } catch (err) { src.set.call(img, url); }
+      });
+      if (file === cfg.keyart) {
+        var style = document.getElementById("og-keyart") || document.head.appendChild(Object.assign(document.createElement("style"), { id: "og-keyart" }));
+        style.textContent = ".keyart{background-image:url('" + String(url).replace(/'/g, "%27") + "')!important}";
+      }
+    };
+    // Set straight on the element, so this loader is never itself registered as a picture to replace.
+    src.set.call(pic, url);
+  };
+  var fileFor = function (name) { for (var i = 0; i < cfg.files.length; i++) if (cfg.files[i].replace(/\.[^.]+$/, "") === name) return cfg.files[i]; return ""; };
+  var heldByPanel = false, panelHold = false, startWanted = false;
+  var go = function () { if (started || panelHold) return; startWanted = false; if (window.__omGame) { window.__omGame.start(); markStarted(); } else if (button()) button().click(); };
+  // Let the game draw a couple of frames of its own first; starting before its first frame can stall its loop.
+  var later = function (fn) { requestAnimationFrame(function () { requestAnimationFrame(function () { setTimeout(fn, 150); }); }); };
+  var running = function () { try { return ["playing", "play", "upgrade"].indexOf(state) >= 0; } catch (e) { return false; } };
+  // Only a pause, never a finished round: resuming an ended game would replay its fall.
+  var pausedNow = function () { try { return ["paused", "pause"].indexOf(state) >= 0; } catch (e) { return false; } };
+  // In Studio, grabbing a slider takes focus from the game, and these games pause themselves on blur.
+  // Players tune while they play: a number that arrives right after such a blur carries the game on.
+  // Any other blur (another window, a hidden tab) and the panel's own hold keep the game's pause.
+  var blurPaused = false;
+  addEventListener("blur", function (e) {
+    if (e.target !== window) return;
+    blurPaused = running() && !panelHold;
+    if (!blurPaused) return;
+    // The game's own blur pause focuses its menu button. Hiding that focused button on resume would pull focus
+    // into this frame, away from the slider, so the button is not focused for this one pause.
+    var focus = HTMLElement.prototype.focus;
+    HTMLElement.prototype.focus = function () {};
+    setTimeout(function () { HTMLElement.prototype.focus = focus; }, 0);
+  }, true);
+  // Back in the game, a pause the player then chooses is theirs. (A game focusing its own pause menu is not that.)
+  addEventListener("focus", function (e) { if (e.target === window) blurPaused = false; }, true);
+  var carryOn = function () {
+    // Games without resume() toggle with pause(); pausedNow() makes sure that toggle resumes.
+    var go = typeof window.resume === "function" ? window.resume : typeof window.pause === "function" ? window.pause : null;
+    if (!blurPaused || panelHold || document.hidden || !pausedNow() || !go) return;
+    blurPaused = false;
+    // resume() may focus the canvas; that would pull focus back from the slider the player is using.
+    var focus = HTMLElement.prototype.focus;
+    HTMLElement.prototype.focus = function () {};
+    try { go(); } finally { HTMLElement.prototype.focus = focus; }
+  };
+  addEventListener("message", function (e) {
+    var type = e.data && e.data.type;
+    // While the Agent edits a copy the panel asks the game to hold still; games with their own pause() follow.
+    // Some games' pause() toggles, and they pause themselves on blur: only pause a running game, only undo our own pause.
+    // A start asked for while the panel holds the game waits for og-resume.
+    if (type === "og-pause") { panelHold = true; if (!heldByPanel && running() && typeof window.pause === "function") { window.pause(); heldByPanel = !running(); } return; }
+    if (type === "og-resume") { panelHold = false; if (heldByPanel && !running()) (typeof window.resume === "function" ? window.resume : window.pause)(); heldByPanel = false; if (startWanted) later(go); return; }
+    if (type === "og-tune" && e.data.params && typeof e.data.params === "object") {
+      (cfg.params || []).forEach(function (p) {
+        var v = Number(e.data.params[p[0]]), old = tune[p[0]];
+        if (!isFinite(v)) return;
+        v = Math.min(p[2], Math.max(p[1], v));
+        if (v === old) return;
+        tune[p[0]] = v;
+        // Numbers a game only reads at the start of a round (a time limit) get the difference applied right away.
+        if (typeof window.__ogTuned === "function") window.__ogTuned(p[0], old, v);
+        carryOn();
+      });
+      return;
+    }
+    // A small frame of the game for the remix panel's theme card (null when the canvas cannot be read).
+    if (type === "og-snapshot") {
+      var shot = null, game = document.querySelector("canvas");
+      try {
+        var sw = Math.min(640, Math.max(64, e.data.width | 0 || 320)), sh = Math.min(360, Math.max(36, e.data.height | 0 || 180));
+        var sc = document.createElement("canvas"); sc.width = sw; sc.height = sh;
+        sc.getContext("2d").drawImage(game, 0, 0, sw, sh);
+        shot = sc.toDataURL("image/webp", 0.72);
+      } catch (err) {}
+      try { parent.postMessage({ type: "og-snapshot", id: e.data.id, src: shot }, "*"); } catch (err) {}
+      return;
+    }
+    if (type === "og-asset" && typeof e.data.src === "string" && e.data.name !== (cfg.hero && cfg.hero.name) && fileFor(e.data.name)) {
+      swapFile(fileFor(e.data.name), e.data.src, e.data.fit === "cover" ? "cover" : "contain");
+      return;
+    }
+    if (type === "og-asset" && cfg.hero && e.data.name === cfg.hero.name && typeof e.data.src === "string") {
+      swapHero(e.data.src);
+      // Picking a hero in the panel takes focus from the game, and these games pause themselves on blur;
+      // unless the panel holds the game, carry on so the player sees the new hero running.
+      if (!panelHold && started && pausedNow() && typeof window.resume === "function") window.resume();
+      return;
+    }
+    if (type !== "og-start" || started) return;
+    startWanted = true;
+    later(go);
+  });
+  var wait = setInterval(function () {
+    var game = window.__omGame, ready = document.readyState === "complete" && (game ? game.state().assetsReady >= 16 : button());
+    if (!ready) return;
+    clearInterval(wait);
+    var phase = game ? game.state().phase : "";
+    tell("ready", game ? (phase === "ready" ? "menu" : "play") : "menu");
+  }, 100);
+})();
+</script><meta name="theme-color" content="#080d1c"><link rel="icon" href="data:,"><title>Neon Drift</title><style>:root{--accent:#99eceb}
 *{box-sizing:border-box}html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#080d1c;color:#fff7e7;font-family:Arial,Helvetica,sans-serif;touch-action:none;user-select:none}canvas{width:100%;height:100%;display:block;touch-action:none}button{font:inherit;cursor:pointer;color:inherit;touch-action:manipulation}button:focus-visible{outline:3px solid #fff7e7;outline-offset:5px}button:disabled{opacity:.5;cursor:wait}[hidden]{display:none!important}.hud{position:absolute;inset:0 0 auto;display:flex;align-items:flex-start;justify-content:space-between;padding:26px 32px;gap:18px;pointer-events:none;background:linear-gradient(#080c1cec,transparent);z-index:2}.brand{font-size:12px;font-weight:800;letter-spacing:.2em;text-transform:uppercase}.label{display:block;font-size:10px;letter-spacing:.2em;opacity:.65;margin-bottom:7px}.stats{display:flex;gap:32px}.stat b{font-size:26px;letter-spacing:.04em;font-variant-numeric:tabular-nums}.stat small{font-size:11px;opacity:.7}.tools{display:flex;gap:8px;pointer-events:auto}.tools button{border:1px solid #fff7e735;border-radius:50%;background:#101629;width:42px;height:42px;font-size:16px}.overlay{position:absolute;inset:0;z-index:3;background:#080d1c;overflow:auto}.keyart{position:absolute;inset:0;background:url('./cover.webp') center center/cover no-repeat}.veil{position:absolute;inset:0;background:linear-gradient(0deg,#080d1c 0%,#080d1cdd 8%,#080d1c44 39%,transparent 65%)}.menu-top{position:absolute;left:5%;top:5%;display:flex;gap:12px;align-items:center;font-size:10px;font-weight:bold;letter-spacing:.22em}.pill{border:1px solid #fff7e755;border-radius:99px;padding:8px 12px}.mobile-title{display:none}.panel{position:absolute;bottom:7%;left:5%;width:min(620px,90%)}.eyebrow{color:var(--accent);font-size:10px;letter-spacing:.26em;font-weight:bold;text-transform:uppercase;margin:0 0 12px}h1{font-family:Georgia,serif;font-weight:normal;font-size:clamp(30px,4vw,54px);letter-spacing:-.04em;line-height:1.02;margin:0 0 12px}.description{font-size:14px;line-height:1.6;max-width:420px;color:#f6eddbb5;margin:0 0 22px}.actions{display:flex;align-items:center;gap:12px}.primary,.secondary{border:0;padding:16px 27px;border-radius:6px;font-size:12px;font-weight:bold;letter-spacing:.09em}.primary{background:var(--accent);color:#0c1221;min-width:175px;box-shadow:0 8px 35px #0004}.secondary{background:#182139;color:#f6eddb;border:1px solid #fff3}.control-hint{font-size:10px;color:#f6eddb88;letter-spacing:.04em;margin-top:18px;line-height:1.8}.menu-foot{position:absolute;right:5%;bottom:7%;text-align:right;font-size:10px;letter-spacing:.14em;line-height:1.8;color:#fff7e780}.paused .keyart,.ended .keyart{opacity:.26}.paused .veil,.ended .veil{background:linear-gradient(0deg,#080d1c,transparent)}.notice{position:absolute;inset:auto 20px 22px;text-align:center;pointer-events:none;font-size:10px;letter-spacing:.16em;color:#fff7e780}.touch{position:absolute;bottom:26px;left:24px;right:24px;z-index:2;display:flex;justify-content:space-between;pointer-events:none;gap:10px}.touch button{pointer-events:auto;min-width:60px;height:54px;border:1px solid #fff5;background:#11172fee;border-radius:12px;color:var(--accent);font-size:18px}.touch .boost{margin-left:auto;padding:0 20px;font-size:12px;letter-spacing:.1em}@media(pointer:fine){.touch{display:none}}@media(max-width:600px){.hud{padding:18px 16px;gap:10px;flex-wrap:wrap}.brand{font-size:10px}.stats{gap:16px;order:3;width:100%}.stat b{font-size:21px}.tools button{width:36px;height:36px}.mobile-title{display:block;font-size:14px;font-weight:800;letter-spacing:.1em;margin:0 0 18px}.keyart{background-size:auto 55%;background-position:left top}.veil{background:linear-gradient(0deg,#080d1c 0%,#080d1c 30%,#080d1c55 58%,transparent 80%)}.panel{bottom:8%;left:7%;width:86%}.description{font-size:13px;margin-bottom:18px}.menu-foot{display:none}.menu-top{left:7%;top:3%}.control-hint{font-size:10px}.notice{bottom:16px}.touch{bottom:20px}}@media(max-height:480px){.panel{bottom:6%;width:75%}h1{font-size:30px}.description{margin-bottom:12px;font-size:12px}.control-hint{margin-top:10px}.menu-top{top:5%}.hud{padding:12px 18px}.stat b{font-size:20px}.notice{display:none}}
 </style></head>
 <body data-state="loading"><canvas aria-label="Neon Drift game field"></canvas>
@@ -11,10 +198,10 @@ const CFG={"title": "Neon Drift", "accent": "#99eceb", "number": "03", "category
 
 let lane,speed,distance,cars,spawnTimer,boostFuel,best=0,roll,roadTime,nearMiss;
 function reset(){lane=0;speed=0;distance=0;cars=[{lane:-.62,z:.82,type:0,passed:false},{lane:.62,z:.98,type:1,passed:false}];spawnTimer=2;boostFuel=1;roll=0;roadTime=0;nearMiss=0}
-function action(k){if(k==='press'&&state==='playing'){lane=clamp(lane+(pointer.x<W/2?-.62:.62),-.7,.7)}}
+function action(k){if(k==='press'&&state==='playing'){lane=clamp(lane+(pointer.x<W/2?-.62:.62)*OG_TUNE.steer,-.7,.7)}}
 function project(l,z){const s=Math.pow(Math.max(0,1-z),2);return{x:W/2+l*(W*.65*s+W*.012),y:H*.42+H*.62*s,s}}
-function update(dt){const steer=Number(keys.has('arrowright')||keys.has('d'))-Number(keys.has('arrowleft')||keys.has('a'));lane=clamp(lane+steer*dt*1.15,-.72,.72);roll+=(steer*.065-roll)*(1-Math.exp(-dt*9));const boost=(keys.has('arrowup')||keys.has('w')||keys.has(' '))&&boostFuel>.01;boostFuel=clamp(boostFuel+(boost?-.25:.12)*dt,0,1);const target=boost?1:.72;speed+=(target-speed)*(1-Math.exp(-dt*1.3));distance+=speed*dt*.055;roadTime+=dt*speed*1.3;nearMiss=Math.max(0,nearMiss-dt);spawnTimer-=dt;if(spawnTimer<=0){spawnTimer=rand(1.25,2);cars.push({lane:[-.62,0,.62][Math.floor(rand(0,3))],z:1,type:Math.random()<.5?0:1,passed:false})}
-for(const car of cars){car.z-=dt*(.1+speed*.15);if(car.z<.045&&car.z>-.07){const delta=Math.abs(car.lane-lane);if(delta<.23){burst(project(lane,0).x,H*.86,'#ffc087',45,300);flash=1;best=Math.max(best,distance);end(`${distance.toFixed(2)} km driven · best ${best.toFixed(2)} km. There is always another midnight.`);break}else if(!car.passed){car.passed=true;if(delta<.49){nearMiss=1.2;boostFuel=clamp(boostFuel+.12,0,1);floatText(W/2,H*.35,'CLOSE CALL + BOOST','#99eff0');tone(780,.15,'triangle',.05,1100)}}} }cars=cars.filter(car=>car.z>-.16);if(boost&&Math.random()<.5)burst(project(lane,0).x,H*.94,'#8af3f2',1,80)}
+function update(dt){const steer=Number(keys.has('arrowright')||keys.has('d'))-Number(keys.has('arrowleft')||keys.has('a'));lane=clamp(lane+steer*dt*1.15*OG_TUNE.steer,-.72,.72);roll+=(steer*.065-roll)*(1-Math.exp(-dt*9));const boost=(keys.has('arrowup')||keys.has('w')||keys.has(' '))&&boostFuel>.01;boostFuel=clamp(boostFuel+(boost?-.25:.12*OG_TUNE.recharge)*dt,0,1);const target=boost?1:.72;speed+=(target-speed)*(1-Math.exp(-dt*1.3));distance+=speed*dt*.055*OG_TUNE.speed;roadTime+=dt*speed*1.3*OG_TUNE.speed;nearMiss=Math.max(0,nearMiss-dt);spawnTimer-=dt;if(spawnTimer<=0){spawnTimer=rand(1.25,2)/OG_TUNE.traffic;cars.push({lane:[-.62,0,.62][Math.floor(rand(0,3))],z:1,type:Math.random()<.5?0:1,passed:false})}
+for(const car of cars){car.z-=dt*(.1+speed*.15)*OG_TUNE.speed;if(car.z<.045&&car.z>-.07){const delta=Math.abs(car.lane-lane);if(delta<.23){burst(project(lane,0).x,H*.86,'#ffc087',45,300);flash=1;best=Math.max(best,distance);end(`${distance.toFixed(2)} km driven · best ${best.toFixed(2)} km. There is always another midnight.`);break}else if(!car.passed){car.passed=true;if(delta<.49){nearMiss=1.2;boostFuel=clamp(boostFuel+.12,0,1);floatText(W/2,H*.35,'CLOSE CALL + BOOST','#99eff0');tone(780,.15,'triangle',.05,1100)}}} }cars=cars.filter(car=>car.z>-.16);if(boost&&Math.random()<.5)burst(project(lane,0).x,H*.94,'#8af3f2',1,80)}
 function quad(a,b,c,d,color){ctx.fillStyle=color;ctx.beginPath();ctx.moveTo(a.x,a.y);ctx.lineTo(b.x,b.y);ctx.lineTo(c.x,c.y);ctx.lineTo(d.x,d.y);ctx.fill()}
 function draw(){ctx.drawImage(images.city,0,0,W,H*.61);ctx.fillStyle='#090e23';ctx.fillRect(0,H*.42,W,H*.58);const road=ctx.createLinearGradient(0,H*.42,0,H);road.addColorStop(0,'#32233c');road.addColorStop(1,'#14162a');quad(project(-1,0),project(1,0),project(1,1),project(-1,1),road);
 for(let i=0;i<45;i++){const z0=i/45,z1=(i+1)/45;const a=project(-1,z0),b=project(-1,z1),c=project(1,z0),d=project(1,z1);const on=Math.floor(i-roadTime*22)%3===0;line(a.x,a.y,b.x,b.y,'#ff7695',2+a.s*4);line(c.x,c.y,d.x,d.y,'#66e5e4',2+a.s*4);for(const side of [-1,1]){const p=project(side*1.12,z0),q=project(side*1.12,z1);line(p.x,p.y,q.x,q.y,'#382a4f',1+a.s*6);if(i%3===0){line(p.x,p.y,p.x,p.y-55*a.s,'#9cc9ed',1+a.s*3);glow(p.x,p.y-55*a.s,18*a.s+1,'#9deafa44')}}if(on)for(const l of [-.33,.33]){const p=project(l,z0),q=project(l,z1);line(p.x,p.y,q.x,q.y,'#b3a9be99',1+a.s*3)}if(i%2===0)line(a.x,a.y,c.x,c.y,'#f08cbc08',1)}
@@ -31,7 +218,7 @@ let W=1280,H=720,DPR=1,state='loading',clock=0,last=0,shake=0,flash=0,muted=fals
 const overlay=document.querySelector('.overlay'),headline=document.querySelector('h1'),desc=document.querySelector('.description'),start=document.querySelector('#start'),restart=document.querySelector('#restart'),pauseButton=document.querySelector('#pause');
 const keys=new Set(),pointer={x:640,y:360,down:false,touch:false,used:false},particles=[],floats=[];
 const rand=(a,b)=>a+Math.random()*(b-a),clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
-function fit(){H=720;W=Math.max(400,H*innerWidth/innerHeight);DPR=Math.min(devicePixelRatio||1,2);canvas.width=Math.round(innerWidth*DPR);canvas.height=Math.round(innerHeight*DPR)}fit();addEventListener('resize',fit);
+function fit(){if(!innerWidth||!innerHeight)return;H=720;W=Math.max(400,H*innerWidth/innerHeight);DPR=Math.min(devicePixelRatio||1,2);canvas.width=Math.round(innerWidth*DPR);canvas.height=Math.round(innerHeight*DPR)}fit();addEventListener('resize',fit);
 const images={};
 function load(name,file){return new Promise((resolve,reject)=>{const im=new Image();im.onload=()=>{images[name]=im;resolve()};im.onerror=()=>reject(new Error('Unable to load '+file));im.src='./assets/'+file})}
 function wakeAudio(){if(!audio){const Audio=window.AudioContext||window.webkitAudioContext;if(Audio)audio=new Audio()}if(audio&&audio.state==='suspended')audio.resume().catch(()=>{})}

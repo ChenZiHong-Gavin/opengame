@@ -7,14 +7,16 @@ import { currentProductId } from '../../../shared/product-identity';
 import type { SuperAgentActionCard } from '../../../shared/super-agent';
 import { I18nProvider } from '../i18n/I18n';
 import { gatewayRequest } from '../motion/gatewayClient';
-import { reportEntitlementGateClick, reportEntitlementGateView, reportEntitlementRefresh } from '../motion/pageTracking';
+import { reportEntitlementGateClick, reportEntitlementGateView, reportEntitlementRefresh, reportUpgradeResumeOpen } from '../motion/pageTracking';
+import { resetAccountHandoffAutoOpen } from './AccountHandoffCard';
+import { peekUpgradeIntent, saveUpgradeIntent } from '../motion/upgradeIntent';
 import { notifyProvidersChanged } from '../motion/useProviderDirectory';
 import { AccountHandoffCard } from './AccountHandoffCard';
 import { resetAccountHandoffSessions } from './useAccountHandoff';
 
 vi.mock('../motion/gatewayClient', () => ({ gatewayRequest: vi.fn() }));
 vi.mock('../motion/useProviderDirectory', () => ({ notifyProvidersChanged: vi.fn() }));
-vi.mock('../motion/pageTracking', () => ({ newTrackingId: () => crypto.randomUUID(), reportEntitlementGateView: vi.fn(), reportEntitlementGateClick: vi.fn(), reportEntitlementRefresh: vi.fn() }));
+vi.mock('../motion/pageTracking', () => ({ newTrackingId: () => crypto.randomUUID(), reportEntitlementGateView: vi.fn(), reportEntitlementGateClick: vi.fn(), reportEntitlementRefresh: vi.fn(), reportUpgradeResumeOpen: vi.fn() }));
 let blackFriday = false;
 vi.mock('../motion/campaignAttribution', async importOriginal => ({
   ...(await importOriginal<typeof import('../motion/campaignAttribution')>()),
@@ -43,6 +45,7 @@ const tick = async (ms: number) => { await act(async () => { await vi.advanceTim
 
 beforeEach(() => {
   resetAccountHandoffSessions();
+  resetAccountHandoffAutoOpen();
   vi.useFakeTimers();
   vi.clearAllMocks();
   blackFriday = false;
@@ -97,15 +100,20 @@ describe('AccountHandoffCard', () => {
     await render({ ...card });
     expect(onResume).toHaveBeenCalledTimes(1);
   });
-  it.each(['free', 'go'])('offers the attributed pricing link after %s sign-in and resumes on refresh', async plan => {
+  it.each(['free', 'go'])('opens the plans dialog by itself after a %s sign-in finishes, then resumes on refresh', async plan => {
     await render();
     await click('Sign in & continue');
     account = { ...account, state: 'signed-in', plan };
     await tick(2_000);
     const login = request.mock.calls.find(call => call[0] === 'settings/account/login')!;
     const loginEntry = (login[2] as { entryId: string }).entryId;
-    expect(status()).toBe('opening_plan');
-    const href = plansLink('Upgrade to Plus').getAttribute('href');
+    // The visitor asked for media and Free/Go cannot generate it: the plans dialog opens without another click,
+    // through the local service with the card's attribution, not public Pricing.
+    expect(request).toHaveBeenCalledWith('settings/account/subscription', 'POST', { hookId: 'studio_free_gate', entryId: loginEntry, studioId: 'game', modality: 'all' });
+    expect(reportUpgradeResumeOpen).toHaveBeenCalledExactlyOnceWith({ hookId: 'studio_free_gate', entryId: loginEntry, studioId: 'game', modality: 'all' }, 'agent_card_sign_in');
+    expect(status()).toBe('awaiting_upgrade');
+    // "Continue in browser" keeps the same attributed link for a dialog the visitor closed.
+    const href = plansLink('Continue in browser').getAttribute('href');
     expect(href).toContain('open-design.ai/');
     const parsedHref = new URL(href!);
     expect(parsedHref.searchParams.get('od_origin')).toBe(currentProductId());
@@ -114,18 +122,66 @@ describe('AccountHandoffCard', () => {
     expect(parsedHref.searchParams.has('utm_medium')).toBe(false);
     expect(parsedHref.searchParams.has('utm_source')).toBe(false);
     expect(entryIdOf(href)).toContain(loginEntry);
-    expect(request.mock.calls.some(call => call[0] === 'settings/account/subscription')).toBe(false);
-    await openPlansLink('Upgrade to Plus');
-    expect(reportEntitlementGateClick).toHaveBeenLastCalledWith('creative_studio', 'open_pricing', 'studio_generate', { studio_id: 'game', entry_id: loginEntry, destination: 'amr_plans' });
-    // Signed in: the plans dialog opens through the local service with the link's attribution, not public Pricing.
-    expect(request).toHaveBeenCalledWith('settings/account/subscription', 'POST', { hookId: 'studio_free_gate', entryId: loginEntry, studioId: 'game', modality: 'all' });
-    expect(status()).toBe('awaiting_upgrade');
     expect(onResume).not.toHaveBeenCalled();
     account = { ...account, plan: 'plus' };
     await click("I've upgraded");
     expect(request).toHaveBeenCalledWith('settings/account?refresh=true');
     expect(reportEntitlementRefresh).toHaveBeenCalledWith('creative_studio', 'studio_generate', loginEntry, 'success', true);
     expect(onResume).toHaveBeenCalledExactlyOnceWith(card, { plan: 'plus', key: card.id });
+  });
+  it('keeps waiting with a working Continue in browser link when the plans dialog cannot open after sign-in', async () => {
+    const original = request.getMockImplementation()!;
+    let failOpen = true;
+    request.mockImplementation(async (...args) => {
+      if (args[0] === 'settings/account/subscription' && failOpen) throw new Error('local service unavailable');
+      return original(...args);
+    });
+    await render();
+    await click('Sign in & continue');
+    account = { ...account, state: 'signed-in', plan: 'free' };
+    await tick(2_000);
+    expect(status()).toBe('awaiting_upgrade');
+    expect(reportUpgradeResumeOpen).not.toHaveBeenCalled();
+    failOpen = false;
+    const before = request.mock.calls.filter(call => call[0] === 'settings/account/subscription').length;
+    await openPlansLink('Continue in browser');
+    expect(request.mock.calls.filter(call => call[0] === 'settings/account/subscription')).toHaveLength(before + 1);
+  });
+  it('keeps waiting for the upgrade when the card remounts while the plans dialog is opening', async () => {
+    const original = request.getMockImplementation()!;
+    let release!: () => void;
+    request.mockImplementation(async (...args) => {
+      if (args[0] === 'settings/account/subscription') { await new Promise<void>(resolve => { release = resolve; }); }
+      return original(...args);
+    });
+    await render();
+    await click('Sign in & continue');
+    account = { ...account, state: 'signed-in', plan: 'free' };
+    await tick(2_000);
+    await act(async () => root.unmount());
+    root = createRoot(container);
+    await render();
+    release();
+    expect(status()).toBe('awaiting_upgrade');
+    account = { ...account, plan: 'plus' };
+    await tick(5_000);
+    expect(onResume).toHaveBeenCalledOnce();
+  });
+  it('takes over an upgrade remembered from an earlier failed sign-in, so only one dialog opens', async () => {
+    saveUpgradeIntent({ hookId: 'header_pricing', entryId: '00000000-0000-4000-8000-000000000009' }, 'upgrade_sign_in_retry');
+    await render();
+    await click('Sign in & continue');
+    account = { ...account, state: 'signed-in', plan: 'free' };
+    await tick(2_000);
+    expect(peekUpgradeIntent()).toBeNull();
+    expect(request.mock.calls.filter(call => call[0] === 'settings/account/subscription')).toHaveLength(1);
+  });
+  it('does not open the plans dialog by itself for an account that was already signed in', async () => {
+    account = { state: 'signed-in', plan: 'free', consoleUrl: '' };
+    await render();
+    await click('Sign in & continue');
+    expect(status()).toBe('opening_plan');
+    expect(request.mock.calls.some(call => call[0] === 'settings/account/subscription')).toBe(false);
   });
   it.each(['upgrade_free', 'upgrade_go'] as const)('opens the pricing link directly for a signed-in %s account without signing in', async kind => {
     const target = { ...card, kind };
@@ -164,8 +220,8 @@ describe('AccountHandoffCard', () => {
     expect(status()).toBe('authorizing');
     account = { state: 'signed-in', plan: 'free', consoleUrl: '' };
     await tick(2_000);
-    expect(status()).toBe('opening_plan');
-    expect(plansLink('Upgrade to Plus')).toBeTruthy();
+    expect(status()).toBe('awaiting_upgrade');
+    expect(request).toHaveBeenCalledWith('settings/account/subscription', 'POST', expect.objectContaining({ hookId: 'studio_free_gate', studioId: 'game' }));
     expect(onResume).not.toHaveBeenCalled();
   });
   it('rereads billing when sign-in completes before the plan is known', async () => {
@@ -177,7 +233,7 @@ describe('AccountHandoffCard', () => {
     account = { state: 'signed-in', consoleUrl: '' };
     await tick(2_000);
     expect(request).toHaveBeenCalledWith('settings/account?refresh=true');
-    expect(status()).toBe('opening_plan');
+    expect(status()).toBe('awaiting_upgrade');
     expect(onResume).not.toHaveBeenCalled();
   });
   it('keeps waiting for sign-in after the card unmounts and remounts (preview expanded)', async () => {

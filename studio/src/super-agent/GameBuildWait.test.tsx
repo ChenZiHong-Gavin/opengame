@@ -102,6 +102,34 @@ describe('GameBuildWaitBanner', () => {
     ready.unmount();
   });
 
+  it('truncates only a long game name and keeps the timer and actions', () => {
+    const longTitle = 'Make a game where a basket catches falling fruit, the speed keeps rising and bombs end the run';
+    const building = mount(
+      <GameBuildWaitBanner phase="building" title={longTitle} startedAt={Date.now() - 65_000} onBack={() => {}} onDismiss={() => {}} />,
+      'zh-CN',
+    );
+    const label = document.body.querySelector('.om-sa-build-wait-banner-label');
+    const name = label?.querySelector<HTMLElement>('.om-sa-build-wait-banner-title');
+    expect(name?.textContent).toBe(longTitle);
+    expect(name?.getAttribute('title')).toBe(longTitle);
+    expect(label?.textContent?.startsWith(`「${longTitle}」生成中 · `)).toBe(true);
+    // The timer sits outside the truncated name, so it is never cut off.
+    expect(label?.textContent?.slice(-5)).toMatch(/^01:0\d$/);
+    expect(name?.textContent).not.toContain('01:0');
+    expect(document.body.querySelector('.om-sa-build-wait-banner-action')?.textContent).toBe('回去看看');
+    expect(document.body.querySelector('[role="status"]')?.textContent).toBe(`「${longTitle}」生成中`);
+    building.unmount();
+
+    const ready = mount(
+      <GameBuildWaitBanner phase="ready" title={longTitle} startedAt={null} onBack={() => {}} onDismiss={() => {}} />,
+    );
+    expect(document.body.querySelector('.om-sa-build-wait-banner-title')?.textContent).toBe(longTitle);
+    expect(document.body.querySelector('.om-sa-build-wait-banner-label')?.textContent).toBe(`${longTitle} is ready`);
+    expect(document.body.querySelector('.om-sa-build-wait-banner-action')).not.toBeNull();
+    expect(document.body.querySelector('.om-sa-build-wait-banner-close')).not.toBeNull();
+    ready.unmount();
+  });
+
   it.each([
     ['zh-CN', '去玩', '试玩'],
     ['ja', '遊ぶ', 'プレイ'],

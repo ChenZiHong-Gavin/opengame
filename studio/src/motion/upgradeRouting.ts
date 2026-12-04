@@ -3,6 +3,7 @@ import { campaignPlansAttribution, pricingLinkTargetProps, type CampaignEntrySou
 import { gatewayRequest } from './gatewayClient';
 import { UPGRADE_PLANS_OPENED_EVENT, getMotionSignedIn, setMotionSignedIn, type UpgradePlansOpenedDetail } from './trackingContext';
 import { notifyProvidersChanged } from './useProviderDirectory';
+import { clearUpgradeIntent, saveUpgradeIntent } from './upgradeIntent';
 import { openExternalUrl } from '../utils/platformHost';
 import type { AccountSummary } from '../../../shared/provider-directory';
 import type { EntitlementHookId } from '../../../tracking/events.ts';
@@ -14,7 +15,7 @@ import type { MonetizationModality } from '../../../shared/product-identity';
  */
 export type UpgradeDestination = 'amr_plans' | 'landing_pricing' | 'sign_in';
 
-type PlansAttribution = { hookId: EntitlementHookId; entryId: string; studioId?: string; modality?: MonetizationModality };
+type PlansAttribution = { hookId: EntitlementHookId; entryId: string; studioId?: string; modality?: MonetizationModality; gameId?: string; templateId?: string };
 
 const SIGN_IN_POLL_MS = 1500;
 // Longer than the connector keeps a browser authorization open, so the account's own end state stops the wait.
@@ -22,7 +23,7 @@ const SIGN_IN_TIMEOUT_MS = 20 * 60_000;
 // One pending "sign in, then plans" at a time: a newer upgrade click replaces the one still waiting.
 let pendingSignIn = 0;
 /** Test-only: forget a sign-in that is still waiting to open the plans dialog. */
-export function resetPendingUpgradeSignIn() { pendingSignIn++; }
+export function resetPendingUpgradeSignIn() { pendingSignIn++; clearUpgradeIntent(); }
 
 /** A signed-in account goes to the console plans dialog; a guest, or an account not known yet, signs in first. */
 export function upgradeDestination(): UpgradeDestination {
@@ -79,13 +80,17 @@ async function openPlansAfterSignIn(run: number, attribution: PlansAttribution, 
       }));
       return;
     }
-    // Cancelled or failed: the header and Settings › Account show why. Nothing opens behind the visitor's back.
-    if (summary.state !== 'authorizing') { pendingSignIn++; announceAccount(); return; }
+    // Cancelled or failed: the header and Settings › Account show why. Nothing opens behind the visitor's back now,
+    // but the upgrade is remembered: a sign-in the visitor finishes with Get started or Settings soon after still
+    // lands on the plans dialog (upgradeIntent.ts).
+    if (summary.state !== 'authorizing') { pendingSignIn++; saveUpgradeIntent(attribution, 'upgrade_sign_in_retry'); announceAccount(); return; }
     if (!reopened && summary.browserOpened === false && summary.authorizationUrl) {
       reopened = true;
       void openExternalUrl(summary.authorizationUrl).catch(() => {});
     }
   }
+  // The wait ran out with the sign-in still open: remember the upgrade for a sign-in finished another way.
+  if (run === pendingSignIn) saveUpgradeIntent(attribution, 'upgrade_sign_in_retry');
 }
 
 /**
@@ -130,7 +135,7 @@ export function routeUpgradeClick(
   source: CampaignEntrySource,
   entryId: string,
   options: {
-    context?: Pick<CampaignPricingContext, 'studioId' | 'modality'>;
+    context?: Pick<CampaignPricingContext, 'studioId' | 'modality' | 'gameId' | 'templateId'>;
     /** The entry's own sign-in state when it knows it (a card shown only to signed-in accounts); otherwise the app's. */
     signedIn?: boolean;
     report?: (destination: UpgradeDestination) => void;
@@ -140,8 +145,10 @@ export function routeUpgradeClick(
   const pricingHref = event.currentTarget.href;
   event.preventDefault();
   const attribution = campaignPlansAttribution(source, entryId, options.context);
-  // Every upgrade click takes over: a sign-in still waiting for an older click no longer opens anything.
+  // Every upgrade click takes over: a sign-in still waiting for an older click no longer opens anything, and an
+  // upgrade remembered from an earlier failed sign-in gives way to this click's own landing.
   const run = ++pendingSignIn;
+  clearUpgradeIntent();
   const signedIn = (options.signedIn ?? getMotionSignedIn()) === true;
   const landing: Promise<UpgradeDestination> = signedIn
     ? openPlansDialogWith(attribution).then(() => 'amr_plans' as const)

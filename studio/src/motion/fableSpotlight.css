@@ -32,9 +32,6 @@
   width: 168px;
   height: 104px;
   flex: none;
-  border-radius: var(--motion-radius-lg);
-  overflow: hidden;
-  background: var(--motion-video-ink);
 }
 .om-fable-cover-stack {
   position: absolute;

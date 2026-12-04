@@ -1,4 +1,4 @@
-import { useEffect, useRef, type MouseEventHandler, type PointerEvent } from 'react';
+import { useEffect, useId, useRef, type MouseEventHandler, type PointerEvent } from 'react';
 import { Button } from 'open-design-ui/button';
 import type { Model } from '../../../shared/gateway';
 import { useI18n } from '../i18n/I18n';
@@ -12,6 +12,7 @@ export function StoryCard({ title, labels, featureLabel, description, poster, po
   rank?: number; coverCaption?: boolean; coverAction?: string; featureLabel?: string; tryGame?: boolean; onClick: MouseEventHandler<HTMLButtonElement>; disabled?: boolean; brandedFallback?: boolean;
 }) {
   const { t } = useI18n();
+  const titleId = useId();
   const playCue = useRef<HTMLSpanElement>(null);
   const cueTilt = useRef<Animation>(null);
   const rankCover = useRef<HTMLSpanElement>(null);
@@ -34,8 +35,17 @@ export function StoryCard({ title, labels, featureLabel, description, poster, po
     };
   }, [rank]);
 
-  const heading = <strong>{t(title)}{!coverCaption && <RemixIcon name="arrow-right-up-line" size={16} />}</strong>;
+  const showCoverCredit = coverCaption && Boolean(credit);
+  const heading = <strong id={showCoverCredit ? titleId : undefined}>{t(title)}{!coverCaption && <RemixIcon name="arrow-right-up-line" size={16} />}</strong>;
   const tags = labels?.map(label => <span key={label} className="om-feed-card-label">{label}</span>);
+  const attribution = creditUrl ? <a className="om-text-link" data-quiet href={creditUrl} target="_blank" rel="noreferrer">{credit}</a> : credit;
+  const caption = coverCaption && <span className="om-story-cover-caption">
+    {showCoverCredit && <small className="om-explore-credit">{attribution}</small>}
+    {heading}
+    {(Boolean(tags?.length) || featureLabel) && <span className="om-story-cover-labels">{tags}
+      {featureLabel && <span className="om-feed-card-label"><RemixIcon name="sparkling-line" size={13} />{t(featureLabel)}</span>}
+    </span>}
+  </span>;
   function followPointer(event: PointerEvent<HTMLButtonElement>) {
     const cue = playCue.current;
     if (event.pointerType !== 'mouse' || !cue) return;
@@ -55,6 +65,7 @@ export function StoryCard({ title, labels, featureLabel, description, poster, po
     }
   }
   return <article className="om-story-item"><Button type="button" variant="ghost" className="om-scene-tile om-story-card h-auto whitespace-normal font-normal items-stretch justify-normal enabled:hover:bg-transparent enabled:active:scale-100" onClick={onClick} disabled={disabled}
+    aria-labelledby={showCoverCredit ? titleId : undefined}
     onPointerEnter={tryGame ? followPointer : undefined} onPointerMove={tryGame ? followPointer : undefined}>
     <span ref={rank === 1 ? rankCover : undefined} className="om-scene-tile-art" style={{ objectPosition: position }}>
       <TemplatePoster key={poster} template={{ title: t(title), posterUrl: poster }} brandedFallback={brandedFallback} />
@@ -64,11 +75,7 @@ export function StoryCard({ title, labels, featureLabel, description, poster, po
         <span className="om-story-rank-label" aria-hidden="true">{'TOP '}<span>{rank}</span></span>
         <span className="sr-only">{t('Rank {rank}', { rank })}</span>
       </span>}
-      {coverCaption && <span className="om-story-cover-caption">{heading}
-        {(Boolean(tags?.length) || featureLabel) && <span className="om-story-cover-labels">{tags}
-          {featureLabel && <span className="om-feed-card-label"><RemixIcon name="sparkling-line" size={13} />{t(featureLabel)}</span>}
-        </span>}
-      </span>}
+      {!showCoverCredit && caption}
       {coverAction && !disabled && <span className="om-cover-action om-story-cover-action">
         {coverAction}<RemixIcon name="arrow-right-line" size={14} aria-hidden="true" />
       </span>}
@@ -77,9 +84,8 @@ export function StoryCard({ title, labels, featureLabel, description, poster, po
     {description && <span className="om-feed-card-description">{t(description)}</span>}
   </Button>
     {tryGame && <span className="om-story-play-cue" ref={playCue} aria-hidden="true"><RemixIcon name="gamepad-line" size={15} />{t('Play now', undefined, 'Explore game')}</span>}
-    {credit && <small className={coverCaption ? 'om-story-credit om-story-cover-credit' : 'om-story-credit'}>
-      {creditUrl ? <a className="om-text-link" data-quiet href={creditUrl} target="_blank" rel="noreferrer">{credit}</a> : credit}
-    </small>}
+    {showCoverCredit && <div className="om-story-cover-overlay">{caption}</div>}
+    {credit && !coverCaption && <small className="om-story-credit">{attribution}</small>}
   </article>;
 }
 

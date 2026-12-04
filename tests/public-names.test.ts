@@ -7,12 +7,15 @@ import { pluginRoot } from '../hyperframes.ts';
 import { phase1TransportTool } from '../shared/phase1-tools.ts';
 import { publicToolResult } from '../shared/public-names.mjs';
 
-test('default MCP discovery publishes only OpenMotion tool and resource names', async () => {
-  const list: any = await rpc({ jsonrpc: '2.0', id: 1, method: 'tools/list' });
+test('default MCP discovery publishes OpenDesign Kernel v2 names and legacy mode publishes only OpenMotion names', async () => {
+  const defaultList: any = await rpc({ jsonrpc: '2.0', id: 1, method: 'tools/list' });
+  assert.ok(defaultList.result.tools.every((tool: any) => tool.name.startsWith('opendesign_')));
+  const defaultResources: any = await rpc({ jsonrpc: '2.0', id: 2, method: 'resources/list' });
+  assert.ok(defaultResources.result.resources.every((resource: any) => resource.uri.startsWith('opendesign://') || resource.uri === 'ui://openmotion/inline-video/v2/player.html'));
 
+  const list: any = await rpc({ jsonrpc: '2.0', id: 3, method: 'tools/list' }, undefined, undefined, undefined, undefined, { kernelMode: 'legacy' });
   assert.ok(list.result.tools.every((tool: any) => tool.name.startsWith('openmotion_')));
-  const resources: any = await rpc({ jsonrpc: '2.0', id: 2, method: 'resources/list' });
-
+  const resources: any = await rpc({ jsonrpc: '2.0', id: 4, method: 'resources/list' }, undefined, undefined, undefined, undefined, { kernelMode: 'legacy' });
   assert.ok(resources.result.resources.every((resource: any) => resource.uri.startsWith('openmotion://') || resource.uri === 'ui://openmotion/inline-video/v2/player.html'));
 });
 

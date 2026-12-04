@@ -23,5 +23,121 @@
       "controls": "拖动吞吃小物体成长；接触对手不会损失体积。"
     }
   },
-  "orientation": "portrait"
+  "orientation": "portrait",
+  "remix": {
+    "skins": [
+      {
+        "id": "original",
+        "name": "Slime city",
+        "thumb": "themes/original.webp",
+        "hero": "assets/02.webp",
+        "heroes": [
+          {
+            "id": "h0",
+            "name": "Strawberry slime",
+            "src": "heroes/h0.webp"
+          },
+          {
+            "id": "h1",
+            "name": "Droplet slime",
+            "src": "heroes/h1.webp"
+          }
+        ]
+      },
+      {
+        "id": "dino",
+        "name": "Dino island",
+        "thumb": "themes/dino.webp",
+        "hero": "skins/dino/assets/02.webp",
+        "heroes": [
+          {
+            "id": "h0",
+            "name": "Strawberry slime",
+            "src": "heroes/h0.webp"
+          },
+          {
+            "id": "h1",
+            "name": "Droplet slime",
+            "src": "heroes/h1.webp"
+          }
+        ]
+      },
+      {
+        "id": "halloween",
+        "name": "Halloween",
+        "thumb": "themes/halloween.webp",
+        "hero": "skins/halloween/assets/02.webp",
+        "heroes": [
+          {
+            "id": "h0",
+            "name": "Strawberry slime",
+            "src": "heroes/h0.webp"
+          },
+          {
+            "id": "h1",
+            "name": "Droplet slime",
+            "src": "heroes/h1.webp"
+          }
+        ]
+      }
+    ],
+    "params": [
+      {
+        "id": "time",
+        "label": "Round time",
+        "unit": "s",
+        "min": 30,
+        "max": 120,
+        "step": 5,
+        "default": 60
+      },
+      {
+        "id": "speed",
+        "label": "Slime speed",
+        "unit": "×",
+        "min": 0.5,
+        "max": 2,
+        "step": 0.1,
+        "default": 1
+      },
+      {
+        "id": "rival",
+        "label": "Rival speed",
+        "unit": "×",
+        "min": 0.5,
+        "max": 3,
+        "step": 0.1,
+        "default": 1
+      }
+    ],
+    "heroAsset": "02",
+    "heroAi": {
+      "enabled": true,
+      "view": "front"
+    },
+    "themeAi": {
+      "enabled": true,
+      "parts": [
+        {
+          "asset": "00",
+          "role": "scene",
+          "file": "assets/00.webp",
+          "width": 192,
+          "height": 192,
+          "fit": "cover",
+          "view": "top-down",
+          "describe": "A seamless square map tile of a small town seen from directly above (ground, paths and tiny houses); it repeats in both directions, so all four edges must continue each other"
+        },
+        {
+          "asset": "02",
+          "role": "hero",
+          "file": "assets/02.webp",
+          "width": 192,
+          "height": 192,
+          "view": "front",
+          "describe": "A round jelly creature that grows by swallowing things, facing the viewer"
+        }
+      ]
+    }
+  }
 }

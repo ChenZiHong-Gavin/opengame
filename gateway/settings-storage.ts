@@ -7,6 +7,13 @@ import {
   retryBusyFs,
   type RetryBusyFsOptions,
 } from '../shared/fs-retry.ts';
+import {
+  DEFAULT_SUPER_AGENT_PREFERENCES,
+  isPaidGenerationPolicy,
+  resolvePaidGenerationPolicy,
+  type PaidGenerationPolicy,
+  type SuperAgentPreferences,
+} from '../shared/super-agent.ts';
 
 export { WIN_BUSY_FS_CODES, renameWithWinRetry, retryBusyFs, type RetryBusyFsOptions };
 
@@ -57,5 +64,41 @@ export async function writeSettings(
     await renameWithWinRetry(temp, file, { ...options, renameFn: options.fsOps?.rename });
   } finally {
     await rmFn(temp, { force: true }).catch(() => {});
+  }
+}
+
+export const PAID_GENERATION_FORBIDDEN_MESSAGE =
+  'PAID_GENERATION_FORBIDDEN: Paid media generation is disabled by workspace policy (paidGenerationPolicy="forbid"). Do not retry paid generation; use procedural, local, or free catalog assets instead.';
+
+export function paidGenerationForbiddenError(detail?: string): Error & {
+  code: 'PAID_GENERATION_FORBIDDEN';
+  retryable: false;
+  applied: false;
+} {
+  return Object.assign(
+    new Error(detail ? `PAID_GENERATION_FORBIDDEN: ${detail}` : PAID_GENERATION_FORBIDDEN_MESSAGE),
+    { code: 'PAID_GENERATION_FORBIDDEN' as const, retryable: false as const, applied: false as const },
+  );
+}
+
+/**
+ * Reads the effective workspace paid generation policy ('auto' | 'ask' | 'forbid') from
+ * `<workspaceDir>/super-agent/preferences.json` and `OPENMOTION_PAID_GENERATION_POLICY`.
+ * Explicit saved `paidGenerationPolicy` takes precedence over env, which takes precedence
+ * over legacy `autoMultimodalGeneration` boolean. Corrupt preferences fail closed ('ask').
+ */
+export async function readWorkspacePaidGenerationPolicy(
+  workspaceDir: string,
+  env: Record<string, string | undefined> = process.env,
+): Promise<PaidGenerationPolicy> {
+  const file = path.join(workspaceDir, 'super-agent', 'preferences.json');
+  try {
+    const stored = await readSettings<Partial<SuperAgentPreferences>>(file, DEFAULT_SUPER_AGENT_PREFERENCES);
+    if (isPaidGenerationPolicy(stored?.paidGenerationPolicy)) return stored.paidGenerationPolicy;
+    return resolvePaidGenerationPolicy(stored, env);
+  } catch {
+    const envPolicy = env.OPENMOTION_PAID_GENERATION_POLICY?.trim().toLowerCase();
+    if (isPaidGenerationPolicy(envPolicy)) return envPolicy;
+    return 'ask';
   }
 }

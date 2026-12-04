@@ -20,9 +20,10 @@ import { MultimodalUpgradeButton } from './MultimodalOfferCard';
 import { activeAccountOffer, MULTIMODAL_CAPABILITIES } from './accountOffer';
 import { ModelAvatar, SettingsError, SettingsLoading } from './settingsPrimitives';
 import offerStyles from './GenerationOffer.module.css';
-import { consumePendingAttribution, evaluateEntitlementRefresh, readAccountPlan, resolveSettingsAttribution, type EntryAttribution } from './entitlementAttribution';
+import { clearActiveTemplateAttribution, consumePendingAttribution, evaluateEntitlementRefresh, readAccountPlan, resolveSettingsAttribution, type EntryAttribution } from './entitlementAttribution';
 import { setMotionSignedIn } from './trackingContext';
 import { copyTextToClipboard } from '../utils/clipboard';
+import { saveUpgradeIntent } from './upgradeIntent';
 
 type GuideArea = 'account' | 'provider_detail' | StudioDestination;
 type ShowToast = ReturnType<typeof useToast>['showToast'];
@@ -113,6 +114,17 @@ export function UpgradeGuide({ plan, subscription }: UpgradeGuideProps) {
 }
 
 let pendingAccountSummary: Promise<AccountSummary> | null = null;
+let lastSignedInIdentity: string | null = null;
+
+function syncAccountAttributionBoundary(value: AccountSummary) {
+  const next = value.state === 'signed-in'
+    ? (value.user?.email?.trim().toLowerCase() || value.user?.name?.trim() || '__signed_in__')
+    : null;
+  if (lastSignedInIdentity !== null && next !== lastSignedInIdentity) {
+    clearActiveTemplateAttribution();
+  }
+  lastSignedInIdentity = next;
+}
 
 /** Coalesces simultaneous cold-start `settings/account` reads without caching settled responses. */
 export function fetchAccountSummary(options?: { billing?: boolean; coalesce?: boolean }): Promise<AccountSummary> {
@@ -137,12 +149,13 @@ export function useAccountSummary(options?: { eager?: boolean }) {
   const eager = options?.eager ?? true;
   const [account, updateAccount] = useState<AccountSummary | null>(null), [error, setError] = useState(false);
   const request = useRef(0);
-  const setAccount = useCallback((value: AccountSummary) => { request.current++; setMotionSignedIn(value.state === 'signed-in'); updateAccount(value); setError(false); }, []);
+  const setAccount = useCallback((value: AccountSummary) => { request.current++; syncAccountAttributionBoundary(value); setMotionSignedIn(value.state === 'signed-in'); updateAccount(value); setError(false); }, []);
   const refresh = useCallback(async (billing = false, coalesce = false) => {
     const current = ++request.current;
     try {
       const value = await fetchAccountSummary({ billing, coalesce });
       if (current !== request.current) return;
+      syncAccountAttributionBoundary(value);
       setMotionSignedIn(value.state === 'signed-in');
       updateAccount(value); setError(false);
       return value;
@@ -215,6 +228,8 @@ export function useAccountSignIn(area: GuideArea, showToast: ShowToast, provider
         entry_id: attribution.entryId,
         ...(attribution.studioId ? { studio_id: attribution.studioId } : {}),
         ...(attribution.modality ? { modality: attribution.modality } : {}),
+        ...(attribution.gameId ? { game_id: attribution.gameId } : {}),
+        ...(attribution.templateId ? { template_id: attribution.templateId } : {}),
       } : {}),
     });
   };
@@ -243,6 +258,14 @@ export function useAccountSignIn(area: GuideArea, showToast: ShowToast, provider
       ? resolveSettingsAttribution(cardAttribution ?? consumePendingAttribution('sign_in', fallbackSignInHook))
       : undefined;
     if (name === 'login') lastSignInAttributionRef.current = attribution;
+    // Model providers opened by an Agent media request while signed out: the visitor signs in to generate media, which
+    // Free and Go cannot do, so a Free/Go sign-in continues to the plans dialog (upgradeIntent.ts).
+    if (name === 'login' && attribution?.entryFrom === 'agent_media_signed_out') {
+      saveUpgradeIntent({ hookId: 'agent_media_gate', entryId: attribution.entryId,
+        ...(attribution.studioId ? { studioId: attribution.studioId } : {}),
+        ...(attribution.modality ? { modality: attribution.modality } : {}),
+        ...(attribution.gameId ? { gameId: attribution.gameId } : {}) }, 'agent_media_sign_in');
+    }
     if (!cardAttribution) trackAction(name === 'login' ? 'sign_in' : name === 'logout' ? 'sign_out' : 'cancel_sign_in', true, attribution);
     setBusy(true);
     try {
@@ -252,8 +275,12 @@ export function useAccountSignIn(area: GuideArea, showToast: ShowToast, provider
         ...(attribution.studioId ? { studioId: attribution.studioId } : {}),
         ...(attribution.modality ? { modality: attribution.modality } : {}),
         ...(attribution.entryFrom ? { entryFrom: attribution.entryFrom } : {}),
+        ...(attribution.gameId ? { gameId: attribution.gameId } : {}),
+        ...(attribution.templateId ? { templateId: attribution.templateId } : {}),
       } : {};
-      state.setAccount(await gatewayRequest<AccountSummary>('settings/account/' + name, 'POST', payload));
+      const nextAccount = await gatewayRequest<AccountSummary>('settings/account/' + name, 'POST', payload);
+      if (name === 'logout') clearActiveTemplateAttribution();
+      state.setAccount(nextAccount);
       if (!inGenerator) notifyProvidersChanged();
       window.dispatchEvent(new Event('motion:account-changed'));
     }

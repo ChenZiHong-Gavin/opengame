@@ -110,7 +110,7 @@ test('real stdio connections sharing an installation retain independent declared
         ].map(message => JSON.stringify(message) + '\n').join(''));
         await completed;
         const responses = output.trim().split('\n').map(line => JSON.parse(line));
-        assert.equal(responses[0].result.serverInfo.name, 'openmotion');
+        assert.equal(responses[0].result.serverInfo.name, 'opendesign');
         assert.equal(responses[1].result.isError, true);
         assert.equal(responses[2].result.isError, true);
       } finally { clearTimeout(timer); if (child.exitCode === null) child.kill(); }

@@ -24,7 +24,7 @@ const catalogCursor = { type: 'string', minLength: 36, maxLength: 36, descriptio
 
 export const capabilityDiscoverActions = ['list', 'describe', 'quote', 'providers', 'models'] as const;
 export const capabilityRunActions = ['run'] as const;
-export const jobManageActions = ['list', 'status', 'cancel', 'retry_save', 'resume'] as const;
+export const jobManageActions = ['list', 'status', 'wait_all', 'cancel', 'retry_save', 'resume'] as const;
 export const assetManageActions = ['list', 'get', 'read', 'import', 'update', 'import_to_project', 'brand_kit', 'present_asset', 'browse_models', 'search_models', 'acquire_model'] as const;
 
 export const capabilityDiscoverTool = {
@@ -102,12 +102,15 @@ export const jobManageTool = {
   name: 'openmotion_job_manage',
   title: 'OpenMotion · Job Manage',
   description:
-    'Unified async job lifecycle manager across Workspace Assets and project media tasks. list returns recent jobs (optionally filtered by projectId or conversationId); status reads one jobId; cancel requests cancellation; retry_save saves retained local outputs (savePending=true) without another model call; resume rechecks an eligible interrupted Cloud or OpenDesign account media task (image, video, audio) without another paid submission.',
+    'Unified async job lifecycle manager across Workspace Assets and project media tasks. list returns recent jobs (optionally filtered by projectId or conversationId); status reads one jobId; wait_all awaits up to 20 jobIds in a single call (waitMs default 120000, max 180000; mode "all" or "any") returning compact { done, completed, failed, pending, jobs }; cancel requests cancellation; retry_save saves retained local outputs (savePending=true) without another model call; resume rechecks an eligible interrupted Cloud or OpenDesign account media task (image, video, audio) without another paid submission.',
   inputSchema: {
     ...object(
       {
         action: { enum: [...jobManageActions] },
         jobId: uuid,
+        jobIds: { type: 'array', minItems: 1, maxItems: 20, items: uuid, description: 'wait_all only: 1–20 generation job UUIDs to await in one call.' },
+        waitMs: { type: 'integer', minimum: 0, maximum: 180000, description: 'wait_all only: maximum wait time in ms (default 120000, max 180000).' },
+        mode: { enum: ['all', 'any'], description: 'wait_all only: "all" (default) waits until every job is terminal; "any" returns once at least one job is terminal.' },
         requestId,
         projectId,
         conversationId: uuid,
@@ -118,6 +121,7 @@ export const jobManageTool = {
     oneOf: Object.entries({
       list: [],
       status: ['jobId'],
+      wait_all: ['jobIds'],
       cancel: ['jobId'],
       retry_save: ['jobId', 'requestId'],
       resume: ['jobId', 'requestId'],
@@ -163,7 +167,7 @@ export const assetManageTool = {
         sort: { enum: ['newest', 'oldest', 'name'] },
         offset: { type: 'integer', minimum: 0 },
         limit: { type: 'integer', minimum: 1, maximum: 100 },
-        timestamps: { type: 'array', minItems: 1, maxItems: 4, items: { type: 'number', minimum: 0 } },
+        timestamps: { type: 'array', minItems: 1, maxItems: 64, items: { type: 'number', minimum: 0 } },
         start: { type: 'number', minimum: 0 },
         duration: { type: 'number', minimum: 0.1, maximum: 15 },
         changes: object({ name: { type: 'string', minLength: 1, maxLength: 200 }, trashed: { type: 'boolean' }, currentVersionId: uuid }),

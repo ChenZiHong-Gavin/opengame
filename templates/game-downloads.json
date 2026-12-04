@@ -30,8 +30,8 @@
       "bytes": 3812035
     },
     "arrow-out-3d": {
-      "sha256": "740bef78650d17a5f7d257f2cf13e2fd38e94b665472a32339ace09f046f11f7",
-      "bytes": 8110698
+      "sha256": "abc00b7977d726c39c3859fbc56286fb7d7246b3376b15d0c9b80ca16f554247",
+      "bytes": 3761885
     },
     "arrow-pop-clear": {
       "sha256": "624f1090e5bd24556525f87fce7846f0af5b3bcde096905dca608079b7c5bab8",
@@ -398,8 +398,8 @@
       "bytes": 14564939
     },
     "gold-miner": {
-      "sha256": "310d27d042fa79248c1dc46f6525c166edb537fc7d91579e6a88806f738e9178",
-      "bytes": 400519
+      "sha256": "96f7f100db489638fe93d44697e8976aed683f1272ba3b2881494a397804531d",
+      "bytes": 6013083
     },
     "gomoku-ai-pro": {
       "sha256": "4419261fafa041168081cd51ca55b1edfda1a4f0d33e722028f3db4b9cd21f93",
@@ -878,8 +878,8 @@
       "bytes": 3561756
     },
     "tile-stack": {
-      "sha256": "c082779cc2b1d89d58bf74558128636aa1d486361e6307316a579ac70eb25da3",
-      "bytes": 1480364
+      "sha256": "f9ea4bd5fbaa53d7565e0522af1a857c69b9f21b31a983ca6e2b7353000eb8f0",
+      "bytes": 6251314
     },
     "tiny-hero-quest": {
       "sha256": "de862111cdb927c59ab77a6aabb5f074329537c9f2a89fa8a44e628d5f8d13a4",

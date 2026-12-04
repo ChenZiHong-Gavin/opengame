@@ -1,8 +1,6 @@
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Button } from 'open-design-ui/button';
 import { isReadyBuiltInTemplate } from '../../../shared/game-contract';
-import type { ScenarioId } from '../../../shared/scenarios';
-import { scenarioCover } from '../scenario/scenarioCovers';
 import { ExploreGridPreview } from './ExploreGridPreview';
 import { HorizontalRail } from './HorizontalRail';
 import { useI18n } from '../i18n/I18n';
@@ -14,12 +12,12 @@ import { ModelStoryGallery, StoryCard } from './ModelStoryGallery';
 import { useWorkspaceChrome } from './WorkspaceChromeContext';
 import type { useMediaCatalog } from './useMediaCatalog';
 import { storyModels, type ModelStory } from './exploreModelStories';
-import { sceneExamples } from './sceneShowcase';
-import { mediaEditorDestination, supportsScene, type StudioDestination } from './creativeStudios';
-import { archivedSkillPoster } from './skillCatalog';
+import { reportCreativeClick } from './exploreTracking';
+import { supportsScene, type StudioDestination } from './creativeStudios';
 import { bundledGames, communityGames, coverUrl, gameApi, genreLabels, isMarketGame } from './game/gameCatalog';
 import { buildGameLeaderboards, LEADERBOARD_IP_EXCLUDED } from './game/gameLeaderboardData';
 import { localizedGameTitle } from './game/gameSuperAgent';
+import { FABLE_5_2_HUB_ID, getFableCollectionGames } from './model-hubs/fableCollection';
 
 type StoryActions = {
   onNavigate: (target: StudioDestination, prompt: string) => void;
@@ -33,9 +31,8 @@ function ModelFeature({ heading, title, tone, description, action, children }: {
   return <section className="om-model-feature" aria-labelledby={heading} data-tone={tone}>
     <header className="om-model-feature-copy">
       <h2 id={heading} tabIndex={-1}>{title}</h2>
-      {tone === 'agent' && action}
       {description && <p>{description}</p>}
-      {tone !== 'agent' && action}
+      {action}
     </header>
     <div className="om-model-feature-examples">{children}</div>
   </section>;
@@ -125,49 +122,32 @@ export const ExploreGameTemplates = memo(function ExploreGameTemplates({ onOpenG
   </section>;
 });
 
-export const ClaudeStories = memo(function ClaudeStories({ onConnect, onSkill, onNavigate, onStartScenario }: {
-  onConnect: () => void;
-  onSkill: (id: string) => void;
-  onNavigate: StoryActions['onNavigate'];
-  onStartScenario: (id: ScenarioId) => void;
+const fableShowcaseGames = getFableCollectionGames({ requireModelLabel: true });
+// Keep Lanternfall's darker gameplay cover after the games with clearer cropped previews.
+const lanternfallIndex = fableShowcaseGames.findIndex(game => game.id === 'community-lanternfall');
+if (lanternfallIndex !== -1) fableShowcaseGames.push(...fableShowcaseGames.splice(lanternfallIndex, 1));
+
+export const ExploreFableGames = memo(function ExploreFableGames({ onOpenGame, onOpenCollection }: {
+  onOpenGame: (id: string) => void;
+  onOpenCollection: (id: string) => void;
 }) {
-  const { t } = useI18n();
-  const cameraExample = sceneExamples['video-camera-control'][0];
-  const examples = [
-    {
-      title: 'From an idea to an editable film',
-      studio: 'Motion Studio',
-      poster: archivedSkillPoster('premium-halo'),
-      action: 'Use Skill',
-      open: () => onSkill('openmotion-premium-halo'),
-    },
-    {
-      title: 'Direct camera movement in video',
-      studio: 'Cinema Studio',
-      poster: cameraExample.poster,
-      action: 'Use prompt',
-      open: () => onNavigate(mediaEditorDestination('video-camera-control'), t(cameraExample.prompt)),
-    },
-    {
-      title: 'Run the Black Friday campaign workflow',
-      studio: 'Workflows',
-      poster: scenarioCover('black-friday'),
-      action: 'Start workflow',
-      open: () => onStartScenario('black-friday'),
-    },
-    {
-      title: 'Growth reverse-engineering',
-      studio: 'Marketing Studio',
-      poster: archivedSkillPoster('growth-teardown'),
-      action: 'Use Skill',
-      open: () => onSkill('openmotion-growth-teardown'),
-    },
-  ];
-  return <ModelFeature heading="explore-claude" title="Claude Fable 5.2" tone="agent"
-    action={<Button type="button" variant="primary" size="lg" data-tone="brand" className="max-w-full rounded-xl" onClick={onConnect}><RemixIcon name="plug-line" size={16} />{t('Connect OpenDesign MCP')}</Button>}>
-    {examples.map(({ title, studio, poster, action, open }) => (
-      <StoryCard key={title} title={title} labels={[t('Claude Code'), t(studio)]}
-        poster={poster} coverCaption coverAction={t(action)} onClick={open} />
-    ))}
-  </ModelFeature>;
+  const { t, locale } = useI18n();
+  return <section className="om-explore-shelf" aria-labelledby="explore-claude">
+    <header className="om-discovery-heading">
+      <h2 id="explore-claude" tabIndex={-1}>{t('Fable 5.2 Game Showcase')}</h2>
+    </header>
+    <ExploreGridPreview
+      sectionLabel="Fable 5.2 Game Showcase"
+      className="om-explore-cover-preview om-explore-fable-preview"
+      fullRows="fit-two"
+      onViewAll={() => {
+        reportCreativeClick('explore', 'explore_collection', 'open_collection', { collection: FABLE_5_2_HUB_ID });
+        onOpenCollection(FABLE_5_2_HUB_ID);
+      }}
+      cards={fableShowcaseGames.map(game => (
+        <StoryCard key={game.id} title={localizedGameTitle(game, locale)} labels={[t(genreLabels[game.genre])]}
+          poster={coverUrl(game) ?? ''} coverCaption tryGame onClick={() => onOpenGame(game.id)} />
+      ))}
+    />
+  </section>;
 });

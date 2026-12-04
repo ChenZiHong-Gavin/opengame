@@ -98,6 +98,8 @@ test('Plan A canonical resolver maps every Kernel v2 Game, Design, Motion, and M
     ['opendesign_file_write', { studio: 'design', action: 'write', projectId: 'd-1' }, 'motion_design_edit', 'design'],
     ['opendesign_studio_action', { studio: 'design', action: 'comments', projectId: 'd-1' }, 'motion_design_comments', 'design'],
     ['opendesign_catalog', { kind: 'design_systems', action: 'list' }, 'motion_design_catalog', 'design'],
+    ['opendesign_verify', { studio: 'design', projectId: 'd-1', verifier: 'check' }, 'motion_design_project', 'design'],
+    ['opendesign_verify', { studio: 'design', projectId: 'd-1', verifier: 'verify' }, 'motion_design_verify', 'design'],
     ['opendesign_publish', { target: 'cloud_web', studio: 'design', projectId: 'd-1', action: 'deploy' }, 'motion_design_project', 'design'],
     // Motion studio
     ['opendesign_project_write', { studio: 'motion', action: 'create', projectType: 'natural_language' }, 'motion_create_project', 'motion'],

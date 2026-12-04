@@ -3,15 +3,21 @@ import { lookup } from 'node:dns/promises';
 import { isIP } from 'node:net';
 import { Readable } from 'node:stream';
 import type { Modality } from '../shared/gateway.ts';
+import {
+  mediaGenerationInvalidParams,
+  mediaGenerationInvalidReasons,
+  type MediaGenerationInvalidParam,
+  type MediaGenerationInvalidReason,
+} from '../tracking/tool-field-enums.ts';
 
 export type ErrorSource = 'api' | 'storage' | 'download' | 'local';
-export type InvalidRequestReason = 'model_unavailable' | 'model_edits_unsupported';
+export type InvalidRequestReason = MediaGenerationInvalidReason;
 export class ProviderError extends Error {
   status?: number;
   upstreamCode?: string;
   errorSource?: ErrorSource;
   retryAfterMs?: number;
-  invalidParam?: string;
+  invalidParam?: MediaGenerationInvalidParam;
   invalidReason?: InvalidRequestReason;
   constructor(
     message: string,
@@ -29,7 +35,7 @@ export class ProviderError extends Error {
     if (retryAfterMs !== undefined) this.retryAfterMs = retryAfterMs;
     const boundedParam = boundedInvalidParam(invalidParam);
     if (boundedParam) this.invalidParam = boundedParam;
-    if (invalidReason === 'model_unavailable' || invalidReason === 'model_edits_unsupported') {
+    if (invalidReason && VALID_INVALID_REASONS.has(invalidReason)) {
       this.invalidReason = invalidReason;
     }
   }
@@ -45,24 +51,22 @@ export type ErrorTelemetryMeta = {
 };
 const upstreamCodePattern = /^[A-Za-z0-9_-]{1,64}$/;
 /** Fixed allowlist of media request parameter names that may be surfaced from upstream 400 validation issues. */
-const SAFE_INVALID_PARAMS = new Set([
-  'model', 'prompt', 'images', 'ratio', 'aspect_ratio', 'duration',
-  'resolution', 'generate_audio', 'size', 'output', 'quality',
-  'background', 'voice', 'music_length_ms', 'duration_seconds',
-  'loop', 'prompt_influence', 'text',
-]);
+const SAFE_INVALID_PARAMS: ReadonlySet<string> = new Set(mediaGenerationInvalidParams);
+const VALID_INVALID_REASONS: ReadonlySet<string> = new Set(mediaGenerationInvalidReasons);
 /** Validate a bounded structured upstream error code for telemetry attribution. */
 export function boundedUpstreamCode(raw: unknown): string | undefined {
   return typeof raw === 'string' && upstreamCodePattern.test(raw) ? raw : undefined;
 }
 /** Map an upstream validation issue path/param to an allowlisted parameter name without echoing raw provider text. */
-export function boundedInvalidParam(raw: unknown): string | undefined {
+export function boundedInvalidParam(raw: unknown): MediaGenerationInvalidParam | undefined {
   if (typeof raw !== 'string') return undefined;
   const trimmed = raw.trim().toLowerCase();
   if (!trimmed) return undefined;
-  if (SAFE_INVALID_PARAMS.has(trimmed)) return trimmed;
+  if (SAFE_INVALID_PARAMS.has(trimmed)) return trimmed as MediaGenerationInvalidParam;
   const firstSegment = trimmed.split('.')[0];
-  return firstSegment && SAFE_INVALID_PARAMS.has(firstSegment) ? firstSegment : undefined;
+  return firstSegment && SAFE_INVALID_PARAMS.has(firstSegment)
+    ? firstSegment as MediaGenerationInvalidParam
+    : undefined;
 }
 /** Classify known AMR `path=model` rejection causes internally without retaining or echoing raw upstream text. */
 export function classifyInvalidIssueReason(invalidParam: string | undefined, rawMessage: unknown): InvalidRequestReason | undefined {
@@ -462,13 +466,38 @@ export async function publicProviderFetch(raw: Parameters<Fetcher>[0], init: Req
   });
 }
 export const MAX_MEDIA_BYTES = 256 * 1024 * 1024;
+/** Parse and validate a redirect Location against a base URL, enforcing clean public HTTPS without credentials. */
+export function resolveSafeMediaRedirectUrl(location: string, base: URL, label = 'Generated media'): string {
+  const rawLocation = location.trim();
+  if (!rawLocation) throw new Error(`${label} redirect Location URL is empty`);
+  let parsed: URL;
+  try {
+    parsed = new URL(rawLocation, base);
+  } catch {
+    throw new Error(`${label} redirect Location URL is invalid`);
+  }
+  if (parsed.protocol !== 'https:' || parsed.username || parsed.password || (parsed.port && parsed.port !== '443')) {
+    throw new Error(`${label} redirect URL must use clean public HTTPS without credentials`);
+  }
+  return parsed.href;
+}
 /** Streaming, credential-free transport for resumable media. Validate and pin every redirect's DNS. */
-export async function streamMedia(raw: string, init: RequestInit, redirects = 0): Promise<Response> {
+export async function streamMedia(
+  raw: string,
+  init: RequestInit,
+  redirects = 0,
+  dependencies: {
+    resolveAddresses?: typeof resolvePublicAddresses;
+    requestGet?: typeof https.get;
+  } = {},
+): Promise<Response> {
   const url = new URL(raw); providerOrigin(url.origin);
   const lookupSignal = init.signal ? AbortSignal.any([init.signal, AbortSignal.timeout(15_000)]) : AbortSignal.timeout(15_000);
-  const addresses = await resolvePublicAddresses(url.hostname.replace(/^\[|\]$/g, ''), lookupSignal, 'Generated media points to a non-public address');
+  const resolveAddresses = dependencies.resolveAddresses ?? resolvePublicAddresses;
+  const requestGet = dependencies.requestGet ?? https.get;
+  const addresses = await resolveAddresses(url.hostname.replace(/^\[|\]$/g, ''), lookupSignal, 'Generated media points to a non-public address');
   return new Promise<Response>((resolve, reject) => {
-    const req = https.get(url, { headers: Object.fromEntries(new Headers(init.headers)), signal: init.signal ?? undefined,
+    const req = requestGet(url, { headers: Object.fromEntries(new Headers(init.headers)), signal: init.signal ?? undefined,
       lookup: (_host, options, done) => {
         if ((options as { all?: boolean }).all) (done as Function)(null, addresses);
         else done(null, addresses[0].address, addresses[0].family);
@@ -477,7 +506,14 @@ export async function streamMedia(raw: string, init: RequestInit, redirects = 0)
       if (status >= 300 && status < 400 && res.headers.location) {
         res.resume();
         if (redirects >= 3) { reject(new Error('Too many media redirects')); return; }
-        streamMedia(new URL(res.headers.location, url).href, init, redirects + 1).then(resolve, reject); return;
+        let nextUrl: string;
+        try {
+          nextUrl = resolveSafeMediaRedirectUrl(String(res.headers.location), url, 'Generated media');
+        } catch (err) {
+          reject(err instanceof Error ? err : new Error('Generated media redirect Location URL is invalid'));
+          return;
+        }
+        streamMedia(nextUrl, init, redirects + 1, dependencies).then(resolve, reject); return;
       }
       resolve(new Response([204, 205, 304].includes(status) ? null : Readable.toWeb(res) as ReadableStream<Uint8Array>, { status,
         headers: Object.fromEntries(Object.entries(res.headers).filter((entry): entry is [string, string] => typeof entry[1] === 'string')) }));
@@ -507,7 +543,14 @@ export async function downloadMedia(raw: string, signal: AbortSignal, redirects 
       if (res.statusCode && res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
         res.resume();
         if (redirects >= 3) { reject(new Error('Too many media redirects')); return; }
-        downloadMedia(new URL(res.headers.location, url).href, signal, redirects + 1).then(resolve, reject); return;
+        let nextUrl: string;
+        try {
+          nextUrl = resolveSafeMediaRedirectUrl(String(res.headers.location), url, 'Generated media');
+        } catch (err) {
+          reject(err instanceof Error ? err : new Error('Generated media redirect Location URL is invalid'));
+          return;
+        }
+        downloadMedia(nextUrl, signal, redirects + 1).then(resolve, reject); return;
       }
       // Status is kept for retry decisions; this is not a provider credential rejection.
       if (res.statusCode !== 200) { res.resume(); reject(withErrorMeta(new Error(`Media download HTTP ${res.statusCode}`), { status: res.statusCode, errorSource: 'download' })); return; }

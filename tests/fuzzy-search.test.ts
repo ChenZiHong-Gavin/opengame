@@ -118,10 +118,17 @@ test('game search synonyms fold Traditional Chinese and recall related game genr
     { id: 'pvz', title: '植物大战僵尸', description: '经典塔防策略游戏', tags: ['strategy', 'tower-defense'] },
     { id: 'mini-block', title: '休闲方块小游戏', description: '轻松上手的迷你解压消除', tags: ['casual', 'match'] },
     { id: 'drift-3d', title: '极速狂飙', description: '3D 赛车漂移竞速', tags: ['racing', '3d'] },
+    { id: 'cafe-tycoon', title: '屋顶咖啡模拟经营', description: '温馨开店模拟养成游戏', tags: ['casual', 'tycoon'] },
   ];
 
   assert.equal(rankSearchResults(docs, '鐵路', d => d)[0]?.item.id, 'subway-runner');
+  assert.equal(rankSearchResults(docs, 'tiao yi tiao', d => d)[0]?.item.id, 'subway-runner');
   assert.equal(rankSearchResults(docs, '策略塔防', d => d)[0]?.item.id, 'pvz');
+  assert.equal(rankSearchResults(docs, '保卫战', d => d)[0]?.item.id, 'pvz');
   assert.equal(rankSearchResults(docs, '迷你', d => d)[0]?.item.id, 'mini-block');
+  assert.equal(rankSearchResults(docs, 'fangkua', d => d)[0]?.item.id, 'mini-block');
   assert.equal(rankSearchResults(docs, '飆車', d => d)[0]?.item.id, 'drift-3d');
+  assert.equal(rankSearchResults(docs, 'management', d => d)[0]?.item.id, 'cafe-tycoon');
+  assert.equal(rankSearchResults(docs, '民宿', d => d)[0]?.item.id, 'cafe-tycoon');
+  assert.equal(rankSearchResults(docs, '奶茶', d => d)[0]?.item.id, 'cafe-tycoon');
 });

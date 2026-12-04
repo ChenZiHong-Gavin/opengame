@@ -28,6 +28,7 @@ import {
   safeFilenameSlug,
   triggerFetchDownload,
 } from './ArtifactDeliverableCard';
+import { ParticleMatrixAudioCanvas, ParticleMatrixVisualCanvas } from './MediaLoadingParticles';
 import { formatAudioClock, useInlineAudioPlayer } from './MediaPreviewLightbox';
 
 export type SupportingModalityFilter = 'all' | 'image' | '3d' | 'video' | 'audio';
@@ -651,6 +652,7 @@ function LiveVisualJobCard({
       className="om-sa-visual-card om-sa-visual-card--live"
       data-kind={visualModality === '3d' ? 'asset-3d' : visualModality === 'video' ? 'asset-video' : 'asset-image'}
       data-live-state={job.state}
+      data-loading-scheme={isActive ? 'particles' : undefined}
       data-superseded={job.superseded || undefined}
       style={{ width: `${cardWidth}px` }}
     >
@@ -659,16 +661,24 @@ function LiveVisualJobCard({
         data-live-state={job.state}
         style={{ height: `${mediaHeight}px` }}
       >
-        <div className="om-sa-live-visual-stage" data-modality={visualModality} data-live-state={job.state}>
-          {visualModality === '3d' && <span className="om-sa-visual-3d-grid" aria-hidden="true" />}
-          <span className="om-sa-live-visual-emblem" data-live-state={job.state} aria-hidden="true">
-            <RemixIcon name={job.state === 'failed' ? 'error-warning-line' : badge.icon} size={22} />
-          </span>
-          <span className="om-sa-live-visual-stage-row" data-live-state={job.state}>
-            {isActive && <RemixIcon name="loader-4-line" size={11} className="om-sa-spin om-sa-live-stage-spinner" />}
-            <span className="om-sa-live-visual-stage-text">{stageText}</span>
-          </span>
-        </div>
+        {isActive ? (
+          <>
+            <ParticleMatrixVisualCanvas />
+            <span className="om-sa-particles-stage-shimmer">
+              <span className="om-sa-live-visual-stage-text">{stageText}</span>
+            </span>
+          </>
+        ) : (
+          <div className="om-sa-live-visual-stage" data-modality={visualModality} data-live-state={job.state}>
+            {visualModality === '3d' && <span className="om-sa-visual-3d-grid" aria-hidden="true" />}
+            <span className="om-sa-live-visual-emblem" data-live-state={job.state} aria-hidden="true">
+              <RemixIcon name={job.state === 'failed' ? 'error-warning-line' : badge.icon} size={22} />
+            </span>
+            <span className="om-sa-live-visual-stage-row" data-live-state={job.state}>
+              <span className="om-sa-live-visual-stage-text">{stageText}</span>
+            </span>
+          </div>
+        )}
 
         <span className="om-sa-visual-type-badge" data-modality={visualModality} aria-hidden="true">
           <RemixIcon name={badge.icon} size={11} />
@@ -683,12 +693,11 @@ function LiveVisualJobCard({
           </span>
         )}
 
-        {isActive && (
+        {hasRealProgress && (
           <span className="om-sa-live-media-progress" aria-hidden="true">
             <span
               className="om-sa-live-media-progress-bar"
-              data-indeterminate={!hasRealProgress || undefined}
-              style={hasRealProgress ? { width: `${job.progress}%` } : undefined}
+              style={{ width: `${job.progress}%` }}
             />
           </span>
         )}
@@ -904,8 +913,11 @@ function LiveAudioJobRow({ job }: { job: SuperAgentLiveMediaJob }) {
       className="om-sa-audio-row om-sa-audio-row--live"
       data-kind="asset-audio"
       data-live-state={job.state}
+      data-loading-scheme={isActive ? 'particles' : undefined}
       data-superseded={job.superseded || undefined}
     >
+      {isActive && <ParticleMatrixAudioCanvas />}
+
       <span className="om-sa-live-audio-icon" data-live-state={job.state} aria-hidden="true">
         <RemixIcon
           name={isActive ? 'loader-4-line' : 'error-warning-line'}
@@ -929,12 +941,11 @@ function LiveAudioJobRow({ job }: { job: SuperAgentLiveMediaJob }) {
         </span>
       )}
 
-      {isActive && (
+      {hasRealProgress && (
         <span className="om-sa-live-media-progress om-sa-live-media-progress--thin" aria-hidden="true">
           <span
             className="om-sa-live-media-progress-bar"
-            data-indeterminate={!hasRealProgress || undefined}
-            style={hasRealProgress ? { width: `${job.progress}%` } : undefined}
+            style={{ width: `${job.progress}%` }}
           />
         </span>
       )}

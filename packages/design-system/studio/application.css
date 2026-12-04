@@ -98,6 +98,9 @@
 [data-motion-studio] .om-provider-avatar[data-brand="true"] { background: var(--motion-brand-surface); border-color: color-mix(in srgb, var(--motion-border) 55%, transparent); }
 [data-motion-studio] .om-provider-avatar img { display: block; width: 72%; height: 72%; object-fit: contain; }
 [data-motion-studio] .om-provider-avatar img[data-padded="true"] { width: 100%; height: 100%; }
+[data-motion-studio] .om-provider-avatar[data-mark="true"] { background: transparent; border-color: transparent; color: var(--motion-muted); font-size: var(--motion-text-xs); }
+[data-motion-studio] .om-provider-avatar[data-monochrome="true"] img { opacity: 0.8; }
+[data-motion-studio]:not([data-theme="paper"]) .om-provider-avatar[data-monochrome="true"] img { filter: invert(1); }
 [data-motion-studio] .om-badge { display: inline-flex; gap: var(--motion-space-4); align-items: center; padding: var(--motion-space-2) var(--motion-space-8); color: var(--motion-muted); background: var(--motion-panel); border: 1px solid var(--motion-border); border-radius: var(--motion-radius-full); font-size: var(--motion-text-xs); white-space: nowrap; }
 [data-motion-studio] .om-picker-trigger > .om-badge {
   background: var(--motion-editor-menu-bg);

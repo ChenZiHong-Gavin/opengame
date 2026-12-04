@@ -16,6 +16,7 @@ were converted to static SVG; generated element IDs are scoped within each file.
 Their original paths, embedded images and colors are preserved.
 
 [sources.json](sources.json) records each upstream source path and revision.
+`codex-mark.svg` reuses the color glyph from `codex-color.svg` with its white tile removed.
 `opendesign.svg` extracts the existing editor mark from `../opendesign-dark.svg`
 without altering its geometry; see the existing [logo provenance](../opendesign-logo-SOURCE.md).
 The TokenHub preset uses a generic cloud symbol because this asset collection

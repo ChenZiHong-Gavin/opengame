@@ -452,9 +452,9 @@ export function AssetsPage({ active, hasProject = false, studio, routeId, routeV
     () => new Set(draft.references.map(item => `${item.reference.assetId}/${item.reference.versionId}`)),
     [draft.references],
   );
-  const validateLibraryReference = (asset: LibraryAsset, chosenVersionId: string): string | undefined => {
+  const validateLibraryReference = (asset: LibraryAsset, chosenVersionId: string, enforceSizeLimit = enforceOpenDesignLimits): string | undefined => {
     const itemVersion = assetVersion(asset, chosenVersionId);
-    if (!itemVersion) return undefined;
+    if (!itemVersion) return t('A referenced version is no longer available.');
     if (soundWorkbench) {
       if (asset.modality !== 'audio' && asset.modality !== 'video') {
         return t('Choose an audio or video asset.');
@@ -464,7 +464,7 @@ export function AssetsPage({ active, hasProject = false, studio, routeId, routeV
     if (!isSupportedReferenceMime(itemVersion.mimeType, itemVersion.filename)) {
       return t('OpenDesign does not accept this reference image format.');
     }
-    if (enforceOpenDesignLimits && typeof itemVersion.bytes === 'number' && itemVersion.bytes > OPEN_DESIGN_MAX_REFERENCE_BYTES) {
+    if (enforceSizeLimit && typeof itemVersion.bytes === 'number' && itemVersion.bytes > OPEN_DESIGN_MAX_REFERENCE_BYTES) {
       return t('The reference image is larger than the 30 MiB OpenDesign limit.');
     }
     return undefined;
@@ -659,8 +659,17 @@ export function AssetsPage({ active, hasProject = false, studio, routeId, routeV
         if (!soundWorkbench && onBackToSource) onBackToSource();
         else closePreview();
       }} onVersion={id => { if (id !== versionId) tracking.reportAssetsClick('asset_detail', 'switch_version', { modality: selected.modality }); setVersionId(id); onAssetRoute?.(selected.id, id); }} onUpdate={changes => update(selected.id, changes)} onEdit={soundWorkbench ? editSoundAsset : edit}
-      onReference={selected.modality === 'image' ? () => { tracking.reportAssetsClick('asset_detail', 'use_as_reference', { modality: 'image' }); startDraft({ modality: 'image', prompt: '', references: [{ reference: { assetId: selected.id, versionId }, name: selected.name }] }); } : undefined}
-      onFirstFrame={studio?.useAsFirstFrame && selected.modality === 'image' && version ? () => studio.useAsFirstFrame?.({ reference: { assetId: selected.id, versionId: version.id }, name: selected.name }) : undefined}
+      onReference={selected.modality === 'image' ? () => {
+        const invalidReason = validateLibraryReference(selected, versionId, true);
+        if (invalidReason) { onError(invalidReason); return; }
+        tracking.reportAssetsClick('asset_detail', 'use_as_reference', { modality: 'image' });
+        startDraft({ modality: 'image', prompt: '', references: [{ reference: { assetId: selected.id, versionId }, name: selected.name }] });
+      } : undefined}
+      onFirstFrame={studio?.useAsFirstFrame && selected.modality === 'image' && version ? () => {
+        const invalidReason = validateLibraryReference(selected, version.id, true);
+        if (invalidReason) { onError(invalidReason); return; }
+        studio.useAsFirstFrame?.({ reference: { assetId: selected.id, versionId: version.id }, name: selected.name });
+      } : undefined}
       onOpenReference={reference => { void openReference(reference); }}
       onUpload={() => { tracking.reportAssetsClick('asset_detail', 'upload', { modality: selected.modality }); replace.current?.click(); }} onDownload={() => { tracking.reportAssetsClick('asset_detail', 'download_asset', { modality: selected.modality }); toast.showToast(t('Download started'), 'info'); }} /> : soundWorkbench && studio ? <SoundStudioWorkspace
         active={active}
@@ -804,8 +813,8 @@ export function AssetsPage({ active, hasProject = false, studio, routeId, routeV
             setAgentReferences(references); setPicking(false); return;
           }
           const alreadyAttached = draft.references.some(r => r.reference.assetId === reference.assetId && r.reference.versionId === reference.versionId);
-          if (studioForm && !alreadyAttached) {
-            const invalidReason = validateLibraryReference(asset, reference.versionId);
+          if (!alreadyAttached && (studioForm || draft.modality === 'image' || draft.modality === 'video')) {
+            const invalidReason = validateLibraryReference(asset, reference.versionId, !studioForm || enforceOpenDesignLimits);
             if (invalidReason) { onError(invalidReason); setPicking(false); return; }
           }
           if (studioForm && !alreadyAttached && draft.references.length >= studioAttachableReferences) {

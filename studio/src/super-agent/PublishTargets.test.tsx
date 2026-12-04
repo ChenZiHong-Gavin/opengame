@@ -22,16 +22,13 @@ it('features five publishing destinations and opens the full platform and ad net
 
     const platforms = [...document.querySelectorAll('.om-game-targets-directory ul[aria-label="Platforms"] li')].map(li => li.lastElementChild?.textContent);
     expect(platforms).toContain('OpenDesign');
-    const marks = new Set<string>();
     for (const id of ENABLED_PUBLISH_PLATFORMS) {
       const target = gamePublishPlatform(id)!;
-      const mark = target.icon ?? target.badge;
-      if (!marks.has(mark)) expect(platforms).toContain(target.name);
-      marks.add(mark);
+      expect(platforms).toContain(target.name);
     }
-    expect(platforms.length).toBe(marks.size + 1);
+    expect(platforms.length).toBe(ENABLED_PUBLISH_PLATFORMS.length + 1);
     const networks = [...document.querySelectorAll('.om-game-targets-directory ul[aria-label="Ad networks"] li')].map(li => li.lastElementChild?.textContent);
-    expect(networks).toEqual(PLAYABLE_NETWORKS.filter(item => item.id !== 'mraid').map(item => item.short ?? item.name));
+    expect(networks).toEqual(PLAYABLE_NETWORKS.map(item => item.short ?? item.name));
   } finally {
     await act(async () => root.unmount());
     host.remove();

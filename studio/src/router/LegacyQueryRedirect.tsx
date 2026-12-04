@@ -42,7 +42,8 @@ const MIGRATED_LEGACY_QUERY_PAGES = new Set([
 
 /**
  * Resolve a legacy root-path URL (`/?page=...`, bare `/`, or
- * `/?project=...#project/...`) to its canonical semantic path URL, preserving
+ * `/?project=...#project/...`) or a Game Studio URL with a legacy `id` parameter
+ * to its canonical semantic path URL, preserving
  * orthogonal query parameters (`embed`, `hostChrome`, `templates`, `template`,
  * `project`, `session`, `tracking_context`, etc.) and the `#project/...` hash.
  *
@@ -56,9 +57,17 @@ export function resolveLegacyQueryRedirect(
   capabilities?: readonly CapabilityDefinition[],
 ): string | null {
   const normalizedPath = pathname || '/';
-  if (normalizedPath !== '/') return null;
-
+  const origin = 'http://workspace.local';
+  const current = `${normalizedPath}${search}${hash}`;
   const query = new URLSearchParams(search);
+  if (normalizedPath !== '/') {
+    if (!/^\/(?:studios\/)?game\/?$/.test(normalizedPath)) return null;
+    if (!query.has('id') || !query.get(query.has('game') ? 'game' : 'id')) return null;
+    const canonical = workspacePageHref(`${origin}${current}`, {}, capabilities);
+    const target = new URL(canonical, origin);
+    return target.pathname === '/studios/game' && target.searchParams.has('game') ? canonical : null;
+  }
+
   const rawPage = query.get('page');
   if (rawPage !== null) {
     if (!MIGRATED_LEGACY_QUERY_PAGES.has(rawPage)) return null;
@@ -69,8 +78,6 @@ export function resolveLegacyQueryRedirect(
     return null;
   }
 
-  const origin = 'http://workspace.local';
-  const current = `${normalizedPath}${search}${hash}`;
   const canonical = workspacePageHref(`${origin}${current}`, {}, capabilities);
   const parsedCanonical = new URL(canonical, origin);
   if (parsedCanonical.pathname === '/' || canonical === current) return null;
@@ -78,8 +85,8 @@ export function resolveLegacyQueryRedirect(
 }
 
 /**
- * Mounted on the root `/` index route to transparently `replace` legacy
- * query-driven bookmarks onto their canonical semantic path URLs without
+ * Mounted on the root index and Game Studio routes to transparently
+ * `replace` legacy bookmarks with their canonical semantic path URLs without
  * adding an extra browser history entry or losing `location.state`.
  */
 export function LegacyQueryRedirect() {

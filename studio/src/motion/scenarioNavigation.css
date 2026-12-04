@@ -265,37 +265,6 @@
   }
 }
 
-/* Explore scenario highlights rail (intentionally not .om-studio-collection) */
-.om-scenario-highlights {
-  min-width: 0;
-}
-
-.om-scenario-highlights-rail {
-  container-type: inline-size;
-  --om-scenario-card-width: clamp(min(78cqi, 16rem), 27cqi, 22rem);
-  --om-rail-arrow-size: var(--motion-space-40);
-  --om-rail-arrow-center: calc(var(--motion-space-4) + var(--om-scenario-card-width) * 9 / 32);
-}
-
-.om-scenario-highlights-viewport {
-  display: grid;
-  grid-auto-flow: column;
-  grid-auto-columns: var(--om-scenario-card-width);
-  gap: var(--motion-space-16);
-  align-items: stretch;
-  overflow-x: auto;
-  overscroll-behavior-x: contain;
-  scroll-snap-type: x proximity;
-  scroll-padding-inline: var(--motion-space-4);
-  padding: var(--motion-space-4);
-  margin-inline: calc(-1 * var(--motion-space-4));
-}
-
-.om-scenario-highlights-viewport > * {
-  scroll-snap-align: start;
-  min-width: 0;
-}
-
 /* Paired primary + secondary actions inside discovery hero banners */
 .om-hero-actions {
   display: flex;

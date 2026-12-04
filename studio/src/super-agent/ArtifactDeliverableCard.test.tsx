@@ -742,4 +742,56 @@ describe('ArtifactDeliverableCard', () => {
     act(() => root.unmount());
     container.remove();
   });
+
+  it('renders a direct one-click Download card for exported design workspace-file artifacts with Unicode filenames', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(new Uint8Array([0x50, 0x4b, 0x03, 0x04]), {
+        status: 200,
+        headers: {
+          'Content-Type': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+          'Content-Disposition': `attachment; filename="AI-0.pptx"; filename*=UTF-8''${encodeURIComponent('AI产品发布0.pptx')}`,
+        },
+      }),
+    );
+    const createUrlSpy = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:mock-design-pptx');
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+
+    const downloadUrl = '/motion-api/design/projects/d-1/exports/e-1?download=1';
+    const exportArtifact: SuperAgentArtifact = {
+      id: 'design-export:d-1:e-1',
+      kind: 'workspace-file',
+      title: 'AI产品发布0.pptx',
+      subtitle: 'PPTX · 240 KB',
+      projectId: 'd-1',
+      filePath: 'AI产品发布0.pptx',
+      downloadUrl,
+      sizeBytes: 245760,
+      mimeType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+      createdAt: 1,
+      updatedAt: 2,
+    };
+
+    const { container, onOpenArtifactId, onNotify, root } = renderCard(exportArtifact);
+    await flush();
+
+    expect(container.textContent).toContain('PPTX');
+    expect(container.textContent).toContain('AI产品发布0.pptx');
+    expect(container.querySelector('.om-sa-deliverable-open-cue')).toBeNull();
+
+    const downloadButtons = [...container.querySelectorAll<HTMLButtonElement>('.om-sa-deliverable-btn')].filter(b =>
+      b.textContent?.includes('Download'),
+    );
+    expect(downloadButtons).toHaveLength(1);
+
+    await act(async () => downloadButtons[0].click());
+    await flush();
+
+    expect(fetchSpy).toHaveBeenCalledWith(downloadUrl);
+    expect(createUrlSpy).toHaveBeenCalled();
+    expect(onOpenArtifactId).not.toHaveBeenCalled();
+    expect(onNotify).toHaveBeenCalledWith('Downloaded AI产品发布0.pptx', 'info');
+
+    act(() => root.unmount());
+    container.remove();
+  });
 });

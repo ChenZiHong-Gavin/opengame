@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
-// Direct creation from the game leaderboards: a Remix or Create-original pick fills the composer and
-// auto-sends exactly once, with the picked template or genre applied and stale game attachments cleared.
+// Leaderboard actions: Remix stages the reference template with an editable prompt and focuses the
+// composer without auto-sending, while Create-original auto-sends once and clears stale attachments.
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -10,8 +10,6 @@ import { I18nProvider } from '../i18n/I18n';
 import { ConversationStream } from './ConversationStream';
 
 vi.mock('../motion/tracking', () => ({ trackMotion: vi.fn(async () => 'queued') }));
-
-type SendPayload = { text: string; hiddenInstructions?: string; contextTags?: { label: string }[] };
 
 let container: HTMLDivElement | null = null;
 let root: Root | null = null;
@@ -51,7 +49,7 @@ type Harness = {
   releaseSend: () => void;
 };
 
-function renderStream(attachments: SuperAgentResourceAttachment[] = []): Harness {
+function renderStream(attachments: SuperAgentResourceAttachment[] = [], sidebarOpen = false): Harness {
   const sends: SendPayload[] = [];
   const attachmentChanges: SuperAgentResourceAttachment[][] = [];
   let resolveSend: ((value: boolean) => void) | null = null;
@@ -67,10 +65,11 @@ function renderStream(attachments: SuperAgentResourceAttachment[] = []): Harness
           active
           chat={null}
           requestedMode="game"
+          isGameStudioRoute
           loading={false}
           loadFailed={false}
           sending={false}
-          sidebarOpen={false}
+          sidebarOpen={sidebarOpen}
           viewerOpen={false}
           counts={null}
           attachments={attachments}
@@ -106,8 +105,7 @@ function renderStream(attachments: SuperAgentResourceAttachment[] = []): Harness
 }
 
 async function openLeaderboards() {
-  const tab = [...container!.querySelectorAll<HTMLButtonElement>('.om-sa-showcase-tab')]
-    .find(node => node.textContent?.includes('Leaderboards'));
+  const tab = container!.querySelector<HTMLButtonElement>('[role="tab"][data-tab-id="leaderboards"]');
   expect(tab).toBeTruthy();
   await act(async () => { tab!.click(); });
   await flush();
@@ -116,17 +114,41 @@ async function openLeaderboards() {
 const boardAction = (board: 'market_trends' | 'opportunities') =>
   container!.querySelector<HTMLButtonElement>(`[data-board="${board}"] .om-game-board-action`);
 
-it('auto-sends a leaderboard Remix pick exactly once with the picked template attached and a rapid second pick ignored', async () => {
+it('uses the composer model picker on the Game Studio landing and keeps a way to reopen the sidebar', async () => {
+  renderStream([], true);
+  await flush();
+  expect(container!.querySelector('.om-sa-stream-head')).toBeNull();
+  expect(container!.querySelector('.om-sa-composer .om-sa-model-trigger')).toBeTruthy();
+
+  renderStream();
+  await flush();
+  expect(container!.querySelector('.om-sa-stream-head [aria-label="Open sidebar"]')).toBeTruthy();
+});
+
+it('stages a leaderboard Remix pick as a reference template with an editable prompt and focuses the composer without auto-sending', async () => {
   const harness = renderStream();
   await flush();
   await openLeaderboards();
 
   const remix = boardAction('market_trends');
   expect(remix?.getAttribute('data-action')).toBe('remix');
-  // A rapid double pick still queues exactly one direct-creation turn.
   await act(async () => {
     remix!.click();
-    remix!.click();
+  });
+  await flush();
+
+  // Clicking Remix must not auto-send; user confirms or edits before sending.
+  expect(harness.sends).toHaveLength(0);
+  const remixChip = container!.querySelector('.om-sa-composer-chips .om-sa-game-remix-chip');
+  expect(remixChip).toBeTruthy();
+  const editor = container!.querySelector<HTMLElement>('.om-sa-composer [contenteditable="true"]');
+  expect(editor?.textContent?.trim()).toMatch(/^Make a game based on .+\.$/);
+  expect(document.activeElement === editor || Boolean(editor?.contains(document.activeElement))).toBe(true);
+
+  const sendBtn = container!.querySelector<HTMLButtonElement>('.om-sa-send-btn');
+  expect(sendBtn?.disabled).toBe(false);
+  await act(async () => {
+    sendBtn!.click();
   });
   await flush();
 
@@ -135,10 +157,8 @@ it('auto-sends a leaderboard Remix pick exactly once with the picked template at
   const remixLabels = harness.sends[0].meta?.contextTags?.map(tag => tag.label) ?? [];
   const remixLabel = remixLabels.find(label => label.startsWith('Remix · '));
   expect(remixLabel).toBeTruthy();
-  // The picked template is attached and described in the turn instructions.
   expect(harness.sends[0].meta?.hiddenInstructions).toContain(`Template: ${remixLabel!.slice('Remix · '.length)}`);
 
-  // The submit is still pending here; the release only settles the in-flight turn.
   await act(async () => { harness.releaseSend(); });
   await flush();
 });
@@ -149,8 +169,13 @@ it('auto-sends a leaderboard Create-original pick exactly once while clearing pr
   await flush();
   await openLeaderboards();
 
+  const oppTab = container!.querySelector<HTMLButtonElement>('[data-view-tab="opportunities"]');
+  expect(oppTab).toBeTruthy();
+  await act(async () => { oppTab!.click(); });
+  await flush();
+
   const createOriginal = boardAction('opportunities');
-  expect(createOriginal?.getAttribute('title')).toMatch(/^Create original: /);
+  expect(createOriginal?.getAttribute('title')).toMatch(/^Create a game: /);
   await act(async () => { createOriginal!.click(); });
   await flush();
 

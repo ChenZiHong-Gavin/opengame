@@ -433,17 +433,17 @@ test('buildDesktopMenuTemplate wires Check Updates, Export Logs, Report Issue, a
     assert.ok(findLabel('Check for Updates'), `Missing updates menu on ${platform}`);
     assert.ok(findLabel('Export Diagnostic Logs'), `Missing export logs menu on ${platform}`);
     assert.ok(findLabel('Report an Issue'), `Missing report issue menu on ${platform}`);
-    assert.ok(findLabel('Feishu'), `Missing Feishu community menu on ${platform}`);
+    assert.equal(findLabel('Feishu'), undefined, `Unexpected Feishu community menu on ${platform}`);
     assert.ok(findLabel('Discord'), `Missing Discord community menu on ${platform}`);
 
     findLabel('Check for Updates')?.click?.({}, undefined, {});
     findLabel('Export Diagnostic Logs')?.click?.({}, undefined, {});
-    findLabel('Feishu')?.click?.({}, undefined, {});
+    findLabel('Discord')?.click?.({}, undefined, {});
     findLabel('Report an Issue')?.click?.({}, undefined, {});
     findLabel('Documentation')?.click?.({}, undefined, {});
     findLabel("What's New")?.click?.({}, undefined, {});
 
-    assert.deepEqual(actions, ['check-updates', 'export-logs', 'join-community-feishu']);
+    assert.deepEqual(actions, ['check-updates', 'export-logs', 'join-community-discord']);
     assert.deepEqual(urls, [REPORT_ISSUE_URL, DOCS_URL, RELEASES_URL]);
   }
 

@@ -7,7 +7,7 @@ export function ExploreGridPreview({ cards, sectionLabel, className, fullRows = 
   cards: ReactNode[];
   sectionLabel: string;
   className?: string;
-  fullRows?: 1 | 2;
+  fullRows?: 1 | 2 | 'fit-two';
   onViewAll: (trigger: HTMLButtonElement) => void;
 }) {
   const { t } = useI18n();
@@ -26,7 +26,8 @@ export function ExploreGridPreview({ cards, sectionLabel, className, fullRows = 
     return () => observer.disconnect();
   }, []);
 
-  const visibleCount = columns * fullRows;
+  const rows = fullRows === 'fit-two' ? (cards.length <= columns * 2 ? 2 : 1) : fullRows;
+  const visibleCount = columns * rows;
   const teaser = cards.slice(visibleCount, visibleCount + columns);
   return <div className={className ? 'om-explore-grid-preview ' + className : 'om-explore-grid-preview'} data-full-rows={fullRows} ref={grid}>
     {cards.length > 0 && <div className="om-feed-group">{cards.slice(0, visibleCount)}</div>}

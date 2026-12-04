@@ -23,5 +23,138 @@
       "controls": "点击拔针：先用水冷却熔岩，再放金币"
     }
   },
-  "orientation": "portrait"
+  "orientation": "portrait",
+  "remix": {
+    "skins": [
+      {
+        "id": "original",
+        "name": "Treasure vault",
+        "thumb": "themes/original.webp",
+        "hero": "assets/02.webp",
+        "heroes": [
+          {
+            "id": "h0",
+            "name": "Miner boy",
+            "src": "heroes/h0.webp"
+          },
+          {
+            "id": "h1",
+            "name": "Robot helper",
+            "src": "heroes/h1.webp"
+          }
+        ]
+      },
+      {
+        "id": "space",
+        "name": "Space station",
+        "thumb": "themes/space.webp",
+        "hero": "skins/space/assets/02.webp",
+        "heroes": [
+          {
+            "id": "h0",
+            "name": "Miner boy",
+            "src": "heroes/h0.webp"
+          },
+          {
+            "id": "h1",
+            "name": "Robot helper",
+            "src": "heroes/h1.webp"
+          }
+        ]
+      },
+      {
+        "id": "candy",
+        "name": "Candy shop",
+        "thumb": "themes/candy.webp",
+        "hero": "skins/candy/assets/02.webp",
+        "heroes": [
+          {
+            "id": "h0",
+            "name": "Miner boy",
+            "src": "heroes/h0.webp"
+          },
+          {
+            "id": "h1",
+            "name": "Robot helper",
+            "src": "heroes/h1.webp"
+          }
+        ]
+      },
+      {
+        "id": "sea",
+        "name": "Under the sea",
+        "thumb": "themes/sea.webp",
+        "hero": "skins/sea/assets/02.webp",
+        "heroes": [
+          {
+            "id": "h0",
+            "name": "Miner boy",
+            "src": "heroes/h0.webp"
+          },
+          {
+            "id": "h1",
+            "name": "Robot helper",
+            "src": "heroes/h1.webp"
+          }
+        ]
+      }
+    ],
+    "params": [
+      {
+        "id": "time",
+        "label": "Time per level",
+        "unit": "s",
+        "min": 8,
+        "max": 40,
+        "step": 1,
+        "default": 17
+      },
+      {
+        "id": "fall",
+        "label": "Fall speed",
+        "unit": "×",
+        "min": 0.5,
+        "max": 2,
+        "step": 0.1,
+        "default": 1
+      },
+      {
+        "id": "lava",
+        "label": "Lava amount",
+        "unit": "×",
+        "min": 0.5,
+        "max": 2,
+        "step": 0.1,
+        "default": 1
+      }
+    ],
+    "heroAsset": "02",
+    "heroAi": {
+      "enabled": true,
+      "view": "front"
+    },
+    "themeAi": {
+      "enabled": true,
+      "parts": [
+        {
+          "asset": "00",
+          "role": "scene",
+          "file": "assets/00.webp",
+          "width": 192,
+          "height": 192,
+          "fit": "cover",
+          "describe": "A seamless square wall tile for the back of a vault puzzle seen from the front; it repeats in both directions, so all four edges must continue each other"
+        },
+        {
+          "asset": "02",
+          "role": "hero",
+          "file": "assets/02.webp",
+          "width": 192,
+          "height": 192,
+          "view": "front",
+          "describe": "The small keeper who waits at the bottom for the gold, standing, facing the viewer"
+        }
+      ]
+    }
+  }
 }

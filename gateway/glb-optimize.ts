@@ -27,10 +27,37 @@ export function pngMayHaveTransparency(bytes: Buffer): boolean {
   return false;
 }
 
+type SharpWebpOptions = {
+  lossless?: boolean;
+  quality?: number;
+  alphaQuality?: number;
+  effort?: number;
+};
+
+type SharpFactory = (input: Buffer | string) => {
+  webp: (options?: SharpWebpOptions) => { toBuffer: () => Promise<Buffer> };
+};
+
+let cachedSharp: Promise<SharpFactory | null> | null = null;
+
+async function loadSharp(): Promise<SharpFactory | null> {
+  if (!cachedSharp) {
+    const specifier = 'sharp';
+    cachedSharp = import(specifier)
+      .then((mod: unknown) => {
+        const candidate = (mod as { default?: unknown })?.default ?? mod;
+        return typeof candidate === 'function' ? candidate as SharpFactory : null;
+      })
+      .catch(() => null);
+  }
+  return cachedSharp;
+}
+
 /**
  * Transcodes a raster PNG/JPEG buffer to WebP at its original pixel dimensions.
- * - `losslessPng: true` uses bit-exact lossless WebP for PNGs (used for standalone 2D assets).
- * - `losslessPng: false` uses visually lossless high-quality WebP (used for embedded 3D PBR textures).
+ * - `losslessPng: true` uses lossless WebP for PNGs.
+ * - `losslessPng: false` uses visually lossless high-quality WebP with lossless alpha (`alphaQuality: 100`).
+ * Uses in-process `sharp` (libvips/libwebp) by default when available, falling back to `cwebp` and `ffmpeg`.
  */
 export async function transcodeRasterToWebp(
   sourcePathOrBuffer: string | Buffer,
@@ -41,6 +68,33 @@ export async function transcodeRasterToWebp(
   const isPng = mimeType === 'image/png';
   const losslessPng = options.losslessPng ?? true;
   const quality = options.quality ?? (isPng ? 86 : 82);
+  const explicitCwebp = process.env.CWEBP_PATH?.trim();
+
+  const trySharp = async (): Promise<Buffer | null> => {
+    const sharp = await loadSharp();
+    if (!sharp) return null;
+    try {
+      const webpOptions: SharpWebpOptions = isPng && losslessPng
+        ? { lossless: true, effort: 4 }
+        : isPng
+          ? { quality, alphaQuality: 100, effort: 4 }
+          : { quality, effort: 4 };
+      const compressed = await sharp(originalBytes).webp(webpOptions).toBuffer();
+      if (compressed && compressed.length > 0 && compressed.length < originalBytes.length * 0.95) {
+        return compressed;
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  };
+
+  // Prefer in-process sharp when no explicit CWEBP_PATH override was requested.
+  if (!explicitCwebp) {
+    const sharpOut = await trySharp();
+    if (sharpOut) return sharpOut;
+  }
+
   const tempDir = await mkdtemp(path.join(tmpdir(), 'openmotion-webp-'));
   const outputPath = path.join(tempDir, 'out.webp');
   try {
@@ -52,7 +106,7 @@ export async function transcodeRasterToWebp(
       await writeFile(sourcePath, sourcePathOrBuffer);
     }
 
-    const cwebpBin = process.env.CWEBP_PATH || 'cwebp';
+    const cwebpBin = explicitCwebp || 'cwebp';
     const cwebpArgs = isPng && losslessPng
       ? ['-quiet', '-lossless', '-exact', '-z', '6', sourcePath, '-o', outputPath]
       : isPng
@@ -60,6 +114,11 @@ export async function transcodeRasterToWebp(
         : ['-quiet', '-q', String(quality), sourcePath, '-o', outputPath];
     const cwebpRes = await execute(cwebpBin, cwebpArgs, tempDir, 15_000).catch(() => null);
     let encoded = cwebpRes?.code === 0;
+
+    if (!encoded && explicitCwebp) {
+      const sharpOut = await trySharp();
+      if (sharpOut) return sharpOut;
+    }
 
     // FFmpeg's libwebp encoder does not expose `-exact`, so for bit-exact lossless PNGs we only use it on opaque PNGs.
     const canUseFfmpeg = !isPng || !losslessPng || !pngMayHaveTransparency(originalBytes);

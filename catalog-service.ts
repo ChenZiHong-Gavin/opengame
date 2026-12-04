@@ -13,7 +13,8 @@ import { templateCatalogFor } from './prism-templates.ts';
 import { designCatalog } from './shared/design-catalog.ts';
 import { isShortFormTemplate, matchesTemplateCategory } from './shared/catalog.ts';
 import { rankSearchResults } from './shared/fuzzy-search.ts';
-import { gameProjectsFor } from './game-projects.ts';
+import { gameProjectsFor, queryGameCommunityFeed } from './game-projects.ts';
+import type { CommunityFeedQuery } from './shared/game-community-feed.ts';
 import { assetManage } from './gateway/capability-center.ts';
 import { opendesignStartSkillByDomain, phase1WorkflowNames, readWorkflowResource, workflowRegistry } from './shared/workflow.ts';
 
@@ -28,6 +29,8 @@ export type CatalogQueryInput = {
   referencePath?: string;
   limit?: number;
   cursor?: string;
+  /** kind=community only: view, type, gamePlatform, region, topicId, tags, since, until, days. */
+  filters?: CommunityFeedQuery;
 };
 
 function matchesQuery(fields: Array<string | undefined>, query?: string): boolean {
@@ -225,6 +228,16 @@ export async function dispatchCatalogQuery(
       items: page.items,
       nextCursor: page.nextCursor,
     };
+  }
+
+  if (kind === 'community') {
+    if (action === 'get') {
+      if (!id) throw new ToolInputError('id is required for community get', 'id', 'missing');
+      return { kind: 'community', ...(await queryGameCommunityFeed({ id })) };
+    }
+    const offset = /^\d+$/.test(cursor ?? '') ? Number(cursor) : 0;
+    const result = await queryGameCommunityFeed({ ...(input.filters ?? {}), ...(query ? { query } : {}), ...(limit ? { limit: Math.min(limit, 50) } : {}), offset });
+    return { kind: 'community', ...result, nextCursor: 'nextOffset' in result && result.nextOffset !== null ? String(result.nextOffset) : null };
   }
 
   if (kind === 'design_systems') {

@@ -192,8 +192,10 @@ installation without a source keeps `utm_source` null. The installer emits
 registration, onboarding persistence and Skill installation complete; a rolled-back
 setup does not emit a success result.
 
-Events go to the existing OpenDesign project (420348), with `product` resolved from
-`currentProductId()` (`openmotion` in OpenMotion, `opengame` in OpenGame).
+Events dual-write by default to the existing OpenDesign PostHog project (420348)
+and the Tracert Collector v1 endpoint (`https://tracert-analytics.com/t/events`,
+`spmA: 3`), with `product` resolved from `currentProductId()` (`openmotion` in
+OpenMotion, `opengame` in OpenGame).
 Filter queries by `properties.product` (or `IN ('openmotion', 'opengame')` for combined
 reports) and exclude them from unrelated shared reports.
 An OpenMotion/OpenGame receiver transformation (`startsWith(product, 'open')`, matching

@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import './transparent-background-fallback.cases.ts';
 import { assertOpenDesignMediaRequestParameters, compatibleImageResolutions, generationOptions, modelDefaults, resolveGenerationParameters, usesInputImageRatio, validateGenerationOptions } from '../shared/generation-options.ts';
 import { builtinModels } from '../gateway/catalog.ts';
 import { fixture } from './fixtures.ts';
@@ -20,6 +21,9 @@ import { imageFeatureCapable, imageFeatureSupported, type ImageFeatureId } from 
 import { modelCapabilities } from '../shared/model-capabilities.ts';
 import { openDesignImageReferenceCap, openDesignModels } from '../shared/opendesign-models.ts';
 import { OpenDesignAccount } from '../gateway/account.ts';
+import { fetchOpenDesignMediaModels, parseOpenDesignMediaCatalog, sanitizeInputSchema } from '../gateway/opendesign.ts';
+import { resolveOpenDesignUploadConstraints } from '../gateway/reference-upload.ts';
+import { compactModelForDiscovery } from '../gateway/media-use.ts';
 import type { AccountSummary } from '../shared/provider-directory.ts';
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -346,7 +350,7 @@ test('account catalogue preserves capabilities and submits video duration and na
   const fetcher = (async (input: any, init: any = {}) => {
     const url = String(input), method = (init.method ?? 'GET').toUpperCase();
     const apiPath = url.replace('https://amr-api.open-design.ai/api/v1/media', '');
-    if (method === 'GET' && apiPath === '/models?include_audio=true') {
+    if (method === 'GET' && apiPath === '/models?include_audio=true&expand=schema') {
       return Response.json({
         models: [
           {
@@ -611,7 +615,7 @@ test('OpenDesign Cloud packs image aspect_ratio and resolution into output, pres
 test('account media model sync preserves capabilities in nativeOptions for generationOptions and exposes first-frame maxInputImages', () => fixture(async store => {
   const account = new OpenDesignAccount(store.directory, {
     fetcher: (async (input: any) => {
-      assert.equal(String(input), 'https://amr-api.open-design.ai/api/v1/media/models?include_audio=true');
+      assert.equal(String(input), 'https://amr-api.open-design.ai/api/v1/media/models?include_audio=true&expand=schema');
       return Response.json({
         models: [
           { model: 'wan-2.7', kind: 'video', capabilities: { max_input_images: 1, ratios: { values: ['16:9', '9:16'], default: '16:9' }, durations: { values: [5, 10], default: 5 } } },
@@ -1591,4 +1595,186 @@ test('OpenAI-compatible audio models publish a required Voice ID field and valid
     source: 'custom',
   };
   assert.equal(generationOptions(compatibleImage), undefined);
+});
+
+test('elevenlabs-music enforces 3s-300s (3000-300000ms) bounds while non-ElevenLabs music keeps 1s min', () => {
+  const elevenMusic: Model = {
+    id: 'account:elevenlabs-music-v2',
+    provider: 'account',
+    modelId: 'elevenlabs-music-v2',
+    label: 'ElevenLabs Music',
+    modality: 'audio',
+    mode: 'text-to-audio',
+    source: 'live',
+  };
+  const durationField = generationOptions(elevenMusic)?.fields.find(field => field.key === 'duration');
+  assert.equal(durationField?.min, 3);
+  assert.equal(durationField?.max, 300);
+
+  assert.throws(() => validateGenerationOptions(elevenMusic, { duration: 2 }), /Invalid Duration/);
+  assert.throws(() => validateGenerationOptions(elevenMusic, { duration: 301 }), /Invalid Duration/);
+  assert.doesNotThrow(() => validateGenerationOptions(elevenMusic, { duration: 3 }));
+  assert.doesNotThrow(() => validateGenerationOptions(elevenMusic, { duration: 300 }));
+
+  assert.throws(() => assertOpenDesignMediaRequestParameters(elevenMusic, { music_length_ms: 2000 }, 'ambient synth'), /between 3000 and 300000/);
+  assert.throws(() => assertOpenDesignMediaRequestParameters(elevenMusic, { music_length_ms: 300001 }, 'ambient synth'), /between 3000 and 300000/);
+  assert.doesNotThrow(() => assertOpenDesignMediaRequestParameters(elevenMusic, { music_length_ms: 3000 }, 'ambient synth'));
+  assert.doesNotThrow(() => assertOpenDesignMediaRequestParameters(elevenMusic, { music_length_ms: 300000 }, 'ambient synth'));
+
+  const genericMusic: Model = {
+    id: 'account:future-music-v1',
+    provider: 'account',
+    modelId: 'future-music-v1',
+    label: 'Future Music',
+    modality: 'audio',
+    mode: 'text-to-audio',
+    source: 'live',
+  };
+  assert.equal(generationOptions(genericMusic)?.fields.find(field => field.key === 'duration')?.min, 1);
+  assert.doesNotThrow(() => assertOpenDesignMediaRequestParameters(genericMusic, { music_length_ms: 2000 }, 'short stinger'));
+});
+
+test('OPEND-5839 Phase 1: parses compact limits/schemaVoices without leaking raw inputSchema, shields OPEND-6182 models, and falls back cleanly on 400/422', async () => {
+  const parsed = parseOpenDesignMediaCatalog([
+    {
+      model: 'byteplus-tts-2',
+      kind: 'audio_speech',
+      limits: { max_prompt_length: 1024 },
+      endpoints: [{ method: 'POST', path: '/api/v1/media/audio/speech' }],
+      input_schema: {
+        type: 'object',
+        properties: {
+          // Exact broken OPEND-6182 production TTS 1.0 voice enum that fails upstream on seed-tts-2.0
+          voice: { type: 'string', enum: ['en_female_candice_emo_v2_mars_bigtts', 'zh_female_shuangkuaisisi_emo_v2_mars_bigtts'] },
+        },
+      },
+    },
+    {
+      model: 'future-speech-v2',
+      display_name: 'Future Speech v2',
+      kind: 'audio_speech',
+      limits: { max_prompt_length: 2048 },
+      input_schema: {
+        type: 'object',
+        properties: {
+          voice: { type: 'string', enum: ['zh_female_qingxin_v2', 'en_male_narrator_v2'] },
+        },
+      },
+    },
+    {
+      model: 'elevenlabs-music-v2',
+      kind: 'audio_music',
+      limits: { max_prompt_length: 2000 },
+      input_schema: {
+        type: 'object',
+        properties: {
+          // Unfixed OPEND-6182 stale voice field on audio_music
+          voice: { type: 'string' },
+          parameters: { type: 'object', properties: { music_length_ms: { type: 'integer' } } },
+        },
+      },
+    },
+    {
+      model: 'wan-2.7',
+      kind: 'video',
+      capabilities: { durations: [5, 10], resolutions: ['720p', '1080p'], ratios: ['16:9'], max_input_image_bytes: 20_971_520 },
+      limits: {
+        max_file_bytes: 31_457_280,
+        allowed_mime_types: ['image/png', 'image/jpeg'],
+        by_modality: { image: { max_file_bytes: 10_485_760, allowed_mime_types: ['image/png'] } },
+      },
+      input_schema: {
+        type: 'object',
+        properties: {
+          videos: { type: 'array' },
+          audios: { type: 'array' },
+          generate_audio: { type: 'boolean' },
+        },
+      },
+    },
+    {
+      model: 'gpt-image-2.6-flare',
+      kind: 'image',
+      capabilities: { edits: true, quality: { values: ['low', 'medium', 'high'], default: 'low' }, max_input_image_bytes: 5_242_880 },
+      limits: { max_file_bytes: 31_457_280 },
+      input_schema: { type: 'object', properties: { size: { type: 'string' } } },
+    },
+  ], 'opendesign');
+
+  // 0) Raw inputSchema/endpoints and broken OPEND-6182 *_mars_bigtts voices NEVER enter persisted Model objects
+  const serialized = JSON.stringify(parsed);
+  assert.equal(serialized.includes('mars_bigtts'), false, 'broken OPEND-6182 TTS 1.0 voices must never leak onto Model');
+  for (const model of parsed) {
+    assert.equal('inputSchema' in model, false, `Model ${model.modelId} must not carry raw inputSchema`);
+    assert.equal('endpoints' in model, false, `Model ${model.modelId} must not carry raw endpoints`);
+  }
+
+  // 1) OPEND-6182 shield: byteplus-tts-2 ignores broken *_mars_bigtts schema voices and keeps verified *_uranus_bigtts
+  const byteplus = parsed.find(m => m.modelId === 'byteplus-tts-2')!;
+  assert.equal(byteplus.limits?.max_prompt_length, 1024);
+  assert.equal(byteplus.schemaVoices, undefined);
+  const bpVoices = generationOptions(byteplus)?.fields.find(f => f.key === 'voice');
+  assert.equal(bpVoices?.default, 'zh_female_vv_uranus_bigtts');
+  assert.equal(bpVoices?.choices?.some(c => String(c.value).includes('mars_bigtts')), false);
+  assert.equal(modelDefaults(byteplus).voice, 'zh_female_vv_uranus_bigtts');
+
+  // 2) Zero-glue onboarding: newly onboarded audio_speech model discovers voices directly from schemaVoices
+  const newSpeech = parsed.find(m => m.modelId === 'future-speech-v2')!;
+  assert.equal(newSpeech.label, 'Future Speech v2');
+  assert.deepEqual(newSpeech.schemaVoices, ['zh_female_qingxin_v2', 'en_male_narrator_v2']);
+  const newVoiceField = generationOptions(newSpeech)?.fields.find(f => f.key === 'voice');
+  assert.equal(newVoiceField?.kind, 'choice');
+  assert.equal(newVoiceField?.default, 'zh_female_qingxin_v2');
+  assert.equal(newVoiceField?.allowCustom, true);
+  assert.deepEqual(newVoiceField?.choices?.map(c => c.value), ['zh_female_qingxin_v2', 'en_male_narrator_v2']);
+  assert.equal(modelDefaults(newSpeech).voice, 'zh_female_qingxin_v2');
+
+  // 3) OPEND-6182 shield: elevenlabs-music-v2 does not surface stale voice; wan-2.7 keeps locked audio; gpt-image-2.6 keeps transparent background
+  const music = parsed.find(m => m.modelId === 'elevenlabs-music-v2')!;
+  assert.equal(generationOptions(music)?.fields.some(f => f.key === 'voice'), false);
+  const wan = parsed.find(m => m.modelId === 'wan-2.7')!;
+  assert.equal(generationOptions(wan)?.fields.some(f => f.key === 'videos' || f.key === 'audios' || f.key === 'generate_audio'), false);
+  const gptImg = parsed.find(m => m.modelId === 'gpt-image-2.6-flare')!;
+  assert.equal(generationOptions(gptImg)?.fields.some(f => f.key === 'background'), true);
+
+  // 4) Upload constraints take the tighter of native vs schema limits (Math.min)
+  assert.equal(resolveOpenDesignUploadConstraints({ model: wan }, {}).maxInputImageBytes, 10_485_760);
+  assert.equal(resolveOpenDesignUploadConstraints({ model: gptImg }, {}).maxInputImageBytes, 5_242_880);
+  const compact = compactModelForDiscovery(byteplus);
+  assert.deepEqual(compact.limits, { max_prompt_length: 1024 });
+
+  // 5) Legacy gateway fallback: fetchOpenDesignMediaModels falls back once on 400/422 and preserves 401/403
+  for (const rejectStatus of [400, 422]) {
+    const requestedUrls: string[] = [];
+    const fallbackRes = await fetchOpenDesignMediaModels('https://legacy.example', 'legacy-key', (async (url: any) => {
+      const target = String(url);
+      requestedUrls.push(target);
+      if (target.includes('expand=schema')) {
+        return new Response(JSON.stringify({ error: { code: 'invalid_query' } }), { status: rejectStatus, headers: { 'Content-Type': 'application/json' } });
+      }
+      return Response.json({ models: [{ model: 'tripo-3.0', kind: '3d_generations' }] });
+    }) as any);
+    assert.deepEqual(requestedUrls, [
+      'https://legacy.example/api/v1/media/models?include_audio=true&expand=schema',
+      'https://legacy.example/api/v1/media/models?include_audio=true',
+    ]);
+    assert.equal(fallbackRes.models?.length, 1);
+  }
+  const authUrls: string[] = [];
+  await assert.rejects(
+    fetchOpenDesignMediaModels('https://legacy.example', 'bad-key', (async (url: any) => {
+      authUrls.push(String(url));
+      return new Response(JSON.stringify({ error: { code: 'unauthorized' } }), { status: 401, headers: { 'Content-Type': 'application/json' } });
+    }) as any),
+    /HTTP 401/,
+  );
+  assert.equal(authUrls.length, 1, '401 must not fall back to legacy path');
+
+  // 6) Schema sanitizer strips prototype-pollution keys and rejects oversized >64 KiB schemas
+  const tainted = JSON.parse('{"type":"object","properties":{"ok":{"type":"string"},"__proto__":{"polluted":true},"constructor":{"bad":1}}}');
+  const cleaned = sanitizeInputSchema(tainted) as any;
+  assert.ok(cleaned?.properties?.ok);
+  assert.equal(Object.hasOwn(cleaned.properties, '__proto__'), false);
+  assert.equal(Object.hasOwn(cleaned.properties, 'constructor'), false);
+  assert.equal(sanitizeInputSchema({ type: 'object', properties: { huge: { type: 'string', description: 'x'.repeat(70_000) } } }), undefined);
 });

@@ -7,6 +7,15 @@ import { isLocalGamePreviewUrl } from '../../../../shared/local-game-preview';
 export const genreLabels: Record<GameGenre, string> = gameGenreLabels;
 export const styleLabels: Record<GameStyle, string> = { pixel: 'Pixel art', minimal: 'Minimalist', ascii: 'ASCII art', voxel: 'Voxel', anime: 'Anime', '3d': '3D' };
 export const settingLabels: Record<GameSetting, string> = { medieval: 'Medieval', cyberpunk: 'Cyberpunk', retro: 'Retro', modern: 'Modern', space: 'Outer space', fantasy: 'Fantasy' };
+/** Descriptions of the scenes shown in the world setting picker. */
+export const worldSettingLabels: Record<GameSetting, string> = {
+  medieval: 'Medieval castle',
+  cyberpunk: 'Cyberpunk city',
+  retro: 'Retro arcade',
+  modern: 'Modern city',
+  space: 'Deep space',
+  fantasy: 'Enchanted forest',
+};
 /** Example briefs for each genre and the generic game input placeholder. */
 export const genrePlaceholders: Record<GameGenre | 'none', string> = {
   none: 'Describe the game you want to make',

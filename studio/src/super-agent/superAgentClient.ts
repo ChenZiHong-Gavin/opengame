@@ -8,6 +8,8 @@ import {
   type SuperAgentChat,
   type SuperAgentChatSummary,
   type SuperAgentEngine,
+  type SuperAgentExternalHandoff,
+  type SuperAgentExternalTaskSummary,
   type SuperAgentFeedbackReason,
   type SuperAgentFeedbackScene,
   type SuperAgentIntent,
@@ -36,8 +38,8 @@ let resourcesCacheGeneration = 0;
 const chatCache = new Map<string, { value: SuperAgentChat; expiresAt: number }>();
 const inflightChats = new Map<string, Promise<{ conversation: SuperAgentChat }>>();
 
-let chatListCache: { value: SuperAgentChatSummary[]; expiresAt: number } | null = null;
-let inflightChatList: Promise<{ conversations: SuperAgentChatSummary[] }> | null = null;
+let chatListCache: { value: SuperAgentChatSummary[]; externalTasks: SuperAgentExternalTaskSummary[]; expiresAt: number } | null = null;
+let inflightChatList: Promise<{ conversations: SuperAgentChatSummary[]; externalTasks: SuperAgentExternalTaskSummary[] }> | null = null;
 
 const resourcesCache = new Map<string, { value: SuperAgentResourceCatalog; expiresAt: number }>();
 const inflightResources = new Map<string, Promise<SuperAgentResourceCatalog>>();
@@ -114,6 +116,11 @@ export function prefetchSuperAgentChat(id: string): void {
 export function peekCachedSuperAgentChatList(): SuperAgentChatSummary[] | undefined {
   if (!isClientCacheEnabled()) return undefined;
   return chatListCache?.value;
+}
+
+export function peekCachedSuperAgentExternalTasks(): SuperAgentExternalTaskSummary[] | undefined {
+  if (!isClientCacheEnabled()) return undefined;
+  return chatListCache?.externalTasks;
 }
 
 export function peekCachedWorkspaceResources(params: WorkspaceResourceQuery = {}): SuperAgentResourceCatalog | undefined {
@@ -257,22 +264,23 @@ function filterVisibleChats(list: SuperAgentChatSummary[] | undefined): SuperAge
   return Array.isArray(list) ? list.filter(chat => !isSilentPublishChat(chat)) : [];
 }
 
-export async function listSuperAgentChats(gameId?: string) {
+export async function listSuperAgentChats(gameId?: string, options?: { fresh?: boolean }) {
   if (gameId) {
     const res = await saRequest<{ conversations: SuperAgentChatSummary[] }>(`/chats?${new URLSearchParams({ gameId })}`);
-    return { conversations: filterVisibleChats(res?.conversations) };
+    return { conversations: filterVisibleChats(res?.conversations), externalTasks: [] as SuperAgentExternalTaskSummary[] };
   }
-  if (isClientCacheEnabled() && chatListCache && chatListCache.expiresAt > Date.now()) {
-    return { conversations: chatListCache.value };
+  if (!options?.fresh && isClientCacheEnabled() && chatListCache && chatListCache.expiresAt > Date.now()) {
+    return { conversations: chatListCache.value, externalTasks: chatListCache.externalTasks };
   }
-  if (inflightChatList) return inflightChatList;
+  if (!options?.fresh && inflightChatList) return inflightChatList;
   const gen = listCacheGeneration;
-  const run = saRequest<{ conversations: SuperAgentChatSummary[] }>('/chats').then(res => {
+  const run = saRequest<{ conversations: SuperAgentChatSummary[]; externalTasks?: SuperAgentExternalTaskSummary[] }>('/chats').then(res => {
     const conversations = filterVisibleChats(res?.conversations);
+    const externalTasks = Array.isArray(res?.externalTasks) ? res.externalTasks : [];
     if (isClientCacheEnabled() && gen === listCacheGeneration) {
-      chatListCache = { value: conversations, expiresAt: Date.now() + CHAT_LIST_TTL_MS };
+      chatListCache = { value: conversations, externalTasks, expiresAt: Date.now() + CHAT_LIST_TTL_MS };
     }
-    return { conversations };
+    return { conversations, externalTasks };
   });
   inflightChatList = run;
   return run.finally(() => {
@@ -280,10 +288,16 @@ export async function listSuperAgentChats(gameId?: string) {
   });
 }
 
+export async function dismissExternalSuperAgentTask(studio: 'game', projectId: string) {
+  invalidateChatListCache();
+  return saRequest<{ dismissed: boolean }>(`/external-tasks/${encodeURIComponent(studio)}/${encodeURIComponent(projectId)}/dismiss`, 'POST');
+}
+
 export async function createSuperAgentChat(body: {
   title?: string;
   intent?: SuperAgentIntent;
   initialArtifact?: Partial<SuperAgentArtifact>;
+  externalHandoff?: SuperAgentExternalHandoff;
   runtimeId?: string;
   engine?: SuperAgentEngine;
   model?: string;

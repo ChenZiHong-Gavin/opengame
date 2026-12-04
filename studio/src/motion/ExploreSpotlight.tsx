@@ -183,9 +183,9 @@ export const ExploreSpotlight = memo(function ExploreSpotlight({ active, onNavig
           <ExploreCoverImage src={slide.poster} eager={current} />
           {current && active && visible && slide.clip && <FeaturedClip src={slide.clip} playing={playing} />}
         </div></div>
-        {slide.credit && <small className="om-scene-credit">{slide.credit}</small>}
         <div className="om-discovery-hero-copy">
           <span><RemixIcon name={slide.icon} size={16} />{t(slide.subtitle)}</span>
+          {slide.credit && <small className="om-explore-credit">{slide.credit}</small>}
           <h2>{t(slide.title)}</h2><p>{t(slide.hint)}</p>
           <div className="om-hero-actions">
             {showWorkflowPrimary && <Button variant="ghost" type="button" className="om-button h-auto" data-slide-action="workflow" data-primary="media" onClick={() => {

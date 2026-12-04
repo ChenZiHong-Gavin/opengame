@@ -27,45 +27,25 @@ test('archive validation accepts the CRLF listing a Windows tar emits and still 
   for (const name of ['bad\rname', 'a\rb', 'x\rz']) assert.throws(() => archivePaths(name), { message: /Unsafe archive entry/ });
 });
 
-test('only the approved public community invitation is permitted in product READMEs', async () => {
-  const text = await readFile(new URL('../README.md', import.meta.url), 'utf8');
-  const invite = text.match(/href="([^"\n]+add_by_link[^"\n]+)"/)[1];
-  const internal = 'https://' + 'workspace.' + 'feishu.cn/wiki/private';
-  for (const kind of ['source', 'package']) {
-    for (const name of ['README.md', 'README.zh-CN.md', 'README.ja.md', 'docs/README.zh-CN.md', 'docs/README.ja.md']) {
-      assert.deepEqual(privacyFindings(name, `<a href="${invite}">Community</a>`, kind), []);
-      for (const value of [invite + 'x', invite + '&extra=1', invite.replace('https:', 'http:'), invite + ' ' + internal]) {
-        assert(privacyFindings(name, value, kind).some(hit => hit.rule === 'internal-link'));
-      }
-    }
-    for (const name of ['notes.md', 'nested/README.md', 'docs/install.md', 'nested/package/README.md', 'package/nested/README.md', 'package/package/README.md']) {
-      assert(privacyFindings(name, invite, kind).some(hit => hit.rule === 'internal-link'));
-    }
-  }
-  // The npm installer archive keeps the same product READMEs under its single `package/` root.
-  for (const name of ['package/README.md', 'package/README.zh-CN.md', 'package/README.ja.md', 'package/docs/README.zh-CN.md', 'package/docs/README.ja.md']) {
-    assert.deepEqual(privacyFindings(name, `<a href="${invite}">Community</a>`, 'package'), []);
-    for (const value of [invite + 'x', invite + '&extra=1', invite.replace('https:', 'http:'), invite + ' ' + internal]) {
-      assert(privacyFindings(name, value, 'package').some(hit => hit.rule === 'internal-link'));
-    }
-    assert(privacyFindings(name, invite, 'source').some(hit => hit.rule === 'internal-link'));
-  }
-});
-
-test('the shared Studio community link may carry the same approved invitation in source and its bundled asset', async () => {
-  const text = await readFile(new URL('../README.md', import.meta.url), 'utf8');
-  const invite = text.match(/href="([^"\n]+add_by_link[^"\n]+)"/)[1];
+test('retired Feishu community invitations are rejected in product READMEs, Studio community links, and bundled assets', async () => {
+  const readme = await readFile(new URL('../README.md', import.meta.url), 'utf8');
+  assert(!/add_by_link|feishu\.(?:cn|com)|larksuite\.com/i.test(readme));
+  const retiredInvite = 'https://' + 'applink.' + 'feishu.cn/client/chat/chatter/add_by_link?link_token=example';
   const internal = 'https://' + 'workspace.' + 'feishu.cn/wiki/private';
   for (const kind of ['source', 'package']) {
     const prefix = kind === 'package' ? 'package/' : '';
-    for (const name of ['studio/src/motion/CommunityLink.tsx', 'studio/build/editor-assets/index-9f1c2d3e.js']) {
-      assert.deepEqual(privacyFindings(prefix + name, `const communityUrl = '${invite}';`, kind), []);
-      for (const value of [invite + 'x', invite + '&extra=1', invite + ' ' + internal]) {
+    for (const name of [
+      'README.md',
+      'README.zh-CN.md',
+      'README.ja.md',
+      'docs/README.zh-CN.md',
+      'docs/README.ja.md',
+      'studio/src/motion/CommunityLink.tsx',
+      'studio/build/editor-assets/index-9f1c2d3e.js',
+    ]) {
+      for (const value of [`<a href="${retiredInvite}">Community</a>`, `const communityUrl = '${retiredInvite}';`, internal]) {
         assert(privacyFindings(prefix + name, value, kind).some(hit => hit.rule === 'internal-link'));
       }
-    }
-    for (const name of ['studio/src/motion/Other.tsx', 'studio/build/index.js', 'studio/build/editor-assets/index-9f1c2d3e.css', 'nested/studio/src/motion/CommunityLink.tsx', 'nested/package/studio/build/editor-assets/index-9f1c2d3e.js']) {
-      assert(privacyFindings(prefix + name, invite, kind).some(hit => hit.rule === 'internal-link'));
     }
   }
 });

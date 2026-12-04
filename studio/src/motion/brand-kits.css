@@ -1,3 +1,5 @@
+.om-brand-library { container: brand-library / inline-size; }
+
 /* Feature geometry; shared controls and materials belong to the design system. */
 .om-brand-heading {
   display: flex;
@@ -180,19 +182,19 @@
 .om-brand-library .om-gallery-card {
   contain: layout style;
 }
-@media (min-width: 1800px) {
+@container brand-library (min-width: 1600px) {
   .om-brand-library .om-gallery-masonry { grid-template-columns: repeat(5, minmax(0, 1fr)); }
 }
-@media (max-width: 1199px) {
+@container brand-library (max-width: 1040px) {
   .om-brand-library .om-gallery-masonry { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
-@media (max-width: 849px) {
+@container brand-library (max-width: 760px) {
   .om-brand-library .om-gallery-masonry { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
-@media (max-width: 420px) {
+@container brand-library (max-width: 420px) {
   .om-brand-library .om-gallery-masonry { gap: var(--motion-space-8); }
 }
-@media (min-width: 700px) {
+@container brand-library (min-width: 640px) {
   .om-brand-library .om-gallery-header > .om-gallery-header-actions { flex-basis: 540px; }
 }
 /* Preserve the scroll range and return-focus target behind the detail dialog. */
@@ -202,7 +204,7 @@
 .om-brand-detail .om-brand-heading > button { flex: none; }
 .om-brand-detail .om-brand-create { padding: 0; min-height: 0; }
 .om-brand-detail .om-brand-create > svg { display: none; }
-@media (max-width: 699px) { .om-brand-library .om-gallery-header .om-gallery-collection-tabs { order: 4; width: 100%; } .om-brand-library .om-gallery-header > .om-gallery-wordmark { margin-inline-end: auto; } }
+@container brand-library (max-width: 639px) { .om-brand-library .om-gallery-header .om-gallery-collection-tabs { order: 4; width: 100%; } .om-brand-library .om-gallery-header > .om-gallery-wordmark { margin-inline-end: auto; } }
 
 /* Unified Library chrome when Brand Kit is integrated inside Workspace assets */
 .om-brand-library[data-library-integrated="true"] {
@@ -287,9 +289,9 @@
 .om-brand-library[data-library-integrated="true"] .om-gallery-results {
   padding-inline: var(--motion-space-24);
 }
-@media (max-width: 700px) {
+@container brand-library (max-width: 640px) {
   .om-brand-library-chrome {
-    padding: var(--motion-space-16) var(--motion-space-16) 0;
+    padding: var(--motion-space-12) var(--motion-space-16) 0;
   }
   .om-brand-library-heading {
     align-items: flex-start;

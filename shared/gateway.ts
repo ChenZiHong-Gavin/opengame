@@ -14,6 +14,21 @@ export type Modality = typeof modalities[number];
 export { mediaProviders } from './provider-registry.ts';
 /** Built-in media IDs and service-registered compatible connections share one route identity. */
 export type ProviderId = string;
+export type MediaModalityLimit = {
+  max_file_bytes?: number;
+  allowed_mime_types?: string[];
+};
+export type MediaModelLimits = {
+  max_file_bytes?: number;
+  allowed_mime_types?: string[];
+  max_prompt_length?: number;
+  motion_max_prompt_length?: number;
+  by_modality?: Partial<Record<'image' | 'video' | 'audio', MediaModalityLimit>>;
+};
+export type MediaModelEndpoint = {
+  method: 'GET' | 'POST';
+  path: string;
+};
 export type Model = {
   id: string; provider: ProviderId; modelId: string; label: string; modality: Modality;
   source: 'builtin' | 'live' | 'custom'; mode: string;
@@ -28,6 +43,10 @@ export type Model = {
   maxInputImages?: number;
   /** Provider-published native options (durations, resolutions, ratios, quality, sizes) shown during discovery. */
   nativeOptions?: Record<string, unknown>;
+  /** Server-published input limits from `expand=schema` (prompt length, upload byte cap, allowed MIME types). */
+  limits?: MediaModelLimits;
+  /** Compact server-published speech voice IDs extracted from `expand=schema` for newly onboarded speech models. */
+  schemaVoices?: string[];
   /** Maintained, provider-native controls, shared by Studio and MCP discovery. */
   generationOptions?: GenerationOptions;
 };
@@ -94,7 +113,7 @@ export type GenerationJob = { id: string; projectId?: string; library?: LibraryG
   /** Original account image transfer; signed URLs and credentials are never persisted. */
   download?: { assetId: string; receivedBytes: number; totalBytes: number };
   createdAt: number; updatedAt: number; startedAt?: number; workerPid?: number;
-  phase: string; error?: string; errorCode?: string; remoteId?: string; assets: GeneratedAsset[];
+  phase: string; error?: string; errorCode?: string; retryable?: boolean; remoteId?: string; assets: GeneratedAsset[];
   /** Internal telemetry metadata; never contains credentials, prompts or user content. */
   attemptKind?: 'initial' | 'resume' | 'retry_save';
   telemetryRequestId?: string;
@@ -145,6 +164,7 @@ export function resumableJob(job: GenerationJob): boolean {
   return (job.model.provider === 'opendesign' || accountResumableMedia(job))
     && typeof job.remoteId === 'string' && /^[a-zA-Z0-9_-]{1,180}$/.test(job.remoteId)
     && job.state === 'failed' && !job.savePending && !job.remoteTerminal
+    && job.retryable !== false
     && !legacyRemoteTerminal(job);
 }
 /** Earlier adapters recorded a Cloud-confirmed failure/cancellation only in the error message. */

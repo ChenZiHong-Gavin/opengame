@@ -18,10 +18,17 @@ import styles from './StartEntry.module.css';
  * open Settings > Account, where the reason is shown. While waiting, a portaled collision-aware popover says to approve
  * on the opened page and offers to reopen it or cancel, without breaking sidebar sizing or clipping in overflow containers.
  * The header and the collapsed sidebar can both hold this entry; only the one on screen shows the popover.
+ * The popover belongs to a sign-in the visitor started (or reopened) from this entry in this page. A sign-in already
+ * waiting when the page opens, or one started elsewhere (launch screen, agent card, publish, upgrade), keeps only the
+ * Continue in browser label: those surfaces show their own guidance, and a visitor who just arrived clicked nothing.
  */
 
 // The sign-in whose waiting popover was already counted, so a rebuilt header does not count it again.
 let countedEntryId: string | undefined;
+// The sign-in this entry started or reopened in this page; module-level so a rebuilt header or sidebar keeps it.
+let ownedEntryId: string | undefined;
+/** Test-only: forget which sign-in this page started and counted. */
+export function resetStartEntrySession() { countedEntryId = undefined; ownedEntryId = undefined; }
 
 export function StartEntry({ account, trackingPage, openAccount }: { account: AccountSummary; trackingPage: CreativePage; openAccount: () => void }) {
   const { t } = useI18n();
@@ -33,7 +40,10 @@ export function StartEntry({ account, trackingPage, openAccount }: { account: Ac
   const authorizing = account.state === 'authorizing';
   const syncing = authorizing && account.syncing;
   const activationUrl = authorizing && !syncing ? account.authorizationUrl : undefined;
-  const showWaitingHint = onScreen && authorizing && !syncing && Boolean(activationUrl || account.browserOpened === false);
+  const [, setOwned] = useState(ownedEntryId);
+  const own = (id: string | undefined) => { ownedEntryId = id; setOwned(id); };
+  const ownsSignIn = Boolean(account.signInEntryId) && account.signInEntryId === ownedEntryId;
+  const showWaitingHint = onScreen && authorizing && !syncing && ownsSignIn && Boolean(activationUrl || account.browserOpened === false);
 
   // A collapsed sidebar keeps its entry mounted but clipped to nothing; its popover would float on its own.
   useEffect(() => {
@@ -79,6 +89,7 @@ export function StartEntry({ account, trackingPage, openAccount }: { account: Ac
     const interactionMethod = event.detail === 0 ? 'keyboard' : 'pointer';
     if (authorizing) {
       if (activationUrl) {
+        own(account.signInEntryId);
         trackBrowserReopen(interactionMethod);
         window.open(activationUrl, '_blank', 'noopener,noreferrer');
       } else {
@@ -102,6 +113,7 @@ export function StartEntry({ account, trackingPage, openAccount }: { account: Ac
       entry_id: entryId,
       interaction_method: interactionMethod,
     });
+    own(entryId);
     setBusy(true);
     try {
       const started = await gatewayRequest<AccountSummary>('settings/account/login', 'POST', {
@@ -109,6 +121,8 @@ export function StartEntry({ account, trackingPage, openAccount }: { account: Ac
         entryId,
       });
       notifyProvidersChanged();
+      // A sign-in already running elsewhere answers with its own entry id: the visitor asked for it here, so guide it here.
+      if (started?.state === 'authorizing' && started.signInEntryId) own(started.signInEntryId);
       window.dispatchEvent(new Event('motion:account-changed'));
       // A sign-in that fails as it starts still answers normally: show its reason and recovery.
       if (started?.errorCode && started.state !== 'authorizing' && started.state !== 'signed-in') openAccount();

@@ -7,6 +7,8 @@ import path from 'node:path';
 import test from 'node:test';
 import { gunzipSync } from 'node:zlib';
 import { buildPublishBundle, clearPublishBundleCache, MAX_PUBLISH_FILES, stagePublishFiles } from '../gateway/web-publish-bundle.ts';
+import { AssetLibrary } from '../gateway/asset-library.ts';
+import { WorkspaceStore } from '../workspace.ts';
 import { GameProjects } from '../game-projects.ts';
 import { readProjectZip } from '../shared/project-zip.ts';
 import { browserAutomation, browserExecutable } from '../browser.ts';
@@ -517,6 +519,133 @@ test('web publish bundles and offline game exports exclude wechat-minigame artif
       `wechat-minigame files must be excluded from fallback export ZIP: ${[...fallbackFiles.keys()].join(', ')}`,
     );
   } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('2D game cloud bundle compresses transparent RGBA PNG sprites to WebP without cwebp, preserves alpha, and prunes oversized unused cover', async () => {
+  clearPublishBundleCache();
+  const sharpSpecifier = 'sharp';
+  const sharpMod = await import(sharpSpecifier).catch(() => null);
+  const sharp = (sharpMod as { default?: any } | null)?.default ?? sharpMod;
+  if (typeof sharp !== 'function') return;
+
+  const root = await mkdtemp(path.join(os.tmpdir(), 'om-bundler-rgba-webp-'));
+  const prevCwebp = process.env.CWEBP_PATH;
+  process.env.CWEBP_PATH = '/nonexistent-cwebp-binary';
+  try {
+    // Generate a 512x512 high-entropy RGBA PNG (>300 KB) with transparent corners and opaque center.
+    const w = 512;
+    const h = 512;
+    const rgba = Buffer.alloc(w * h * 4);
+    for (let y = 0; y < h; y += 1) {
+      for (let x = 0; x < w; x += 1) {
+        const idx = (y * w + x) * 4;
+        const inside = Math.hypot(x - 256, y - 256) < 180;
+        rgba[idx] = (x * 7 + y * 3 + ((x * y) & 63)) & 255;
+        rgba[idx + 1] = ((x * 13) ^ (y * 11)) & 255;
+        rgba[idx + 2] = (x * 5 + y * 17) & 255;
+        rgba[idx + 3] = inside ? 255 : 0;
+      }
+    }
+    const largeRgbaPng: Buffer = await sharp(rgba, { raw: { width: w, height: h, channels: 4 } }).png().toBuffer();
+    assert.ok(largeRgbaPng.length > 260 * 1024, `expected >260 KB RGBA PNG fixture, got ${largeRgbaPng.length}`);
+
+    const dataDir = path.join(root, 'data');
+    const store = new WorkspaceStore(dataDir);
+    const spriteDiskPath = path.join(root, 'ai-cat-sprite.png');
+    await writeFile(spriteDiskPath, largeRgbaPng);
+    const asset = await new AssetLibrary(store).importFile(spriteDiskPath, {
+      requestId: 'req-rgba-sprite-1',
+      name: 'Cat Slack Sprite',
+    });
+    const mediaUrl = `/motion-api/assets/${asset.id}/versions/${asset.currentVersionId}/media`;
+
+    const gameDir = path.join(root, 'game');
+    await mkdir(path.join(gameDir, 'assets'), { recursive: true });
+    await writeFile(path.join(gameDir, 'assets', 'local-hero.png'), largeRgbaPng);
+    await writeFile(path.join(gameDir, 'assets', 'unquoted.png'), largeRgbaPng);
+    await writeFile(path.join(gameDir, 'assets', 'srcset-a.png'), largeRgbaPng);
+    await writeFile(path.join(gameDir, 'assets', 'srcset-b.png'), largeRgbaPng);
+    // Sibling `.png` + `.jpg` sharing the same `.webp` stem: must preserve a strict 1-to-1 mapping without overwriting.
+    const largeJpeg: Buffer = await sharp(rgba, { raw: { width: w, height: h, channels: 4 } }).jpeg({ quality: 100 }).toBuffer();
+    const paddedLargeJpeg = largeJpeg.length >= 260 * 1024 ? largeJpeg : Buffer.concat([largeJpeg, Buffer.alloc(260 * 1024 - largeJpeg.length)]);
+    await writeFile(path.join(gameDir, 'assets', 'dup.png'), largeRgbaPng);
+    await writeFile(path.join(gameDir, 'assets', 'dup.jpg'), paddedLargeJpeg);
+    await writeFile(path.join(gameDir, 'assets', 'bin-ref.png'), largeRgbaPng);
+    await writeFile(path.join(gameDir, 'assets', 'cover.png'), largeRgbaPng);
+    // >2 MiB script + .atlas text file sharing assets/local-hero.png with index.html, plus a binary file referencing assets/bin-ref.png.
+    const oversizedScript = `const HERO="assets/local-hero.png";const PAD="${'x'.repeat(2_150_000)}";console.log(HERO,PAD.length);\n`;
+    await writeFile(path.join(gameDir, 'game.min.js'), oversizedScript);
+    await writeFile(path.join(gameDir, 'assets', 'sprites.atlas'), 'assets/local-hero.png\nsize: 512,512\n');
+    await writeFile(path.join(gameDir, 'assets', 'meta.bin'), Buffer.concat([Buffer.from([0, 1, 2, 0]), Buffer.from('assets/bin-ref.png', 'utf8'), Buffer.from([0])]));
+    await writeFile(
+      path.join(gameDir, 'index.html'),
+      `<!doctype html><html><body><img src="${mediaUrl}"><img src="./assets/local-hero.png"><img src=assets/unquoted.png><img srcset="assets/srcset-a.png,assets/srcset-b.png 2x"><img src="assets/dup.png"><img src="assets/dup.jpg"><img src="assets/bin-ref.png"><script src="./game.min.js"></script><canvas></canvas></body></html>`,
+    );
+
+    const bundle = await buildPublishBundle({
+      dataDirectory: dataDir,
+      kind: 'game',
+      targetId: 'rgba-webp-game',
+      sourcePath: gameDir,
+      entryPath: 'index.html',
+    });
+
+    assert.ok((bundle.optimization?.optimizedMediaCount ?? 0) >= 5, `expected >= 5 compressed rasters, got ${JSON.stringify(bundle.optimization)}`);
+    assert.ok(bundle.totalBytes < oversizedScript.length + largeRgbaPng.length * 3, `expected compressed bundle (${bundle.totalBytes}) well below raw PNGs`);
+
+    const sharedWebp = bundle.files.find(f => f.file === `_shared-assets/${asset.id}-${asset.currentVersionId}.webp`);
+    assert.ok(sharedWebp, 'shared transparent PNG sprite must transcode to .webp without cwebp');
+    assert.equal(sharedWebp.data.subarray(0, 4).toString('ascii'), 'RIFF');
+    assert.equal(sharedWebp.data.subarray(8, 12).toString('ascii'), 'WEBP');
+    assert.ok(sharedWebp.data.length < largeRgbaPng.length * 0.4);
+
+    // Decode compressed WebP back to raw RGBA and verify transparent corners & opaque center survived intact.
+    const decoded: Buffer = await sharp(sharedWebp.data).ensureAlpha().raw().toBuffer();
+    assert.equal(decoded[3], 0, 'transparent corner pixel must remain alpha=0');
+    assert.equal(decoded[(256 * w + 256) * 4 + 3], 255, 'opaque center pixel must remain alpha=255');
+
+    // Referenced local >256 KB PNGs (quoted, unquoted HTML `>`, and comma-separated `srcset`) must transcode and rewrite cleanly.
+    const fileSet = new Set(bundle.files.map(f => f.file));
+    for (const stem of ['local-hero', 'unquoted', 'srcset-a', 'srcset-b']) {
+      assert.ok(fileSet.has(`assets/${stem}.webp`), `expected assets/${stem}.webp in bundle`);
+      assert.ok(!fileSet.has(`assets/${stem}.png`), `expected assets/${stem}.png replaced`);
+    }
+    const html = bundle.files.find(f => f.file === 'index.html')!.data.toString('utf8');
+    assert.ok(html.includes('./assets/local-hero.webp'));
+    assert.ok(html.includes('src=assets/unquoted.webp'));
+    assert.ok(html.includes('assets/srcset-a.webp,assets/srcset-b.webp 2x'));
+    assert.ok(html.includes(`_shared-assets/${asset.id}-${asset.currentVersionId}.webp`));
+
+    // >2 MiB script and .atlas text files sharing assets/local-hero.png must also be rewritten cleanly.
+    const bundledScriptFile = bundle.files.find(f => f.file === 'game.min.js')!;
+    assert.ok(bundledScriptFile.data.length > 2 * 1024 * 1024, 'expected >2 MiB script fixture in final bundle');
+    const bundledScriptText = bundledScriptFile.data.toString('utf8');
+    assert.ok(bundledScriptText.includes('assets/local-hero.webp'));
+    assert.ok(!bundledScriptText.includes('assets/local-hero.png'));
+    const bundledAtlasText = bundle.files.find(f => f.file === 'assets/sprites.atlas')!.data.toString('utf8');
+    assert.ok(bundledAtlasText.includes('assets/local-hero.webp'));
+    assert.ok(!bundledAtlasText.includes('assets/local-hero.png'));
+
+    // Raster referenced by an unrewritable binary file must NOT be renamed so binary refs never 404.
+    assert.ok(fileSet.has('assets/bin-ref.png'), 'binary-referenced raster must remain .png');
+    assert.ok(!fileSet.has('assets/bin-ref.webp'), 'binary-referenced raster must not rename to .webp');
+    assert.ok(html.includes('assets/bin-ref.png'));
+
+    // Sibling collision (`dup.png` + `dup.jpg`): exactly one renames to `dup.webp`, the other stays intact with matching HTML ref.
+    assert.ok(fileSet.has('assets/dup.webp'), 'one sibling must transcode to assets/dup.webp');
+    const keptPng = fileSet.has('assets/dup.png');
+    const keptJpg = fileSet.has('assets/dup.jpg');
+    assert.notEqual(keptPng, keptJpg, 'exactly one of dup.png / dup.jpg must remain untouched to prevent overwrite');
+    assert.ok(html.includes('assets/dup.webp'));
+    assert.ok(html.includes(keptPng ? 'assets/dup.png' : 'assets/dup.jpg'));
+
+    // Oversized unreferenced Studio assets/cover.png must be pruned from cloud share bundle.
+    assert.ok(!fileSet.has('assets/cover.png') && !fileSet.has('assets/cover.webp'));
+  } finally {
+    if (prevCwebp === undefined) delete process.env.CWEBP_PATH;
+    else process.env.CWEBP_PATH = prevCwebp;
     await rm(root, { recursive: true, force: true });
   }
 });

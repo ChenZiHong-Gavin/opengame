@@ -1756,7 +1756,7 @@ test('every opendesign://workflow/* resource adapts legacy tool names and URIs w
         targetTool = 'opendesign_capability_run';
       } else if (typeof obj.target === 'string' && ['studios', 'capabilities', 'providers', 'models', 'automation', 'workspace'].includes(obj.target)) {
         targetTool = 'opendesign_discover';
-      } else if (typeof obj.kind === 'string' && ['templates', 'skills', 'design_systems', 'models_2d', 'models_3d', 'workflows'].includes(obj.kind)) {
+      } else if (typeof obj.kind === 'string' && ['templates', 'skills', 'design_systems', 'models_2d', 'models_3d', 'workflows', 'community'].includes(obj.kind)) {
         targetTool = 'opendesign_catalog';
       } else if (obj.action === 'status' && 'jobId' in obj) {
         targetTool = 'opendesign_job_read';

@@ -13,6 +13,8 @@ import {
   mediaGenerationErrorCodes,
   mediaGenerationExecutorKinds,
   mediaGenerationFailurePhases,
+  mediaGenerationInvalidParams,
+  mediaGenerationInvalidReasons,
   mediaGenerationModes,
   mediaGenerationPipelineSteps,
   mediaGenerationRejectionCategories,
@@ -46,8 +48,8 @@ export const toolNames = ['motion_capability_discover', 'motion_capability_run',
   'motion_assets', 'motion_media_use', 'motion_list_templates', 'motion_get_template', 'motion_list_skills', 'motion_get_skill', 'motion_create_project', 'motion_open_preview',
   'motion_import_assets', 'motion_get_project', 'motion_edit_project', 'motion_export_request', 'motion_list_versions',
   'motion_restore_version', 'motion_export_cancel', 'motion_project_archive', 'motion_manage_project',
-  'motion_design_catalog', 'motion_design_project', 'motion_design_edit', 'motion_design_comments',
-  'motion_game_create', 'motion_game_get', 'motion_game_read_file', 'motion_game_write_files', 'motion_game_update_meta', 'motion_game_capture_cover', 'motion_game_playtest', 'motion_game_simulate', 'motion_game_trailer', 'motion_game_tune', 'motion_game_validate', 'motion_game_set_status', 'motion_game_publish', 'motion_game_wechat'] as const;
+  'motion_design_catalog', 'motion_design_project', 'motion_design_edit', 'motion_design_comments', 'motion_design_verify',
+  'motion_game_create', 'motion_game_get', 'motion_game_read_file', 'motion_game_write_files', 'motion_game_update_meta', 'motion_game_capture_cover', 'motion_game_playtest', 'motion_game_simulate', 'motion_game_trailer', 'motion_game_tune', 'motion_game_validate', 'motion_game_compliance_audit', 'motion_game_set_status', 'motion_game_publish', 'motion_game_wechat', 'motion_game_community'] as const;
 const outcome = ['success', 'failure', 'partial', 'cancelled', 'unknown'] as const;
 export const kernelV2ToolNames = OPENDESIGN_KERNEL_ALL_TOOL_NAMES;
 export const mcpToolNames = [...toolNames, 'motion_show_video', 'motion_show_template_recommendations', ...kernelV2ToolNames] as const;
@@ -80,7 +82,7 @@ export const webMcpToolNames = ['openmotion_capability_discover', 'openmotion_ca
   'openmotion_create_project', 'openmotion_open_preview', 'openmotion_import_assets', 'openmotion_get_project',
   'openmotion_edit_project', 'openmotion_export_request', 'openmotion_list_versions', 'openmotion_restore_version',
   'openmotion_export_cancel', 'openmotion_project_archive', 'openmotion_manage_project',
-  'openmotion_design_catalog', 'openmotion_design_project', 'openmotion_design_edit', 'openmotion_design_comments',
+  'openmotion_design_catalog', 'openmotion_design_project', 'openmotion_design_edit', 'openmotion_design_comments', 'openmotion_design_verify',
   'openmotion_studio_look', 'openmotion_studio_select', 'openmotion_studio_seek',
   'openmotion_studio_frame', 'openmotion_studio_inspect'] as const;
 const webMcp = { tool_name: webMcpToolNames, transport: ['webmcp'] } as const;
@@ -173,9 +175,11 @@ const modelHub = { hub_id: 'slug', hub_video_id: 'slug', signed_in: 'boolean' } 
 const game = { game_id: 'code', game_source: ['template', 'community', 'mine'], game_genre: 'slug', game_status: ['draft', 'building', 'ready', 'published', 'failed'],
   game_orientation: ['landscape', 'portrait'], multiplayer: 'boolean' } as const;
 // The earnings news block in game info: how many sourced items it showed and which source a user opened. Never titles, names or URLs.
-const gameNews = { news_item_count: 'integer', news_item_id: 'slug', news_source_type: ['primary', 'reported', 'estimate', 'sample'], news_sample: 'boolean' } as const;
-// One column of the game market leaderboards; `curated` is a hand-picked list, `mock` marks boards still showing sample values.
-const gameLeaderboard = { leaderboard_id: ['h5_playable', 'market_trends', 'opportunities', 'monetize', 'new', 'social', 'origin_earn', 'hot', 'remix'], leaderboard_data: ['live', 'curated', 'mock'] } as const;
+const gameNews = { news_item_count: 'integer', news_item_id: 'slug', news_source_type: ['primary', 'official', 'reported', 'estimate', 'sample'], news_sample: 'boolean',
+  // The Community tab feed: which kind of item was used. Never titles, summaries or URLs.
+  news_type: ['earnings', 'platform', 'howto', 'trend'], news_new_count: 'integer' } as const;
+// One view or board of the game market leaderboards; `curated` is a hand-picked list, `mock` marks boards still showing sample values.
+const gameLeaderboard = { leaderboard_id: ['h5_playable', 'market_trends', 'trend_board', 'opportunities', 'monetize', 'new', 'social', 'origin_earn', 'hot', 'remix'], leaderboard_data: ['live', 'curated', 'mock'] } as const;
 const webPublishTargets = ['design', 'game', 'motion', 'html'] as const;
 /** Game publish wizard targets (studio/src/super-agent/gamePublish/platforms.ts GamePublishPlatformId). */
 export const gamePublishPlatforms = ['wechat', 'douyin-minigame', 'qq', 'taptap', 'xiaohongshu', 'douyin', 'itch', 'telegram', 'playable-ad'] as const;
@@ -192,6 +196,8 @@ export const entitlementHookIds = [
   'balance_gate_topup', 'concurrency_gate_upgrade',
   'game_publish_panel_signin', 'game_publish_unlisted_upgrade',
   'game_publish_failed_signin', 'game_publish_post_signin', 'game_publish_telegram_signin',
+  // An Agent asked for media while signed out and opened Model providers (entry_from=agent_media_signed_out).
+  'agent_media_gate',
   // OpenGame Black Friday modal A/B arms (studio/src/motion/magi2LaunchModalConfig.ts).
   'bf_modal_image', 'bf_modal_discount',
 ] as const;
@@ -350,6 +356,8 @@ export const omEvents = {
     http_status: { min: 100, max: 599, integer: true },
     codex_exit_code: { min: -2_147_483_648, max: 4_294_967_295, integer: true },
     upstream_error_code: mediaGenerationUpstreamErrorCodes,
+    invalid_param: mediaGenerationInvalidParams,
+    invalid_reason: mediaGenerationInvalidReasons,
     error_code: mediaGenerationErrorCodes,
     error_category: mediaGenerationErrorCategories,
     previous_error_code: mediaGenerationErrorCodes,
@@ -386,7 +394,11 @@ export const omEvents = {
     tool_call_count: 'integer', approval_count: 'integer', artifact_count: 'integer', changed_file_count: 'integer',
     turn_artifact_count: 'integer', game_ready_after_turn: 'boolean',
     turn_index: 'integer', is_resume: 'boolean', resumed_from_stale: 'boolean',
-    input_tokens: 'integer', output_tokens: 'integer',
+    input_tokens: { min: 0, max: 10_000_000_000, integer: true },
+    cached_input_tokens: { min: 0, max: 10_000_000_000, integer: true },
+    output_tokens: { min: 0, max: 10_000_000_000, integer: true },
+    reasoning_output_tokens: { min: 0, max: 10_000_000_000, integer: true },
+    context_compacted_count: 'integer',
     error_code: superAgentErrorCodes,
     error_domain: superAgentErrorDomains,
     error_detail: superAgentErrorDetails,
@@ -459,7 +471,7 @@ export const omEvents = {
       'project_manager', 'version_history',
       'creative_nav', 'explore_tabs', 'explore_spotlight', 'explore_featured', 'explore_feed', 'explore_collection', 'capability_index', 'studio_bar', 'model_overview',
       'hub_header', 'hub_hero', 'hub_videos', 'hub_video_detail', 'hub_availability', 'campaign_banner',
-      'game_composer', 'game_market', 'game_leaderboard', 'game_detail', 'game_news', 'game_handoff', 'game_sidebar', 'game_build_wait', 'web_publish', 'game_publish',
+      'game_composer', 'game_market', 'game_leaderboard', 'game_community', 'game_detail', 'game_news', 'game_handoff', 'game_sidebar', 'game_build_wait', 'game_remix', 'web_publish', 'game_publish',
       'command_palette', 'template_zero_result_skills', 'entitlement_modal', 'entitlement_gate',
       'game_share_guide', 'ads_hero', 'ads_kits', 'ads_templates', 'ads_recreate', 'ads_workbench'],
     element: ['new_creation', 'recent_session', 'open_project', 'select_template', 'copy_template',
@@ -495,7 +507,9 @@ export const omEvents = {
       'submit_game', 'game_option', 'open_game', 'remix_game', 'favorite_game', 'like_game', 'dislike_game', 'copy_game_link', 'edit_in_agent', 'continue_in_agent', 'copy_host_prompt',
       'open_in_codex', 'open_external', 'reload_game', 'fullscreen_game', 'game_tab', 'open_publish', 'toggle_link_access', 'publish_link', 'new_link', 'copy_publish_link',
       'play_while_waiting', 'enable_notifications', 'back_to_build', 'play_built_game', 'dismiss_build_notice',
-      'create_trailer', 'regenerate_trailer', 'open_trailer_project', 'open_game_studio', 'view_all_games', 'open_news_source', 'choose_platform', 'open_platform_link',
+      'skin_option', 'param_slider', 'reset_params', 'make_mine', 'compare_toggle', 'swap_hero', 'agent_suggestion', 'share_copy', 'remix_again', 'play_new_version',
+      'hero_option', 'hero_ai_open', 'hero_ai_generate', 'hero_ai_keep_current', 'theme_ai_open', 'theme_ai_generate', 'theme_ai_keep_current',
+      'create_trailer', 'regenerate_trailer', 'open_trailer_project', 'open_game_studio', 'view_all_games', 'open_news_source', 'open_news_topic', 'follow_community', 'like_post', 'react_post', 'open_post', 'choose_platform', 'open_platform_link',
       'open_palette', 'select_result', 'scope_tab', 'popular_topic', 'ask_super_agent',
       'share_from_guide', 'dismiss_share_guide',
       'open_skill_fallback', 'toggle_options', 'toggle_instruction', 'run_super_agent',
@@ -544,7 +558,7 @@ export const omEvents = {
     required: ['outcome', 'entry_point', 'requested_count', 'added_count', 'failed_count'] },
   // A surface that became visible: the library, a template card, one template's detail, or the instruction to copy.
   // A card counts once it is at least half visible for a second, once per result set.
-  surface_view: { producers: ['studio'], fields: { page_name: pages, area: ['template_library', 'template_card', 'template_detail', 'template_instruction', 'template_discovery', 'template_related', 'template_guide', 'skill_detail', 'brand_detail', 'template_series_card', 'template_series_detail', 'template_series_work', 'campaign_banner', 'command_palette', 'template_zero_result_skills', 'asset_create', 'account', 'entitlement_modal', 'entitlement_gate', 'explore_collection', 'game_market', 'game_detail', 'game_news', 'game_handoff', 'game_leaderboard', 'hub_header', 'provider_detail', 'ads_recreate', 'ads_workbench'],
+  surface_view: { producers: ['studio'], fields: { page_name: pages, area: ['template_library', 'template_card', 'template_detail', 'template_instruction', 'template_discovery', 'template_related', 'template_guide', 'skill_detail', 'brand_detail', 'template_series_card', 'template_series_detail', 'template_series_work', 'campaign_banner', 'command_palette', 'template_zero_result_skills', 'asset_create', 'account', 'entitlement_modal', 'entitlement_gate', 'explore_collection', 'game_market', 'game_detail', 'game_news', 'game_handoff', 'game_leaderboard', 'game_community', 'game_remix', 'hub_header', 'provider_detail', 'ads_recreate', 'ads_workbench'],
     element: ['library', 'card', 'detail', 'instruction', 'search_recovery', 'reference', 'related', 'guide', 'banner', 'palette', 'skill_fallback', 'modal', 'gate_card', 'handoff', 'news', 'leaderboard'], ...generationOffer, settings_section: settingsSection, scene_id: creative.scene_id, collection_id: creative.collection_id, ...campaign, filter_value: 'slug', placement, position: 'integer', source_template_id: 'slug', ...templateList, ...templateDetail, ...template, ...templateSeries,
     ...skill, ...brand, ...referenceEntry, brand_state: brandState, recovery_reason: ['no_results', 'unsuitable', 'catalog_empty'],
     studio_id: creative.studio_id, modality: attributionModality, ...game, ...gameLeaderboard, ...gameNews, publish_target: webPublishTargets, hub_id: modelHub.hub_id, signed_in: modelHub.signed_in },
@@ -617,8 +631,8 @@ export const omEvents = {
     required: ['page_name', 'create_attempt_id', 'create_route', 'outcome'] },
   // An observed result in a game's detail page: the game loaded for play, a reaction saved, a trailer started/opened, or a link/instruction copied.
   game_action_result: { producers: ['studio'], fields: { page_name: ['creative_studio'], studio_id: creative.studio_id,
-    action: ['play', 'favorite', 'unfavorite', 'like', 'dislike', 'clear_reaction', 'copy_link', 'copy_instruction', 'start_trailer', 'regenerate_trailer', 'open_trailer_project'],
-    outcome: ['success', 'failure', 'unavailable'], ...game }, required: ['page_name', 'action', 'outcome'] },
+    action: ['play', 'favorite', 'unfavorite', 'like', 'dislike', 'clear_reaction', 'copy_link', 'copy_instruction', 'start_trailer', 'regenerate_trailer', 'open_trailer_project', 'remix_ready', 'level_clear', 'hero_ai_generate', 'hero_ai_sign_in', 'theme_ai_generate', 'theme_ai_sign_in'],
+    outcome: ['success', 'failure', 'unavailable'], duration_ms: 'integer', model_id: 'model_id', ...game }, required: ['page_name', 'action', 'outcome'] },
   // Game Studio market search. One per settled query, never per keystroke.
   game_search_result: { producers: ['studio'], fields: { page_name: ['creative_studio'], studio_id: creative.studio_id, area: ['game_market'],
     search_id: 'uuid', search_keyword: 'text', query_length: 'integer', result_count: 'integer', outcome: ['success'],
@@ -630,6 +644,14 @@ export const omEvents = {
     account_state: ['signed_in', 'signed_out', 'authorizing', 'reauth_required', 'unknown'], is_guest: 'boolean',
     hook_id: entitlementHookIds, entry_id: 'uuid' },
     required: ['publish_target', 'action', 'outcome', 'publish_attempt_id'] },
+  // The upgrade step continued after a sign-in that did not open the plans dialog by itself: the visitor signed in from
+  // a Super Agent account card (`agent_card_sign_in`), on Model providers after an Agent media request
+  // (`agent_media_sign_in`), or retried a failed upgrade sign-in with
+  // Get started / Settings (`upgrade_sign_in_retry`), and came back on Free or Go. hook_id / entry_id are the original
+  // upgrade's, so sign-in -> plans dialog -> checkout joins one entry. Same event name as OpenMotion.
+  upgrade_resume_open: { producers: ['studio'], fields: { page_name: pages, hook_id: entitlementHookIds, entry_id: 'uuid',
+    destination: ['plans_dialog'], resume_reason: ['agent_card_sign_in', 'agent_media_sign_in', 'upgrade_sign_in_retry'], studio_id: 'slug', modality: attributionModality },
+    required: ['hook_id', 'destination', 'resume_reason'] },
   // Reported when the user returns from an external Pricing / subscription checkout and Studio refreshes their billing entitlement.
   entitlement_refresh_result: { producers: ['studio'], fields: { page_name: pages, hook_id: entitlementHookIds, entry_id: 'uuid',
     entry_from: providerSetupEntries, studio_id: 'slug', modality: attributionModality,

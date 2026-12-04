@@ -449,6 +449,14 @@ it('round-trips ?game=<id> on /studios/game and clears it when navigating away',
 
   const leftGame = workspacePageHref('http://localhost/studios/game?game=game-123', { superAgent: true, superAgentChat: null });
   expect(leftGame).toBe('/agent');
+
+  // Legacy /game?id=<id> and /studios/game?id=<id> links still resolve and canonicalize cleanly.
+  const legacyShort = readWorkspacePage('?id=game-123', '', '/game');
+  expect(legacyShort.specialty?.id).toBe('game');
+  expect(legacyShort.gameId).toBe('game-123');
+  expect(workspacePageHref('http://localhost/game?id=game-123', {})).toBe('/studios/game?game=game-123');
+  expect(workspacePageHref('http://localhost/studios/game?id=game-123', {})).toBe('/studios/game?game=game-123');
+  expect(workspacePageHref('http://localhost/?page=game&id=game-123', {})).toBe('/studios/game?game=game-123');
 });
 
 it('round-trips the Game Studio template browse destination separately from game details', () => {

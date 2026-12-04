@@ -37,11 +37,12 @@ import {
   isAutomationEnabled,
   isKernelLegacyExplicit,
   isKernelToolName,
-  isKernelV2Enabled,
   kernelInstructions,
   kernelToolAnnotations,
+  normalizeGameKernelArgs,
   opendesignAutomationTool,
   opendesignShowVideoTool,
+  resolveDefaultV2KernelMode,
   resolveKernelEnvelope,
 } from './shared/opendesign-kernel-tools.ts';
 import { applyProtocolEnvelope, normalizePlayableUrls } from './shared/protocol-envelope.ts';
@@ -145,7 +146,7 @@ export type McpRpcOptions = {
   stateless?: boolean;
   kernelMode?: 'legacy' | 'v2';
   authorizeToolCall?: (tool: { name: string; annotations?: { readOnlyHint?: boolean } }, args: unknown) => void;
-  callPhase1?: (payload: { name: string; arguments: any; trackingHost: HostContext; trackingContext?: string; channel?: 'mcp_stdio' | 'mcp_http' }) => Promise<any>;
+  callPhase1?: (payload: { name: string; arguments: any; trackingHost: HostContext; trackingContext?: string; channel?: 'mcp_stdio' | 'mcp_http'; callerSurface?: McpCallerSurface }) => Promise<any>;
   autoUpdate?: (context: { repoRoot: string; dataDirectory: string; restartBackend: boolean }) => Promise<SourceUpdateCheckResult | SourceUpdateApplyResult>;
 };
 
@@ -162,7 +163,7 @@ function isManagedProfile(profile: string): boolean {
 
 function resolvedKernelMode(options?: McpRpcOptions): 'legacy' | 'v2' {
   if (options?.kernelMode) return options.kernelMode;
-  return isKernelV2Enabled() ? 'v2' : 'legacy';
+  return resolveDefaultV2KernelMode();
 }
 
 function isV2ForProfile(profile: string, options?: McpRpcOptions): boolean {
@@ -234,7 +235,8 @@ export async function rpc(message: any, store = new WorkspaceStore(), registry =
       ?? (publicName === templatePresentationName ? clientState?.presentation?.tool
         : videoAppClients.has(clientState ?? connection ?? store) ? finalVideoTool : undefined));
   const rawArgs = message.params.arguments;
-  const args = definition ? normalizeToolInput(definition.inputSchema, rawArgs ?? {}) : rawArgs;
+  const canonicalRawArgs = isV2Tool ? normalizeGameKernelArgs(rawName, rawArgs ?? {}) : (rawArgs ?? {});
+  const args = definition ? normalizeToolInput(definition.inputSchema, canonicalRawArgs) : rawArgs;
   let accepted = false;
   if (definition) {
     try { validateInput(definition.inputSchema, args ?? {}); accepted = true; } catch { /* The invocation reports the validation failure. */ }
@@ -483,10 +485,10 @@ async function invokeRpc(message: any, store: WorkspaceStore, registry: ReturnTy
 
         const isFinalVideo = rawName === opendesignShowVideoTool.name;
         const definition = getKernelTool(rawName)!;
-        const rawInput = message.params.arguments ?? {};
+        const rawInput = normalizeGameKernelArgs(rawName, message.params.arguments ?? {});
         const input = normalizeToolInput(definition.inputSchema, rawInput);
         validateInput(definition.inputSchema, input);
-        const args = input && typeof input === 'object' && !Array.isArray(input) ? { ...input } : input;
+        const args = (input && typeof input === 'object' && !Array.isArray(input) ? { ...input } : input) as Record<string, any>;
 
         const transportName = isFinalVideo ? 'openmotion_get_project' : rawName;
         const transportArgs = isFinalVideo ? { projectId: args.projectId, workId: args.workId, includeVideo: true } : args;
@@ -495,11 +497,12 @@ async function invokeRpc(message: any, store: WorkspaceStore, registry: ReturnTy
           runtimeUpdate = await handleMcpCreationAutoUpdate(store, options);
         }
         const mcpChannel: 'mcp_stdio' | 'mcp_http' = options?.transport === 'http' ? 'mcp_http' : 'mcp_stdio';
+        const callerSurface = resolveCallerSurface(message, options);
         let raw: any;
         let responseOk = true;
         let previewOrigin = options?.previewOrigin;
         if (options?.callPhase1) {
-          raw = await options.callPhase1({ name: transportName, arguments: transportArgs, trackingHost: host, trackingContext, channel: mcpChannel });
+          raw = await options.callPhase1({ name: transportName, arguments: transportArgs, trackingHost: host, trackingContext, channel: mcpChannel, callerSurface });
         } else {
           const service = await ensureService(store, undefined, transportName);
           const origin = new URL(service.previewUrl).origin;
@@ -514,7 +517,7 @@ async function invokeRpc(message: any, store: WorkspaceStore, registry: ReturnTy
           const response = await fetch(origin + '/motion-api/phase1/call', {
             method: 'POST',
             headers: await editorHeaders(store, origin),
-            body: JSON.stringify({ name: negotiatedName, arguments: transportArgs, trackingHost: host, trackingContext, channel: mcpChannel }),
+            body: JSON.stringify({ name: negotiatedName, arguments: transportArgs, trackingHost: host, trackingContext, channel: mcpChannel, callerSurface }),
             signal: AbortSignal.timeout(600_000),
           });
           raw = await response.json();
@@ -619,17 +622,18 @@ async function invokeRpc(message: any, store: WorkspaceStore, registry: ReturnTy
           runtimeUpdate = await handleMcpCreationAutoUpdate(store, options);
         }
         const mcpChannel: 'mcp_stdio' | 'mcp_http' = options?.transport === 'http' ? 'mcp_http' : 'mcp_stdio';
+        const callerSurface = resolveCallerSurface(message, options);
         let raw: any;
         let responseOk = true;
         let previewOrigin = options?.previewOrigin;
         if (options?.callPhase1) {
-          raw = await options.callPhase1({ name: transportName, arguments: transportArgs, trackingHost: host, trackingContext, channel: mcpChannel });
+          raw = await options.callPhase1({ name: transportName, arguments: transportArgs, trackingHost: host, trackingContext, channel: mcpChannel, callerSurface });
         } else {
           const service = await ensureService(store, undefined, transportName), origin = new URL(service.previewUrl).origin;
           previewOrigin ??= resolvePublicOrigin(origin);
           const response = await fetch(origin + '/motion-api/phase1/call', { method: 'POST', headers: await editorHeaders(store, origin),
             body: JSON.stringify({ name: phase1TransportTool(service, transportName) ?? transportName, arguments: transportArgs,
-              trackingHost: host, trackingContext, channel: mcpChannel }), signal: AbortSignal.timeout(600_000) });
+              trackingHost: host, trackingContext, channel: mcpChannel, callerSurface }), signal: AbortSignal.timeout(600_000) });
           raw = await response.json();
           responseOk = response.ok;
         }

@@ -23,5 +23,158 @@
       "controls": "WASD / 方向键移动 · 鼠标瞄准并按住左键射击 · 空格自动瞄准射击 · 触屏拖动移动并自动开火 · FIRE 按钮自动瞄准射击 · 1–3 选择升级 · P / Esc 暂停 · R 重开"
     }
   },
-  "orientation": "landscape"
+  "orientation": "landscape",
+  "remix": {
+    "skins": [
+      {
+        "id": "original",
+        "name": "Starlight crystal",
+        "thumb": "themes/original.webp",
+        "hero": "assets/hero.webp",
+        "heroes": [
+          {
+            "id": "h0",
+            "name": "Silver knight",
+            "src": "heroes/h0.webp"
+          },
+          {
+            "id": "h1",
+            "name": "Star mage",
+            "src": "heroes/h1.webp"
+          }
+        ]
+      },
+      {
+        "id": "forest",
+        "name": "Forest tree",
+        "thumb": "themes/forest.webp",
+        "hero": "assets/hero.webp",
+        "heroes": [
+          {
+            "id": "h0",
+            "name": "Silver knight",
+            "src": "heroes/h0.webp"
+          },
+          {
+            "id": "h1",
+            "name": "Star mage",
+            "src": "heroes/h1.webp"
+          }
+        ]
+      },
+      {
+        "id": "lava",
+        "name": "Lava core",
+        "thumb": "themes/lava.webp",
+        "hero": "assets/hero.webp",
+        "heroes": [
+          {
+            "id": "h0",
+            "name": "Silver knight",
+            "src": "heroes/h0.webp"
+          },
+          {
+            "id": "h1",
+            "name": "Star mage",
+            "src": "heroes/h1.webp"
+          }
+        ]
+      },
+      {
+        "id": "ice",
+        "name": "Ice crystal",
+        "thumb": "themes/ice.webp",
+        "hero": "assets/hero.webp",
+        "heroes": [
+          {
+            "id": "h0",
+            "name": "Silver knight",
+            "src": "heroes/h0.webp"
+          },
+          {
+            "id": "h1",
+            "name": "Star mage",
+            "src": "heroes/h1.webp"
+          }
+        ]
+      }
+    ],
+    "params": [
+      {
+        "id": "move",
+        "label": "Move speed",
+        "unit": "×",
+        "min": 0.5,
+        "max": 2,
+        "step": 0.1,
+        "default": 1
+      },
+      {
+        "id": "fire",
+        "label": "Fire rate",
+        "unit": "×",
+        "min": 0.5,
+        "max": 3,
+        "step": 0.1,
+        "default": 1
+      },
+      {
+        "id": "enemy",
+        "label": "Enemy speed",
+        "unit": "×",
+        "min": 0.5,
+        "max": 2,
+        "step": 0.1,
+        "default": 1
+      },
+      {
+        "id": "spawn",
+        "label": "Enemy rate",
+        "unit": "×",
+        "min": 0.5,
+        "max": 2,
+        "step": 0.1,
+        "default": 1
+      }
+    ],
+    "heroAsset": "hero",
+    "heroAi": {
+      "enabled": true,
+      "view": "top-down"
+    },
+    "themeAi": {
+      "enabled": true,
+      "parts": [
+        {
+          "asset": "arena",
+          "role": "scene",
+          "file": "assets/arena.webp",
+          "width": 800,
+          "height": 450,
+          "fit": "cover",
+          "view": "top-down",
+          "describe": "A round arena seen from above at a slight angle, where a guard defends a glowing core in the middle against creatures coming from all sides"
+        },
+        {
+          "asset": "crystal",
+          "role": "prop",
+          "file": "assets/crystal.webp",
+          "width": 202,
+          "height": 370,
+          "view": "front",
+          "subject": "object",
+          "describe": "The glowing core the guard protects, standing upright on a small base"
+        },
+        {
+          "asset": "hero",
+          "role": "hero",
+          "file": "assets/hero.webp",
+          "width": 128,
+          "height": 152,
+          "view": "top-down",
+          "describe": "The guard the player moves around the arena, seen from above"
+        }
+      ]
+    }
+  }
 }

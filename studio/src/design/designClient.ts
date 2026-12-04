@@ -264,8 +264,16 @@ export const designClient = {
       throw new DesignApiError(code, message, res.status);
     }
     const disposition = res.headers.get('content-disposition') ?? '';
-    const match = /filename="([^"]+)"/i.exec(disposition);
-    const filename = match?.[1] ?? `design.${input.format === 'open-design' ? 'zip' : input.format}`;
+    const utf8Match = /filename\*=UTF-8''([^;\s]+)/i.exec(disposition);
+    const plainMatch = /filename="([^"]+)"/i.exec(disposition);
+    let filename = plainMatch?.[1] ?? `design.${input.format === 'open-design' ? 'zip' : input.format}`;
+    if (utf8Match?.[1]) {
+      try {
+        filename = decodeURIComponent(utf8Match[1]);
+      } catch {
+        // Keep plain fallback filename when header encoding is malformed.
+      }
+    }
     const blob = await res.blob();
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');

@@ -399,16 +399,6 @@ const state = {
   ticks: 0,
 };
 
-const shell = createPlayableShell({
-  config,
-  onPauseChange(paused) {
-    audio.setPaused(paused);
-    input.setPaused(paused);
-    if (!paused) lastTs = performance.now();
-  },
-  onCta() { audio.playSfx('cta'); },
-});
-
 const input = new OneHandInput(canvas, {
   onFirstInput() {
     if (!state.firstInputDone) {
@@ -426,6 +416,17 @@ const input = new OneHandInput(canvas, {
       audio.playSfx('collect');
     }
   },
+});
+
+let lastTs = performance.now();
+const shell = createPlayableShell({
+  config,
+  onPauseChange(paused) {
+    audio.setPaused(paused);
+    input.setPaused(paused);
+    if (!paused) lastTs = performance.now();
+  },
+  onCta() { audio.playSfx('cta'); },
 });
 
 muteBtn.addEventListener('click', () => {
@@ -458,7 +459,6 @@ function showEnd(won) {
   shell.notifyEndCard();
 }
 
-let lastTs = performance.now();
 function frame(ts) {
   const dt = Math.min(0.05, Math.max(0.001, (ts - lastTs) / 1000));
   lastTs = ts;
@@ -943,6 +943,9 @@ test('LIVE headless Chrome E2E: portrait IAA mini-game + single-master playable 
     const pageErrors: string[] = [];
     page.on('pageerror', err => pageErrors.push(String(err)));
     page.on('console', msg => { if (msg.type() === 'error') pageErrors.push(msg.text()); });
+    await page.evaluateOnNewDocument(() => {
+      Object.defineProperty(document, 'hidden', { configurable: true, value: true });
+    });
     await page.setRequestInterception(true);
     page.on('request', req => {
       const u = req.url();
@@ -960,7 +963,11 @@ test('LIVE headless Chrome E2E: portrait IAA mini-game + single-master playable 
       }
     });
     await page.goto('http://127.0.0.1/index.html', { waitUntil: 'load' });
-    await new Promise(resolve => setTimeout(resolve, 250));
+    assert.equal(await page.evaluate(() => (window as any).__omGame?.getState?.().paused), true);
+    await page.evaluate(() => {
+      Object.defineProperty(document, 'hidden', { configurable: true, value: false });
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
     await page.click('#cta-dock');
     const result = await page.evaluate(() => ({
       state: (window as any).__omGame?.getState?.() ?? null,
@@ -970,6 +977,7 @@ test('LIVE headless Chrome E2E: portrait IAA mini-game + single-master playable 
     }));
     assert.deepEqual(pageErrors, [], `Exported standalone HTML had runtime errors: ${pageErrors.join('; ')}`);
     assert.equal(result.mraidLoaded, true);
+    assert.equal(result.state?.paused, false);
     assert.equal(result.state?.lang, 'es');
     assert.equal(result.state?.ctaLabel, 'Jugar Ahora');
     assert.equal(result.openedUrl, 'https://apps.apple.com/app/id777888');

@@ -541,10 +541,19 @@ export function resolveOpenDesignUploadConstraints(
   const nativeOptions = job.model.nativeOptions && typeof job.model.nativeOptions === 'object' && !Array.isArray(job.model.nativeOptions)
     ? job.model.nativeOptions as Record<string, unknown>
     : undefined;
-  const maxInputImageBytes = Number.isInteger(nativeOptions?.max_input_image_bytes)
+  const nativeMaxBytes = Number.isInteger(nativeOptions?.max_input_image_bytes)
     && (nativeOptions!.max_input_image_bytes as number) > 0
     ? nativeOptions!.max_input_image_bytes as number
     : undefined;
+  const modalityMaxBytes = job.model.limits?.by_modality?.image?.max_file_bytes;
+  const schemaMaxBytes = Number.isInteger(modalityMaxBytes) && (modalityMaxBytes as number) > 0
+    ? modalityMaxBytes
+    : Number.isInteger(job.model.limits?.max_file_bytes) && (job.model.limits!.max_file_bytes as number) > 0
+      ? job.model.limits!.max_file_bytes
+      : undefined;
+  const maxInputImageBytes = nativeMaxBytes !== undefined && schemaMaxBytes !== undefined
+    ? Math.min(nativeMaxBytes, schemaMaxBytes)
+    : nativeMaxBytes ?? schemaMaxBytes;
   return {
     preserveAlpha,
     ...(maxInputImageBytes !== undefined ? { maxInputImageBytes } : {}),

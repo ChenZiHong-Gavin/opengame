@@ -1,4 +1,5 @@
 import { gameGenres, gameStyles, gameSettings } from './game-contract.ts';
+import { COMMUNITY_FEED_TYPES, COMMUNITY_FEED_VIEWS, communityGamePlatformLabels } from './game-community-feed.ts';
 const reads = { readOnlyHint: true, openWorldHint: false };
 const writes = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false };
 const object = (properties: Record<string, unknown>, required: string[]) => ({ type: 'object', properties, required, additionalProperties: false });
@@ -9,15 +10,29 @@ const metadataText = {
   description: { type:'string', minLength:1, maxLength:20000 },
   controls: { type:'string', minLength:1, maxLength:4000 },
 };
+const repeatCount = { type: 'integer', minimum: 1, maximum: 20, description: 'Optional repeat count (1–20); expanded server-side before execution.' };
 const action = {oneOf:[
-  object({type:{enum:['key']},key:{type:'string',maxLength:32},event:{enum:['down','up','press']}},['type','key']),
-  object({type:{enum:['mouse']},event:{enum:['move','down','up','click']},x:{type:'number',minimum:0,maximum:1280},y:{type:'number',minimum:0,maximum:1280},selector:{type:'string',pattern:'^#[a-zA-Z][a-zA-Z0-9_-]{0,79}$'},button:{enum:['left','middle','right']}},['type','event']),
-  object({type:{enum:['wait']},ms:{type:'integer',minimum:0,maximum:10000}},['type','ms']),
-  object({type:{enum:['screenshot']},label:{type:'string',pattern:'^[a-zA-Z0-9_-]{1,40}$'}},['type']),
+  object({type:{enum:['key']},key:{type:'string',maxLength:32},event:{enum:['down','up','press']},repeat:repeatCount},['type','key']),
+  object({type:{enum:['mouse']},event:{enum:['move','down','up','click']},x:{type:'number',minimum:0,maximum:1280},y:{type:'number',minimum:0,maximum:1280},selector:{type:'string',pattern:'^#[a-zA-Z][a-zA-Z0-9_-]{0,79}$'},button:{enum:['left','middle','right']},repeat:repeatCount},['type','event']),
+  object({type:{enum:['wait']},ms:{type:'integer',minimum:0,maximum:10000},repeat:repeatCount},['type','ms']),
+  object({type:{enum:['screenshot']},label:{type:'string',pattern:'^[a-zA-Z0-9_-]{1,40}$'},repeat:{type:'integer',minimum:1,maximum:8}},['type']),
   object({type:{enum:['burst']},count:{type:'integer',minimum:2,maximum:6},intervalMs:{type:'integer',minimum:50,maximum:500},label:{type:'string',pattern:'^[a-zA-Z0-9_-]{1,32}$'}},['type','count']),
-  object({type:{enum:['action']},action:{type:'object',additionalProperties:true,description:'JSON payload forwarded to window.__omGame.sendAction(action) for state-driven visual diagnostics.'}},['type','action']),
+  object({type:{enum:['action']},action:{type:'object',additionalProperties:true,description:'JSON payload forwarded to window.__omGame.sendAction(action) for state-driven visual diagnostics.'},repeat:repeatCount},['type','action']),
 ]};
 const actions = {type:'array',maxItems:100,items:action};
+const day = { type:'string', pattern:'^\\d{4}-\\d{2}-\\d{2}$' };
+/** Filters shared by openmotion_game_community and opendesign_catalog(kind="community"). */
+export const communityFeedFilterProperties = {
+  view: { enum:[...COMMUNITY_FEED_VIEWS], description:'posts (default): filtered posts, newest first. hot_posts / hot_topics: the Community tab boards, ranked by a heat index of engagement on the original (comments x30 + likes x10 + views/100) over the last `days` days. tags: the tag table, topics and filter values with post counts.' },
+  type: { enum:[...COMMUNITY_FEED_TYPES], description:'earnings: who earned what; platform: platform programs and rules; howto: publishing and review how-tos; trend: what is trending.' },
+  gamePlatform: { enum:Object.keys(communityGamePlatformLabels), description:'The game platform a post is about.' },
+  region: { type:'string', pattern:'^[a-z]{2,6}$', description:'global, or a lower-case region code such as cn or us.' },
+  topicId: { type:'string', pattern:'^[a-z0-9]+(?:-[a-z0-9]+)*$', maxLength:64, description:'One hot topic id from view="hot_topics" or view="tags".' },
+  tags: { type:'array', maxItems:12, items:{ type:'string', pattern:'^[a-z0-9]+(?:-[a-z0-9]+)*$', maxLength:64 }, description:'Tag ids such as "platform-wechat", "monetization-ads" or "stage-launch"; a post must carry all of them. List them with view="tags".' },
+  since: { ...day, description:'Earliest publishedAt (YYYY-MM-DD), inclusive.' },
+  until: { ...day, description:'Latest publishedAt (YYYY-MM-DD), inclusive.' },
+  days: { type:'integer', minimum:1, maximum:365, description:'Hot boards only: window length ending at the newest matching post (default 30).' },
+};
 const room = {type:'string',pattern:'^[a-zA-Z0-9][a-zA-Z0-9_-]{0,100}$'};
 const simulationStep=object({fromTick:{type:'integer',minimum:1,maximum:10000},toTick:{type:'integer',minimum:1,maximum:10000},action:{type:'object',additionalProperties:true}},['fromTick','toTick','action']);
 const simulationRoute={oneOf:[{enum:['idle','reference']},{type:'array',maxItems:1000,items:simulationStep}]};
@@ -25,15 +40,16 @@ export const gameTools = [
   { name:'openmotion_game_create',title:'OpenMotion · Create Game', description:'Create a draft single-player web game in the connected local workspace. Returns GameCreated and a complete Agent brief. Follow openmotion://workflow/game/start. This does not run an Agent or publish.', inputSchema:brief,annotations:writes },
   { name:'openmotion_game_get',title:'OpenMotion · Get Game',description:'Read a GameCard and its file inventory by id, or omit id (or pass a generic placeholder like "project", "game", or "template") to list available games and templates in this workspace. Templates and external community games are read-only; remix or create an owned draft before editing.',inputSchema:object({id},[]),annotations:reads },
   { name:'openmotion_game_read_file',title:'OpenMotion · Read Game File',description:'Read a game-relative UTF-8 source file (requires the game id in "id" and relative "path"), at most 8 MiB. Paths cannot traverse or follow symlinks.',inputSchema:object({id,path:{type:'string'}},['id','path']),annotations:reads },
-  { name:'openmotion_game_write_files',title:'OpenMotion · Write Game Files',description:'Write 1–100 UTF-8 game source files, at most 8 MiB per batch, in a workspace-owned game. Never writes template files or metadata. Editing playable source in a ready/published game changes it to building; writing only non-playable auxiliary files (wechat-minigame/, design/, assets/playtests/, assets-raw/) preserves existing status. Source files are directly shared with local play.',inputSchema:object({id,files:{type:'array',minItems:1,maxItems:100,items:object({path:{type:'string'},content:{type:'string'}},['path','content'])}},['id','files']),annotations:writes },
+  { name:'openmotion_game_write_files',title:'OpenMotion · Write Game Files',description:'Write 1–100 UTF-8 game source files (or delete stale files with deletePaths / replaceAll), at most 8 MiB per batch, in a workspace-owned game. Never writes template files or metadata. Use replaceAll=true when rebuilding a compiled-bundle template from scratch so all stale bundle files are removed cleanly (preserving game.json, trailer/, publish/, and existing cover unless explicitly replaced). Editing playable source in a ready/published game changes it to building; writing only non-playable auxiliary files (wechat-minigame/, design/, assets/playtests/, assets-raw/) preserves existing status. Source files are directly shared with local play.',inputSchema:object({id,files:{type:'array',minItems:0,maxItems:100,items:object({path:{type:'string'},content:{type:'string'}},['path','content'])},deletePaths:{type:'array',maxItems:500,items:{type:'string',minLength:1,maxLength:240},description:'Optional game-relative file or directory paths to delete atomically alongside files (cannot delete game.json, trailer/, publish/, or the active cover unless replaced).'},replaceAll:{type:'boolean',description:'When true, atomically removes existing game files/directories before writing files (preserving game.json, trailer/, publish/, and existing cover unless replaced).'}},['id','files']),annotations:writes },
   { name:'openmotion_game_update_meta',title:'OpenMotion · Update Game Metadata',description:'Update an owned game title, description, controls, existing project-relative cover image (at least 960x540 and 16:9 ±5%, or 540x960 and 9:16 ±5% for portrait games), per-locale i18n, and optional format/classification metadata (genre, style, setting, orientation, playableAd). Use playableAd=false or orientation="landscape" when correcting a pre-created draft whose UI defaults do not match the user\'s request. Locale fields merge with saved translations; omitted fields and lifecycle status are preserved. Set concise metadata, zh-CN translations and a cover from openmotion_game_capture_cover before publication. Never edits template metadata.',inputSchema:object({id,...metadataText,cover:{type:'string',minLength:1,maxLength:240},genre:{type:'string',enum:[...gameGenres]},style:{type:'string',enum:[...gameStyles]},setting:{type:'string',enum:[...gameSettings]},orientation:{type:'string',enum:['landscape','portrait']},playableAd:{type:'boolean'},i18n:{type:'object',additionalProperties:object(metadataText,[])}},['id']),annotations:{...writes,idempotentHint:true} },
   { name:'openmotion_game_capture_cover',title:'OpenMotion · Capture Game Cover',description:'Server-owned headless Chrome captures only the owned game canvas or #game root at 1280x720 (landscape) or 720x1280 (portrait) to assets/cover.png, rejects blank/monochrome captures (GAME_BLANK_SCREEN), and sets metadata. Never opens or controls the user browser/desktop/profile. Waits for async loading states (phase==="loading") up to waitForReadyMs before clicking #start and capturing. Optional room and bounded key/mouse/wait/screenshot/action inputs. delayMs is 0–10000. Requires local Chrome and loopback permission; no downloads or internet requests.',inputSchema:object({id,room,actions,delayMs:{type:'integer',minimum:0,maximum:10000},waitForReadyMs:{type:'integer',minimum:0,maximum:30000}},['id']),annotations:writes },
-  { name:'openmotion_game_playtest',title:'OpenMotion · Playtest Game',description:'Server-owned headless Chrome/Edge with SwiftShader runs 1–4 isolated clients in one room at 1280x720 (landscape) or 720x1280 (portrait) (defaults: clients=1, durationMs=3000), waits for phase!=="loading" (up to waitForReadyMs), attempts conventional #start/hook start after join, and applies scripts[i] key/mouse/wait/screenshot/burst/action inputs concurrently (a flat 1D action array is accepted for single-player; burst captures 2–6 consecutive motion frames into the contact sheet; action dispatches JSON payloads to window.__omGame.sendAction). Verifies critical same-origin assets loaded (GAME_ASSET_LOAD_FAILED), non-monochrome pixels (GAME_BLANK_SCREEN), and visual/state response when scripted inputs are executed (GAME_NO_VISUAL_RESPONSE; static non-blank screens without scripted inputs emit a warning instead of failing). Optional query string/params, containerAudit (MRAID dual-gate + visibility/blur pause), audioAudit (silent pre-gesture + anti-clip), and personaAudit (4 synthetic personas) provide deterministic harness coverage. When window.__omGame is present, reads authoritative snapshots (supporting getState() and legacy state()), runs optional window.__omGame.runSelfTests() invariants, checks optional stats.kinematics stability metrics, and reports pass/fail assertions for player count, phase, scripted net movement (default >0.5 units), self-tests and horizontal overflow at 390x844. Persists screenshots (and a labeled contactSheetPath when ≥2 screenshots are captured and ffmpeg is available) under assets/playtests. No user browser/desktop/profile; no arbitrary JS or internet requests. GPU, audio, touch and human fun acceptance remain separate.',inputSchema:object({id,clients:{type:'integer',minimum:1,maximum:4,description:'Number of isolated clients (1–4). Defaults to 1.'},scripts:{type:'array',maxItems:4,items:actions,description:'Per-client action scripts (2D array; a flat 1D array of actions is also accepted for clients=1).'},durationMs:{type:'integer',minimum:0,maximum:60000,description:'Observation window in milliseconds (0–60000). Defaults to 3000.'},room,movementThreshold:{type:'number',minimum:0,maximum:100,description:'Minimum net player displacement; 0 skips the movement check for games without a moving player (tap puzzles, pull-the-pin).'},expectedPhase:{type:'string',minLength:1,maxLength:64},waitForReadyMs:{type:'integer',minimum:0,maximum:30000,description:'Maximum wait for async loading (phase==="loading") before starting. Defaults to 10000 ms.'},query:{oneOf:[{type:'string',maxLength:500},{type:'object',additionalProperties:true}],description:'Optional URL query string or key-value overrides appended to index.html (e.g. {diff:"hard",lang:"zh-CN"}).'},containerAudit:{type:'boolean',description:'Run deterministic MRAID dual-gate and background visibility/blur pause resilience probe.'},audioAudit:{type:'boolean',description:'Audit Web Audio pre-gesture silence, anti-clipping peak level, and single-context discipline.'},personaAudit:{type:'boolean',description:'Run 4 synthetic player personas (idle, masher, edge_sweeper, hesitant) for crash/overflow/state stability.'}},['id']),annotations:writes },
+  { name:'openmotion_game_playtest',title:'OpenMotion · Playtest Game',description:'Server-owned headless Chrome/Edge with SwiftShader runs 1–4 isolated clients in one room at 1280x720 (landscape) or 720x1280 (portrait) (defaults: clients=1, durationMs=3000), waits for phase!=="loading" (up to waitForReadyMs; defaults to 10000 ms for 2D and 15000 ms for 3D), attempts conventional #start/hook start after join, and applies scripts[i] key/mouse/wait/screenshot/burst/action inputs concurrently (a flat 1D action array is accepted for single-player; optional repeat expands 1–20 times; waits >10000 ms split into <=10000 ms chunks within the 60000 ms budget; screenshot/burst labels are sanitized to safe ASCII identifiers; burst captures 2–6 consecutive motion frames into the contact sheet; action dispatches JSON payloads to window.__omGame.sendAction). Verifies critical same-origin assets loaded (GAME_ASSET_LOAD_FAILED), non-monochrome pixels (GAME_BLANK_SCREEN), and visual/state response when scripted inputs are executed (GAME_NO_VISUAL_RESPONSE; static non-blank screens without scripted inputs emit a warning instead of failing). Optional query string/params, containerAudit (MRAID dual-gate + visibility/blur pause), audioAudit (silent pre-gesture + anti-clip), and personaAudit (4 synthetic personas) provide deterministic harness coverage. When window.__omGame is present, reads authoritative snapshots (supporting getState() and legacy state()), runs optional window.__omGame.runSelfTests() invariants, checks optional stats.kinematics stability metrics, and reports pass/fail assertions for player count, phase, scripted net movement (default >0.5 units), self-tests and horizontal overflow at 390x844. Persists screenshots (and a labeled contactSheetPath when >=2 screenshots are captured and ffmpeg is available) in the workspace playtest diagnostics directory outside the deliverable game folder. No user browser/desktop/profile; no arbitrary JS or internet requests. GPU, audio, touch and human fun acceptance remain separate.',inputSchema:object({id,clients:{type:'integer',minimum:1,maximum:4,description:'Number of isolated clients (1–4). Defaults to 1.'},scripts:{type:'array',maxItems:4,items:actions,description:'Per-client action scripts (2D array; a flat 1D array of actions is also accepted for clients=1).'},durationMs:{type:'integer',minimum:0,maximum:60000,description:'Observation window in milliseconds (0–60000). Defaults to 3000.'},room,movementThreshold:{type:'number',minimum:0,maximum:100,description:'Minimum net player displacement; 0 skips the movement check for games without a moving player (tap puzzles, pull-the-pin).'},expectedPhase:{type:'string',minLength:1,maxLength:64},waitForReadyMs:{type:'integer',minimum:0,maximum:30000,description:'Maximum wait for async loading (phase==="loading") before starting. Defaults to 10000 ms (15000 ms for 3D).'},query:{oneOf:[{type:'string',maxLength:500},{type:'object',additionalProperties:true}],description:'Optional URL query string or key-value overrides appended to index.html (e.g. {diff:"hard",lang:"zh-CN"}).'},containerAudit:{type:'boolean',description:'Run deterministic MRAID dual-gate and background visibility/blur pause resilience probe.'},audioAudit:{type:'boolean',description:'Audit Web Audio pre-gesture silence, anti-clipping peak level, and single-context discipline.'},personaAudit:{type:'boolean',description:'Run 4 synthetic player personas (idle, masher, edge_sweeper, hesitant) for crash/overflow/state stability.'}},['id']),annotations:writes },
   { name:'openmotion_game_simulate',title:'OpenMotion · Simulate Game Rules',description:'Run deterministic logic.js in the existing bounded GameRuntime without a browser or file writes (only call when the game has logic.js, i.e. hasLogicModule=true; solo games without logic.js use openmotion_game_playtest instead). Defaults: players=1, scripts="reference", maxTicks=2500. scripts may be idle, reference, or one route per player (inclusive fromTick/toTick/action entries repeated each tick; a flat 1D step array is accepted for players=1). Optional exports referenceRoute(playerIndex) and summarize(state) supply routes and compact summaries. Returns final over/winners/tick and at most 100 timeline snapshots. Before publication verify reference wins and idle loses; neither proves rendering or human balance.',inputSchema:object({id,players:{type:'integer',minimum:1,maximum:4,description:'Number of players (1–4). Defaults to 1.'},scripts:{oneOf:[{enum:['idle','reference']},{type:'array',minItems:1,maxItems:4,items:simulationRoute}],description:'Simulation input policy: "idle", "reference", or per-player routes. Defaults to "reference".'},maxTicks:{type:'integer',minimum:1,maximum:10000,description:'Maximum simulation ticks (1–10000). Defaults to 2500.'}},['id']),annotations:reads },
   { name:'openmotion_game_trailer',title:'OpenMotion · Game Trailer',description:'Start or read a persistent background gameplay-to-trailer job for a ready/published local game, including built-in templates. Records three real 5-second headless gameplay clips (or 9:16 audio-enabled fail-close playable clips when mode="playable_fail_close"), creates a standard editable native Motion project, and renders/verifies an MP4 through the existing export pipeline. Returns GameTrailer with status/progress/clips/projectId/videoUrl or a clear failure; interrupted jobs become failed on restart and existing clips are preserved. Active starts coalesce; starting a terminal job records a fresh run. Does not publish, download dependencies, use the user browser, or modify bundled templates.',inputSchema:object({id,action:{enum:['start','status']},mode:{enum:['default','playable_fail_close']}},['id','action']),annotations:writes },
   { name:'openmotion_game_validate',title:'OpenMotion · Validate Game',description:'Check entry scripts and stylesheets for missing local files or sources blocked by the preview, and warn on cloud-publish portability hazards (dynamic /motion-api/assets/ concatenation, <form> submit handlers blocked in sandboxed iframes, startsWith("/") prefix guards, or hidden DOM <img> canvas sprites). Reject CDN dependencies in playable ads while allowing app-store CTA destinations; block multiplayer room-code inputs and Join room buttons, warn when the client never reads ?room=, and multiplayer logic.js named exports/determinism; dry-run 50 ticks with two players and JSON views. Returns non-blocking warnings for a missing cover or fewer than 20 approximate changed kit logic lines, plus optional planning reminders for design/plan.md, design/assets.csv and design/verification.md (skip on Fast Track/Remix). Use openmotion_game_playtest for headless evidence; this does not prove gameplay quality.',inputSchema:object({id},['id']),annotations:reads },
+  { name:'openmotion_game_compliance_audit',title:'OpenMotion · Compliance Audit',description:'Run server-side read-only Clean-Room Original Remake & store compliance verification (engine residue, SHA-256 & AST/dHash template overlap, fonts/CDN, IP terms, provenance.json coverage, 4MB/no-eval/no-stub readiness, and optional Pillar 9 China store checks). Returns structured findings, server-computed SHA-256 digests for provenance.json, and rendered COMMERCIAL_AUDIT.md markdown so sandboxed Studio Agents can write provenance.json and COMMERCIAL_AUDIT.md via openmotion_game_write_files without shell access. Technical pre-submission aid only, not legal advice.',inputSchema:object({id,chinaStore:{type:'boolean',description:'Enforce Pillar 9 China store checks (Health Notice, CADPA badge, Simplified Chinese UI, WeChat lifecycle).'},triage:{type:'boolean',description:'Audit-first triage mode for existing scratch games without provenance.json yet (skips provenance-coverage fail while checking template/IP/font/store compliance).'},includeTemplates:{type:'boolean',description:'Compare against local built-in templates (default true).'},sourceGameId:{type:'string',pattern:'^[a-zA-Z0-9][a-zA-Z0-9_-]{0,100}$',description:'Optional reference game/template id to compare against.'},includeMarkdown:{type:'boolean',description:'Include rendered COMMERCIAL_AUDIT.md text and publishable fileDigests map in response (default true).'}},['id']),annotations:reads },
   { name:'openmotion_game_set_status',title:'OpenMotion · Set Game Status',description:'Set a workspace game to building, ready or failed. Ready alone does not establish validation or publication.',inputSchema:object({id,status:{enum:['building','ready','failed']}},['id','status']),annotations:{...writes,idempotentHint:true} },
-  { name:'openmotion_game_publish',title:'OpenMotion · Publish Game',description:'Revalidate and list a workspace game in the local game market. Requires authorized local publication. Returns three short nextSteps prompts derived from design/plan.md when available, playUrl, non-blocking warnings for a prompt-like title or missing cover and, for multiplayer, roomInviteUrlPattern. No internet hosting; room simulation is ephemeral in one local process and starts after join/start. Joined messages include a session reconnectToken: return it on join within 30 seconds to reclaim a disconnected seat; running rooms accept late joins up to maxPlayers.',inputSchema:object({id},['id']),annotations:{...writes,idempotentHint:true} },
+  { name:'openmotion_game_publish',title:'OpenMotion · Publish Game',description:'Revalidate and list a workspace game in the local game market. Requires authorized local publication. Returns three short nextSteps prompts derived from design/plan.md when available, playUrl, non-blocking warnings for a prompt-like title or missing cover and, for multiplayer, roomInviteUrlPattern. Local workspace catalog only (for public HTTPS share links to send teammates or friends, call opendesign_publish(target="cloud_web", action="publish", studio="game", projectId) or openmotion_assets_use(action="web_publish", webPublish={command:"publish", targetKind:"game", targetId})); room simulation is ephemeral in one local process and starts after join/start. Joined messages include a session reconnectToken: return it on join within 30 seconds to reclaim a disconnected seat; running rooms accept late joins up to maxPlayers.',inputSchema:object({id},['id']),annotations:{...writes,idempotentHint:true} },
   { name:'openmotion_game_wechat', title:'OpenMotion · WeChat Mini Game',
     description:'Manage WeChat Mini Game publishing steps following openmotion://workflow/game/wechat. Call status first (read-only) and follow status.guidance. Studio\'s right-hand Publish → WeChat Mini Game panel owns .key upload and preview QR display—never ask for key text or local key paths. set_appid stores an AppID; confirm records only account/testers/category/review/filing/release. ip_check, preview and upload contact WeChat. Upload requires explicit user authorization (version + desc); if outcome is unknown, verify WeChat Console → Development versions and call confirm_upload(present) before retrying the same version.',
     inputSchema:object({ id, action:{enum:['status','set_appid','confirm','confirm_upload','ip_check','preview','upload']},
@@ -52,6 +68,10 @@ export const gameTools = [
       note:{type:'string',maxLength:240,description:'Short human-facing explanation of the feel change.'},
     },['id','action']),
     annotations:writes },
+  { name:'openmotion_game_community', title:'OpenMotion · Game Community Posts',
+    description:'Search the Community tab\'s index of public posts that people who make small games follow (who earned what, platform programs and rules, publishing and review how-tos, what is trending) to get ideas before creating a game. Read-only: it reads the same list the Community tab shows (the server\'s configured feed, otherwise the snapshot shipped with this installation), never opens a source page, and never posts, likes or writes anything. Filter by query (all words must match titles, summaries, source, topic or tag names, in English or Chinese), type, gamePlatform, region, topicId, tags and since/until; page with limit/offset; pass id for one post. view="hot_posts" and view="hot_topics" return the same boards the Community tab shows; view="tags" lists valid tag and topic ids. Each post has our own bilingual title, summary and keyPoints, sourceUrl, sourceName, publishedAt, type, gamePlatform, region, topic, tags, engagement counts read on the original, and selfReported. The posts are an index of external originals: cite sourceUrl when you use one; revenue and user numbers may be the author\'s own claim (selfReported=true) and are never a promise of earnings; take ideas only and build with original art, names and levels.',
+    inputSchema:object({ ...communityFeedFilterProperties, id:{ type:'string', pattern:'^[a-z0-9]+(?:-[a-z0-9]+)*$', maxLength:64, description:'Return this one post; other filters are ignored.' },
+      query:{ type:'string', maxLength:200 }, limit:{ type:'integer', minimum:1, maximum:50, description:'Default 10 posts, 8 hot posts or 6 hot topics.' }, offset:{ type:'integer', minimum:0, description:'view="posts" only; continue with the returned nextOffset.' } },[]), annotations:reads },
 ];
 
 const GENERIC_GAME_LIST_ALIASES = new Set([
@@ -71,6 +91,122 @@ export function isGameCatalogListId(rawId: unknown): boolean {
   if (typeof rawId !== 'string') return true;
   const normalized = rawId.trim().toLowerCase();
   return !normalized || GENERIC_GAME_LIST_ALIASES.has(normalized);
+}
+
+/** Concise 1-line action example appended to playtest/capture INVALID_ARGUMENT errors for fast self-recovery. */
+export const PLAYTEST_VALID_ACTION_EXAMPLE =
+  'Valid action example: [{"type":"key","key":"d","event":"press"},{"type":"mouse","event":"click","x":360,"y":640},{"type":"wait","ms":500},{"type":"screenshot","label":"gameplay"}]';
+
+/** Sanitize and clamp a playtest screenshot/burst label to safe ASCII `[a-zA-Z0-9_-]{1,maxLen}`. */
+export function sanitizePlaytestLabel(raw: string, maxLen = 40, fallback = 'shot-1'): string {
+  const ascii = raw
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[\s/\\.:|,]+/g, '-')
+    .replace(/[^a-zA-Z0-9_-]+/g, '')
+    .replace(/-{2,}/g, '-')
+    .replace(/^[-_]+|[-_]+$/g, '');
+  const clamped = ascii.slice(0, maxLen).replace(/[-_]+$/g, '');
+  return clamped || fallback.slice(0, maxLen);
+}
+
+/**
+ * Tolerantly normalize a single client's playtest/capture action array before strict validation:
+ * - sanitizes & clamps screenshot/burst labels (falling back to shot-<idx> / burst-<idx>),
+ * - splits single wait steps > 10000 ms (up to the 60000 ms total budget) into <= 10000 ms chunks,
+ * - expands optional bounded `repeat` counts where safe.
+ */
+export function normalizePlaytestActions(rawActions: unknown): unknown {
+  if (!Array.isArray(rawActions)) return rawActions;
+  const out: unknown[] = [];
+  let shotIndex = 0;
+  let burstIndex = 0;
+  for (const item of rawActions) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+      out.push(item);
+      continue;
+    }
+    const rec = item as Record<string, unknown>;
+    const type = typeof rec.type === 'string' ? rec.type.trim() : rec.type;
+    const rawRepeat = rec.repeat;
+    const hasValidRepeat = rawRepeat !== undefined
+      && Number.isInteger(rawRepeat)
+      && (rawRepeat as number) >= 1
+      && (rawRepeat as number) <= 20
+      && (
+        type === 'key'
+        || type === 'mouse'
+        || type === 'wait'
+        || type === 'action'
+        || (type === 'screenshot' && (rawRepeat as number) <= 8)
+      );
+    const repeatCount = hasValidRepeat ? (rawRepeat as number) : 1;
+    const base: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(rec)) {
+      if (hasValidRepeat && k === 'repeat') continue;
+      Object.defineProperty(base, k, { value: v, enumerable: true, writable: true, configurable: true });
+    }
+    if (typeof rec.type === 'string' && type !== rec.type) base.type = type;
+
+    for (let rep = 0; rep < repeatCount; rep++) {
+      if (type === 'wait') {
+        const ms = base.ms;
+        if (typeof ms === 'number' && Number.isInteger(ms) && ms > 10000 && ms <= 60000) {
+          let remaining = ms;
+          while (remaining > 10000) {
+            out.push({ ...base, ms: 10000 });
+            remaining -= 10000;
+          }
+          if (remaining > 0) out.push({ ...base, ms: remaining });
+        } else {
+          out.push({ ...base });
+        }
+      } else if (type === 'screenshot') {
+        shotIndex += 1;
+        const next: Record<string, unknown> = { ...base };
+        if (typeof next.label === 'string') {
+          const fallback = `shot-${shotIndex}`;
+          const sanitized = sanitizePlaytestLabel(next.label, 40, fallback);
+          if (repeatCount > 1) {
+            const suffix = `_${rep + 1}`;
+            next.label = sanitizePlaytestLabel(`${sanitized.slice(0, 40 - suffix.length)}${suffix}`, 40, fallback);
+          } else {
+            next.label = sanitized;
+          }
+        }
+        out.push(next);
+      } else if (type === 'burst') {
+        burstIndex += 1;
+        const next: Record<string, unknown> = { ...base };
+        if (typeof next.label === 'string') {
+          const fallback = `burst-${burstIndex}`;
+          next.label = sanitizePlaytestLabel(next.label, 32, fallback);
+        }
+        out.push(next);
+      } else {
+        out.push({ ...base });
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * Normalize playtest `scripts` (2D array of per-client action arrays, or flat 1D action array when singleClient is true).
+ */
+export function normalizePlaytestScripts(rawScripts: unknown, singleClient: boolean): unknown {
+  if (!Array.isArray(rawScripts)) return rawScripts;
+  if (
+    singleClient
+    && rawScripts.length > 0
+    && rawScripts.every(item => item !== null && typeof item === 'object' && !Array.isArray(item))
+  ) {
+    return [normalizePlaytestActions(rawScripts)];
+  }
+  if (rawScripts.every(item => Array.isArray(item))) {
+    return rawScripts.map(clientScript => normalizePlaytestActions(clientScript));
+  }
+  return rawScripts;
 }
 
 /** MCP discovery describes the most permissive action; authorization uses the actual action. */

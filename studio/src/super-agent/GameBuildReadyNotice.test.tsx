@@ -24,8 +24,13 @@ const building: BuildWaitRecord = {
   chatId: 'chat-1', artifactId: 'game:g1', title: 'Fruit Catch', startedAt: 1000, phase: 'building', updatedAt: 0,
 };
 
-function conversation(state: string, buildPhase?: string) {
-  return { conversation: { state, artifacts: [{ id: 'game:g1', ...(buildPhase ? { buildPhase } : {}) }] } } as unknown as Awaited<ReturnType<typeof getSuperAgentChat>>;
+function conversation(state: string, buildPhase?: string, title?: string) {
+  return {
+    conversation: {
+      state,
+      artifacts: [{ id: 'game:g1', ...(buildPhase ? { buildPhase } : {}), ...(title !== undefined ? { title } : {}) }],
+    },
+  } as unknown as Awaited<ReturnType<typeof getSuperAgentChat>>;
 }
 
 async function flush() {
@@ -82,6 +87,36 @@ describe('GameBuildReadyNotice', () => {
     await flush();
     expect(chatFetch).toHaveBeenCalledTimes(2);
     expect(readBuildWait()?.phase).toBe('building');
+    unmount();
+  });
+
+  it('follows the game name the agent gives while the run is still going', async () => {
+    writeBuildWait({ ...building, title: 'Make a game where a basket catches falling fruit and the speed keeps rising' });
+    chatFetch.mockResolvedValue(conversation('running', 'building', '  Orchard Catch  '));
+    const unmount = mount();
+    await flush();
+    expect(readBuildWait()).toMatchObject({ phase: 'building', title: 'Orchard Catch' });
+    expect(notify).not.toHaveBeenCalled();
+    unmount();
+  });
+
+  it('keeps the current name when the artifact has no title yet', async () => {
+    writeBuildWait(building);
+    chatFetch.mockResolvedValue(conversation('running', 'building', '   '));
+    const unmount = mount();
+    await flush();
+    expect(readBuildWait()).toMatchObject({ phase: 'building', title: 'Fruit Catch' });
+    unmount();
+  });
+
+  it('finishes with the final game name and announces it', async () => {
+    writeBuildWait({ ...building, title: 'Make a game where a basket catches falling fruit' });
+    chatFetch.mockResolvedValue(conversation('idle', 'ready', 'Orchard Catch'));
+    const unmount = mount();
+    await flush();
+    expect(readBuildWait()).toMatchObject({ phase: 'ready', title: 'Orchard Catch', notified: true });
+    expect(notify).toHaveBeenCalledTimes(1);
+    expect(notify).toHaveBeenCalledWith('Your game is ready', 'Orchard Catch');
     unmount();
   });
 

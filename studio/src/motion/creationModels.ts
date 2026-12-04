@@ -41,7 +41,7 @@ export function creationModels(
   // When nothing takes every reference, keep the list so the page can explain the limit instead of offering setup.
   const fitting = referenceCount >= 2 && modality === 'image' ? listed.filter(model => modelReferenceLimit(model) >= referenceCount) : listed;
   const compatible = fitting.length ? fitting : listed;
-  const available = compatible.filter(model => providerReady(providers, model.provider) && !(accountPrompt && model.provider === 'account' && !isModelRunnableOnProvider(model, providers)));
+  const available = compatible.filter(model => isModelRunnableOnProvider(model, providers));
   const pinned = modelId ? compatible.find(model => model.id === modelId) : undefined;
   const capRecommended = activeCap && (activeCap.executor.kind === 'prompt-preset' || activeCap.executor.kind === 'dedicated-model')
     ? activeCap.executor.recommendedModel

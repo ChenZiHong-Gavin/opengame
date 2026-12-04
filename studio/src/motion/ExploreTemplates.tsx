@@ -47,6 +47,9 @@ export function useExploreTemplates(category: string | undefined, locale: string
       if (controller.signal.aborted) return;
       if (offset === 0) firstPages?.set(queryKey, page);
       setError(false);
+      // Settle loading with the page: once this fetch key is recorded the effect no longer refetches, so a re-render
+      // that aborts this controller before `finally` runs would otherwise leave the shelf loading for good.
+      setLoading(false);
       setLoadedFetchKey(fetchKey);
       setPages(existing => {
         const previous = offset === 0 ? [] : existing;

@@ -83,7 +83,7 @@ export const designTools = [
   {
     name: 'openmotion_design_project',
     title: 'OpenMotion · Design Project',
-    description: 'Create, inspect, organize, preview, open in a local app, deploy to a live Open Design Cloud share link (deploy, deploy_status, unpublish), export (zip, open-design round-trip zip, standalone html, pdf, png, pptx) and import (Open Design / Claude Design / OpenMotion ZIP or folder) HTML Design Studio projects. Call action=open after editing so the user gets the live previewUrl and Studio editorUrl; call action=deploy (requires OpenDesign sign-in) to publish a unique HTTPS share URL. Export with outputPath writes the artifact to disk; delete requires the project to be in Trash first. Visual export (pdf, png, pptx) requires an HTML entry file and renders offline with external network resources blocked, returning blockedExternalResources, blockedExternalResourceCount and warnings so you can bundle local assets; on Linux the Chromium sandbox stays enabled unless OPENDESIGN_ALLOW_UNSANDBOXED_EXPORT=1 is set in an isolated container, otherwise visual export fails with 503.',
+    description: 'Create, inspect, organize, preview, open in a local app, deploy to a live Open Design Cloud share link (deploy, deploy_status, unpublish), export (zip, open-design round-trip zip, standalone html, pdf, png, pptx) and import (Open Design / Claude Design / OpenMotion ZIP or folder) HTML Design Studio projects. Call action=open after editing so the user gets the live previewUrl and Studio editorUrl; call action=deploy (requires OpenDesign sign-in) to publish a unique HTTPS share URL. action=export preserves Unicode filenames, registers a safe same-origin downloadUrl, filename, sizeBytes and exportId without exposing host OS paths (passing outputPath additionally writes a local copy to disk); delete requires the project to be in Trash first. Visual export (pdf, png, pptx) requires an HTML entry file and renders offline with external network resources blocked, returning blockedExternalResources, blockedExternalResourceCount and warnings so you can bundle local assets; on Linux the Chromium sandbox stays enabled unless OPENDESIGN_ALLOW_UNSANDBOXED_EXPORT=1 is set in an isolated container, otherwise visual export fails with 503.',
     inputSchema: obj({
       action: { enum: ['create', 'list', 'get', 'rename', 'duplicate', 'trash', 'restore', 'delete', 'open', 'open_in', 'export', 'import', 'deploy', 'deploy_status', 'unpublish'] },
       projectId: uuid,
@@ -148,5 +148,48 @@ export const designTools = [
       anchor: anchorSchema,
     }, ['action', 'projectId']),
     annotations: write,
+  },
+  {
+    name: 'openmotion_design_verify',
+    title: 'OpenMotion · Design Verify',
+    description: 'Run read-only headless Chromium verification on an HTML Design Studio project across one or more viewports (default 1280x800) with optional lightweight interaction steps (click, fill, select, wait, assertSelector, assertNoOverflow). Audits horizontal overflow (overflowX and delta px), console errors, uncaught page errors, broken images, and deck/exported .pptx structure (slide count, 16:9 dimensions, speaker-notes coverage, empty slides). Renders offline with external network resources isolated and writes screenshots plus a downscaled contactSheetPath in a workspace diagnostic folder outside project files for visual inspection.',
+    inputSchema: obj({
+      projectId: uuid,
+      entry: relPath,
+      viewports: {
+        type: 'array',
+        minItems: 1,
+        maxItems: 6,
+        items: obj({
+          width: { type: 'integer', minimum: 240, maximum: 3840 },
+          height: { type: 'integer', minimum: 240, maximum: 3840 },
+          label: { type: 'string', minLength: 1, maxLength: 40 },
+        }, ['width', 'height']),
+      },
+      steps: {
+        type: 'array',
+        maxItems: 40,
+        items: obj({
+          type: { enum: ['click', 'fill', 'select', 'wait', 'assertSelector', 'assertNoOverflow'] },
+          selector: { type: 'string', minLength: 1, maxLength: 300 },
+          value: { type: 'string', maxLength: 2000 },
+          ms: { type: 'integer', minimum: 0, maximum: 10000 },
+          textContains: { type: 'string', maxLength: 500 },
+          visible: { type: 'boolean' },
+          minCount: { type: 'integer', minimum: 0, maximum: 1000 },
+          viewport: { type: 'string', minLength: 1, maxLength: 40 },
+          label: { type: 'string', minLength: 1, maxLength: 60 },
+        }, ['type']),
+      },
+      checkExportedPptx: {
+        type: 'boolean',
+        description: 'Explicitly audit the latest exported .pptx even when it predates the current revision (set false to skip automatic deck PPTX checks).',
+      },
+      exportId: {
+        ...uuid,
+        description: 'Explicit exported .pptx exportId to audit.',
+      },
+    }, ['projectId']),
+    annotations: read,
   },
 ] as const;

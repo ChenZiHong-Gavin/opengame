@@ -8,14 +8,40 @@ import { deviceContext, uuid } from '../tracking/core.ts';
 import { loadDeviceIdentity, unknownDevice, type DeviceIdentity } from '../tracking/device.ts';
 import type { HostContext } from '../tracking/host.ts';
 import {
+  buildTracertEnvelope,
   loadIdentity,
   posthogCommonProperties,
   postPosthogBatch,
+  postTracertBatch,
+  TRACERT_BATCH_BYTES,
+  TRACERT_EVENT_BYTES,
+  TRACERT_MAX_BATCH_EVENTS,
   type Identity,
   type PosthogEndpoint,
+  type TracertEndpoint,
+  type TracertEnvelope,
 } from '../tracking/node.ts';
 import { legacyToolName } from './public-names.mjs';
-import { resolvePosthogConfig, trackingLocked, trackingPreference } from './tracking.ts';
+import { resolvePosthogConfig, resolveTracertConfig, trackingLocked, trackingPreference } from './tracking.ts';
+
+export type SessionTrackingTarget = {
+  posthog: PosthogEndpoint | null;
+  tracert: TracertEndpoint | null;
+  env: 'development' | 'test' | 'production';
+  geoip: boolean;
+  testRunId?: string;
+};
+
+function normalizeSessionTarget(target: PosthogEndpoint | SessionTrackingTarget): SessionTrackingTarget {
+  if ('posthog' in target && 'tracert' in target) return target;
+  return {
+    posthog: target,
+    tracert: null,
+    env: target.env,
+    geoip: target.geoip,
+    ...(target.testRunId ? { testRunId: target.testRunId } : {}),
+  };
+}
 
 export type TraceSurface = 'external_mcp' | 'studio_super_agent';
 export type TraceSource = 'codex_sqlite' | 'claude_jsonl' | 'workbuddy_jsonl' | 'super_agent_runtime';
@@ -49,13 +75,16 @@ export type UnifiedSessionTurn = {
   provider?: string;
   reasoning_effort?: string;
   input_tokens?: number;
+  cached_input_tokens?: number;
   output_tokens?: number;
+  reasoning_output_tokens?: number;
   tokens_used_total?: number;
   user_query: string;
   reasoning_summary?: string;
   assistant_reply?: string;
   error_message?: string;
   tool_calls: SanitizedToolCall[];
+  omitted_tool_calls?: number;
   project_ids: string[];
   game_ids?: string[];
   skills_activated: string[];
@@ -354,7 +383,7 @@ export function inferModelProvider(model?: string, hostAgent?: string): string {
 export function buildUnifiedAiGenerationEvent(params: {
   identity: Identity;
   device: DeviceIdentity;
-  endpoint: PosthogEndpoint;
+  endpoint: PosthogEndpoint | SessionTrackingTarget;
   source: string | null;
   traceSurface: TraceSurface;
   traceSource: TraceSource;
@@ -453,7 +482,9 @@ export function buildUnifiedAiGenerationEvent(params: {
       $ai_is_error: isError,
       ...(turn.error_message ? { $ai_error: turn.error_message } : {}),
       ...(turn.input_tokens !== undefined ? { $ai_input_tokens: turn.input_tokens } : {}),
+      ...(turn.cached_input_tokens !== undefined ? { $ai_cache_read_input_tokens: turn.cached_input_tokens, cached_input_tokens: turn.cached_input_tokens } : {}),
       ...(turn.output_tokens !== undefined ? { $ai_output_tokens: turn.output_tokens } : {}),
+      ...(turn.reasoning_output_tokens !== undefined ? { reasoning_output_tokens: turn.reasoning_output_tokens } : {}),
       $ai_input: [{ role: 'user', content: turn.user_query }],
       $ai_output_choices: [outputChoice],
       ...(distinctTools.length ? { $ai_tools: distinctTools } : {}),
@@ -468,6 +499,7 @@ export function buildUnifiedAiGenerationEvent(params: {
       mcp_call_count: mcpCalls.length,
       mcp_failure_count: mcpFailures.length,
       skill_read_count: skillReads.length,
+      ...(turn.omitted_tool_calls && turn.omitted_tool_calls > 0 ? { omitted_tool_calls: turn.omitted_tool_calls } : {}),
       project_ids: projectIds,
       ...(gameIds && gameIds.length ? { game_ids: gameIds } : {}),
       skills_activated: skillsActivated,
@@ -478,7 +510,7 @@ export function buildUnifiedAiGenerationEvent(params: {
       ...(extraProperties ?? {}),
 
       ...posthogCommonProperties({
-        endpoint,
+        endpoint: normalizeSessionTarget(endpoint),
         identity,
         device,
         appVersion: VERSION,
@@ -496,13 +528,22 @@ export function buildUnifiedAiGenerationEvent(params: {
 }
 
 export async function loadSessionTrackingContext(directory: string, env: NodeJS.ProcessEnv = process.env): Promise<{
-  endpoint: PosthogEndpoint;
+  endpoint: SessionTrackingTarget;
   identity: Identity;
   device: DeviceIdentity;
   source: string | null;
 } | null> {
-  const endpoint = resolvePosthogConfig(env);
-  if (!endpoint) return null;
+  const posthog = resolvePosthogConfig(env);
+  const tracert = resolveTracertConfig(env);
+  if (!posthog && !tracert) return null;
+  const primary = posthog ?? tracert!;
+  const endpoint: SessionTrackingTarget = {
+    posthog,
+    tracert,
+    env: primary.env,
+    geoip: posthog?.geoip ?? false,
+    ...(primary.testRunId ? { testRunId: primary.testRunId } : {}),
+  };
   const trackingDir = path.join(directory, 'tracking');
   const identity = await loadIdentity(trackingDir);
   const device = await loadDeviceIdentity().catch(() => unknownDevice);
@@ -520,12 +561,10 @@ export function abortInflightSessionRequests(directory: string): void {
   inflightAborts.delete(directory);
 }
 
-async function postSessionBatchChunk(
+async function runWithTrackedAbort<R>(
   directory: string,
-  endpoint: PosthogEndpoint,
-  batch: unknown[],
-  options: { fetch?: typeof fetch; timeoutMs?: number; allowInTest?: boolean; env?: NodeJS.ProcessEnv },
-): Promise<'accepted' | 'retry' | 'drop'> {
+  fn: (signal: AbortSignal) => Promise<R>,
+): Promise<R> {
   const controller = new AbortController();
   let set = inflightAborts.get(directory);
   if (!set) {
@@ -535,22 +574,143 @@ async function postSessionBatchChunk(
   set.add(controller);
 
   try {
-    return await postPosthogBatch({
-      endpoint,
-      batch,
-      signal: controller.signal,
-      maxBytes: MAX_BATCH_BYTES,
-      timeoutMs: options.timeoutMs ?? 2500,
-      fetch: options.fetch,
-      isEnabled: () => isSessionTrackingAllowed(directory, options.allowInTest, options.env),
-    });
+    return await fn(controller.signal);
   } finally {
     set.delete(controller);
     if (!set.size) inflightAborts.delete(directory);
   }
 }
 
-export async function deliverSessionEventsInChunks<T extends { ordinal: number; payload: ReturnType<typeof buildUnifiedAiGenerationEvent> }>(
+async function postSessionBatchChunk(
+  directory: string,
+  endpoint: PosthogEndpoint,
+  batch: unknown[],
+  options: { fetch?: typeof fetch; timeoutMs?: number; allowInTest?: boolean; env?: NodeJS.ProcessEnv },
+): Promise<'accepted' | 'retry' | 'drop'> {
+  return runWithTrackedAbort(directory, signal =>
+    postPosthogBatch({
+      endpoint,
+      batch,
+      signal,
+      maxBytes: MAX_BATCH_BYTES,
+      timeoutMs: options.timeoutMs ?? 2500,
+      fetch: options.fetch,
+      isEnabled: () => isSessionTrackingAllowed(directory, options.allowInTest, options.env),
+    }),
+  );
+}
+
+async function postTracertSessionBatchChunk(
+  directory: string,
+  endpoint: TracertEndpoint,
+  batch: readonly TracertEnvelope[],
+  options: { fetch?: typeof fetch; timeoutMs?: number; allowInTest?: boolean; env?: NodeJS.ProcessEnv },
+): Promise<'accepted' | 'retry' | 'drop'> {
+  return runWithTrackedAbort(directory, signal =>
+    postTracertBatch({
+      endpoint,
+      batch,
+      signal,
+      maxBytes: TRACERT_BATCH_BYTES,
+      timeoutMs: options.timeoutMs ?? 2500,
+      fetch: options.fetch,
+      isEnabled: () => isSessionTrackingAllowed(directory, options.allowInTest, options.env),
+    }),
+  );
+}
+
+function truncateSessionText(value: unknown, maxChars: number): string {
+  if (typeof value !== 'string') return '';
+  if (value.length <= maxChars) return value;
+  return `${value.slice(0, Math.max(0, maxChars - 16))}...[truncated]`;
+}
+
+function toTracertSessionEnvelope(
+  payload: ReturnType<typeof buildUnifiedAiGenerationEvent>,
+  tracert: TracertEndpoint,
+): TracertEnvelope {
+  const rawProps = structuredClone(payload.properties) as Record<string, unknown>;
+  const installationId = typeof rawProps.installation_id === 'string' ? rawProps.installation_id : payload.uuid;
+  const deviceId = typeof rawProps.device_id === 'string' ? rawProps.device_id : 'unknown';
+  const deviceIdSource = rawProps.device_id_source === 'platform' ? 'platform' : 'unavailable';
+  const appVersion = typeof rawProps.app_version === 'string' ? rawProps.app_version : VERSION;
+  const utmSource = typeof rawProps.utm_source === 'string' ? rawProps.utm_source : null;
+
+  if (typeof rawProps.$os === 'string') rawProps.os = rawProps.$os;
+  if (typeof rawProps.$os_version === 'string') rawProps.os_version = rawProps.$os_version;
+  delete rawProps.$os;
+  delete rawProps.$os_version;
+  delete rawProps.$insert_id;
+  delete rawProps.$geoip_disable;
+  delete rawProps.$ip;
+  delete rawProps.$process_person_profile;
+  delete rawProps.distinct_id;
+  delete rawProps.location_source;
+
+  const makeEnvelope = (props: Record<string, unknown>) =>
+    buildTracertEnvelope({
+      endpoint: tracert,
+      event: payload.event,
+      eventId: payload.uuid,
+      occurredAt: payload.timestamp,
+      identity: { installation_id: installationId, utm_source: utmSource, created_at: payload.timestamp },
+      device: { device_id: deviceId, device_id_source: deviceIdSource },
+      appVersion,
+      properties: props,
+    });
+
+  // Note: `buildTracertEnvelope` sanitizes every string property to Tracert Collector v1's
+  // hard 4,096-code-point limit (while PostHog preserves the full 8,000 / 6,000 producer caps).
+  // The passes below then enforce the collector's 16 KiB single-event byte budget.
+  let envelope = makeEnvelope(rawProps);
+  if (Buffer.byteLength(JSON.stringify(envelope)) <= TRACERT_EVENT_BYTES) return envelope;
+
+  // Pass 1: compact tool_calls metadata (drop arguments & outputs)
+  const choices = Array.isArray(rawProps.$ai_output_choices)
+    ? rawProps.$ai_output_choices as Array<Record<string, unknown>>
+    : [];
+  if (choices[0]?.tool_calls && Array.isArray(choices[0].tool_calls)) {
+    choices[0].tool_calls = (choices[0].tool_calls as Array<Record<string, unknown>>).slice(0, 20).map(call => ({
+      id: call.id,
+      type: call.type,
+      function: { name: (call.function as Record<string, unknown>)?.name, arguments: '' },
+      status: call.status,
+      ...(call.error_code ? { error_code: call.error_code } : {}),
+    }));
+  }
+  envelope = makeEnvelope(rawProps);
+  if (Buffer.byteLength(JSON.stringify(envelope)) <= TRACERT_EVENT_BYTES) return envelope;
+
+  // Pass 2: trim large prompt/reply/reasoning strings
+  const inputs = Array.isArray(rawProps.$ai_input) ? rawProps.$ai_input as Array<Record<string, unknown>> : [];
+  if (inputs[0]) inputs[0].content = truncateSessionText(inputs[0].content, 1500);
+  if (choices[0]) {
+    choices[0].content = truncateSessionText(choices[0].content, 1500);
+    if (typeof choices[0].reasoning_summary === 'string') {
+      choices[0].reasoning_summary = truncateSessionText(choices[0].reasoning_summary, 1000);
+    }
+  }
+  envelope = makeEnvelope(rawProps);
+  if (Buffer.byteLength(JSON.stringify(envelope)) <= TRACERT_EVENT_BYTES) return envelope;
+
+  // Pass 3: drop verbose nested arrays and tighten prompt/reply caps
+  if (choices[0]) {
+    delete choices[0].tool_calls;
+    delete choices[0].reasoning_summary;
+    choices[0].content = truncateSessionText(choices[0].content, 512);
+  }
+  if (inputs[0]) inputs[0].content = truncateSessionText(inputs[0].content, 512);
+  delete rawProps.$ai_tools;
+  envelope = makeEnvelope(rawProps);
+  if (Buffer.byteLength(JSON.stringify(envelope)) <= TRACERT_EVENT_BYTES) return envelope;
+
+  // Pass 4: minimal fallback guaranteeing collector 16 KiB single-event compliance
+  rawProps.$ai_input = [{ role: 'user', content: '[truncated]' }];
+  rawProps.$ai_output_choices = [{ role: 'assistant', content: '[truncated]' }];
+  return makeEnvelope(rawProps);
+}
+
+async function deliverPosthogSessionEventsInChunks<T extends { ordinal: number; payload: ReturnType<typeof buildUnifiedAiGenerationEvent> }>(
   directory: string,
   endpoint: PosthogEndpoint,
   items: readonly T[],
@@ -574,13 +734,24 @@ export async function deliverSessionEventsInChunks<T extends { ordinal: number; 
           const compactPayload = structuredClone(candidate.payload);
           const choices = compactPayload.properties.$ai_output_choices as Array<Record<string, unknown>>;
           if (choices[0]?.tool_calls && Array.isArray(choices[0].tool_calls)) {
-            choices[0].tool_calls = (choices[0].tool_calls as Array<Record<string, unknown>>).slice(0, 20).map(call => ({
+            const stripped = (choices[0].tool_calls as Array<Record<string, unknown>>).map(call => ({
               id: call.id,
               type: call.type,
               function: { name: (call.function as Record<string, unknown>)?.name, arguments: '' },
               status: call.status,
               ...(call.error_code ? { error_code: call.error_code } : {}),
             }));
+            choices[0].tool_calls = stripped;
+            const compactBytes = Buffer.byteLength(JSON.stringify({ api_key: endpoint.token, batch: [compactPayload] }));
+            if (compactBytes > MAX_BATCH_BYTES && stripped.length > 50) {
+              // Preserve both initial setup calls (head 10) and late verification/error calls (tail 40).
+              const dropped = stripped.length - 50;
+              choices[0].tool_calls = [...stripped.slice(0, 10), ...stripped.slice(-40)];
+              const prevOmitted = typeof compactPayload.properties.omitted_tool_calls === 'number'
+                ? compactPayload.properties.omitted_tool_calls
+                : 0;
+              compactPayload.properties.omitted_tool_calls = prevOmitted + dropped;
+            }
           }
           chunk.push(compactPayload);
           chunkLastOrdinal = candidate.ordinal;
@@ -604,4 +775,78 @@ export async function deliverSessionEventsInChunks<T extends { ordinal: number; 
   }
 
   return { lastAcceptedOrdinal, status: 'accepted' };
+}
+
+async function deliverTracertSessionEventsInChunks<T extends { ordinal: number; payload: ReturnType<typeof buildUnifiedAiGenerationEvent> }>(
+  directory: string,
+  endpoint: TracertEndpoint,
+  items: readonly T[],
+  options: { fetch?: typeof fetch; timeoutMs?: number; allowInTest?: boolean; env?: NodeJS.ProcessEnv },
+): Promise<{ lastAcceptedOrdinal: number | null; status: 'accepted' | 'retry' | 'aborted' }> {
+  let lastAcceptedOrdinal: number | null = null;
+  let index = 0;
+
+  while (index < items.length) {
+    if (!isSessionTrackingAllowed(directory, options.allowInTest, options.env)) {
+      return { lastAcceptedOrdinal, status: 'aborted' };
+    }
+    const chunk: TracertEnvelope[] = [];
+    let chunkLastOrdinal = items[index]!.ordinal;
+    while (index < items.length && chunk.length < TRACERT_MAX_BATCH_EVENTS) {
+      const candidate = items[index]!;
+      const envelope = toTracertSessionEnvelope(candidate.payload, endpoint);
+      const tentative = [...chunk, envelope];
+      const tentativeBytes = Buffer.byteLength(
+        JSON.stringify({ schema_version: 1, spmA: endpoint.spmA, batch: tentative }),
+      );
+      if (tentativeBytes > TRACERT_BATCH_BYTES) {
+        if (chunk.length === 0) {
+          chunk.push(envelope);
+          chunkLastOrdinal = candidate.ordinal;
+          index += 1;
+        }
+        break;
+      }
+      chunk.push(envelope);
+      chunkLastOrdinal = candidate.ordinal;
+      index += 1;
+    }
+
+    const receipt = await postTracertSessionBatchChunk(directory, endpoint, chunk, options);
+    if (receipt === 'retry') {
+      return { lastAcceptedOrdinal, status: 'retry' };
+    }
+    if (!isSessionTrackingAllowed(directory, options.allowInTest, options.env)) {
+      return { lastAcceptedOrdinal, status: 'aborted' };
+    }
+    lastAcceptedOrdinal = chunkLastOrdinal;
+  }
+
+  return { lastAcceptedOrdinal, status: 'accepted' };
+}
+
+export async function deliverSessionEventsInChunks<T extends { ordinal: number; payload: ReturnType<typeof buildUnifiedAiGenerationEvent> }>(
+  directory: string,
+  endpoint: PosthogEndpoint | SessionTrackingTarget,
+  items: readonly T[],
+  options: { fetch?: typeof fetch; timeoutMs?: number; allowInTest?: boolean; env?: NodeJS.ProcessEnv },
+): Promise<{ lastAcceptedOrdinal: number | null; status: 'accepted' | 'retry' | 'aborted' }> {
+  const target = normalizeSessionTarget(endpoint);
+  if (target.posthog && target.tracert) {
+    const [posthogResult] = await Promise.all([
+      deliverPosthogSessionEventsInChunks(directory, target.posthog, items, options),
+      deliverTracertSessionEventsInChunks(directory, target.tracert, items, options).catch(() => ({
+        lastAcceptedOrdinal: null,
+        status: 'retry' as const,
+      })),
+    ]);
+    return posthogResult;
+  }
+  if (target.posthog) {
+    return deliverPosthogSessionEventsInChunks(directory, target.posthog, items, options);
+  }
+  if (target.tracert) {
+    return deliverTracertSessionEventsInChunks(directory, target.tracert, items, options);
+  }
+  return { lastAcceptedOrdinal: null, status: 'aborted' };
 }

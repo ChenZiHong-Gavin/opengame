@@ -40,7 +40,6 @@ export type DesktopMenuAction =
   | 'check-updates'
   | 'export-logs'
   | 'report-issue'
-  | 'join-community-feishu'
   | 'join-community-discord'
   | 'new-project'
   | 'open-mcp-connect'

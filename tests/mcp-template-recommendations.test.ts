@@ -23,11 +23,11 @@ const message = (method: string, params: any = {}) => ({ jsonrpc: '2.0', id: ++n
 
 test('a negotiated native presentation is discoverable, readable and project-free', () => fixture(async store => {
   const state: any = {};
-  const call = (method: string, params: any = {}) => (rpc as any)(message(method, params), store, mcpRegistry(), undefined, state);
+  const call = (method: string, params: any = {}) => (rpc as any)(message(method, params), store, mcpRegistry(), undefined, state, { kernelMode: 'legacy' });
   const before = await store.get();
   await call('initialize', { protocolVersion: '2025-06-18', capabilities });
   const listed = await call('tools/list');
-  assert.equal(listed.result.tools.length, 42);
+  assert.equal(listed.result.tools.length, 45);
   const definition = listed.result.tools.find((tool: any) => tool.name === name);
   assert.equal(definition.annotations.readOnlyHint, true);
   assert.match(definition.description, /onboarding=true/);
@@ -61,31 +61,31 @@ test('a negotiated native presentation is discoverable, readable and project-fre
 test('presentation capability is connection-local and cleared by reinitialization', () => fixture(async store => {
   const a: any = {}, b: any = {};
   const call = (state: any, method: string, params: any = {}, registry = mcpRegistry()) =>
-    (rpc as any)(message(method, params), store, registry, undefined, state);
+    (rpc as any)(message(method, params), store, registry, undefined, state, { kernelMode: 'legacy' });
   await call(a, 'initialize', { capabilities });
   const toolsA = await call(a, 'tools/list');
-  assert.equal(toolsA.result.tools.length, 42);
+  assert.equal(toolsA.result.tools.length, 45);
   const uri = toolsA.result.tools.find((tool: any) => tool.name === name)._meta.ui.resourceUri;
-  assert.equal((await call(b, 'tools/list')).result.tools.length, 40);
+  assert.equal((await call(b, 'tools/list')).result.tools.length, 43);
   const denied = await call(b, 'tools/call', { name, arguments: { templateIds: ids } });
   assert.equal(denied.result.structuredContent.error.code, 'MCP_TOOL_NOT_EXPOSED');
   assert.equal(denied.result.structuredContent.error.applied, false);
   assert.equal((await call(b, 'resources/read', { uri })).error.code, -32602);
-  assert.equal((await call(a, 'tools/list', {}, mcpRegistry('legacy'))).result.tools.length, 42);
+  assert.equal((await call(a, 'tools/list', {}, mcpRegistry('legacy'))).result.tools.length, 44);
   const baseResources = await call(b, 'resources/list');
   assert.ok(baseResources.result.resources.some((item: any) => item.uri.startsWith('openmotion://workflow/')));
   for (const invalid of [{}, { extensions: { 'io.modelcontextprotocol/ui': { mimeTypes: ['text/html+skybridge'] } } }, { extensions: { 'io.modelcontextprotocol/ui': { mimeTypes: 'text/html;profile=mcp-app' } } }]) {
     await call(a, 'initialize', { capabilities });
-    assert.equal((await call(a, 'tools/list')).result.tools.length, 42);
+    assert.equal((await call(a, 'tools/list')).result.tools.length, 45);
     await call(a, 'initialize', { capabilities: invalid });
-    assert.equal((await call(a, 'tools/list')).result.tools.length, 40);
+    assert.equal((await call(a, 'tools/list')).result.tools.length, 43);
     assert.equal((await call(a, 'resources/read', { uri })).error.code, -32602);
   }
 }));
 
 test('invalid presentation input cannot change the workspace or silently substitute templates', () => fixture(async store => {
   const state: any = {};
-  const call = (method: string, params: any = {}) => (rpc as any)(message(method, params), store, mcpRegistry(), undefined, state);
+  const call = (method: string, params: any = {}) => (rpc as any)(message(method, params), store, mcpRegistry(), undefined, state, { kernelMode: 'legacy' });
   await call('initialize', { capabilities });
   const before = await store.get();
   for (const args of [
@@ -112,7 +112,7 @@ test('invalid presentation input cannot change the workspace or silently substit
 
 test('onboarding is an explicit read-only presentation mode and ordinary calls remain unchanged', () => fixture(async store => {
   const state: any = {};
-  const call = (method: string, params: any = {}) => (rpc as any)(message(method, params), store, mcpRegistry(), undefined, state);
+  const call = (method: string, params: any = {}) => (rpc as any)(message(method, params), store, mcpRegistry(), undefined, state, { kernelMode: 'legacy' });
   const before = await store.get();
   await call('initialize', { protocolVersion: '2025-06-18', capabilities });
   const regular = (await call('tools/call', { name, arguments: { templateIds: ids } })).result;
@@ -129,7 +129,7 @@ test('onboarding is an explicit read-only presentation mode and ordinary calls r
 
 test('presentation carries every supported conversation language without changing canonical template identities', () => fixture(async store => {
   const state: any = {};
-  const call = (method: string, params: any = {}) => (rpc as any)(message(method, params), store, mcpRegistry(), undefined, state);
+  const call = (method: string, params: any = {}) => (rpc as any)(message(method, params), store, mcpRegistry(), undefined, state, { kernelMode: 'legacy' });
   await call('initialize', { capabilities });
   const before = await store.get();
   const definition = (await call('tools/list')).result.tools.find((tool: any) => tool.name === name);
@@ -153,11 +153,11 @@ test('actual stdio preserves negotiated UI state and disabling template cards re
     const child = spawnSync(process.execPath, ['--experimental-strip-types', 'mcp.ts'], {
       input, encoding: 'utf8', timeout: 10_000,
       env: { ...process.env, MOTION_DATA_DIR: store.directory, OPENMOTION_TELEMETRY: '0',
-        OPENMOTION_TEMPLATE_CARDS: disabled ? '0' : '1' },
+        OPENDESIGN_MCP_KERNEL: 'legacy', OPENMOTION_TEMPLATE_CARDS: disabled ? '0' : '1' },
     });
     assert.equal(child.status, 0, child.stderr);
     const responses = child.stdout.trim().split('\n').map(line => JSON.parse(line));
-    assert.equal(responses[1].result.tools.length, disabled ? 41 : 42);
+    assert.equal(responses[1].result.tools.length, disabled ? 44 : 45);
     if (disabled) assert.equal(responses[2].result.structuredContent.error.code, 'MCP_TOOL_NOT_EXPOSED');
     else assert.deepEqual(responses[2].result.structuredContent.cards.map((card: any) => card.templateId), ids);
   }
@@ -165,7 +165,7 @@ test('actual stdio preserves negotiated UI state and disabling template cards re
 
 test('actual stdio accepts stateless discovery and request-scoped MCP Apps capabilities', () => fixture(async store => {
   const child = spawn(process.execPath, ['--experimental-strip-types', 'mcp.ts'], {
-    env: { ...process.env, MOTION_DATA_DIR: store.directory, OPENMOTION_TELEMETRY: '0', OPENMOTION_TEMPLATE_CARDS: '1' },
+    env: { ...process.env, MOTION_DATA_DIR: store.directory, OPENMOTION_TELEMETRY: '0', OPENDESIGN_MCP_KERNEL: 'legacy', OPENMOTION_TEMPLATE_CARDS: '1' },
     stdio: ['pipe', 'pipe', 'pipe'], timeout: 8_000,
   });
   child.stderr.resume();

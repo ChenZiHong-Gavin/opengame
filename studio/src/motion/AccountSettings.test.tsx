@@ -5,10 +5,11 @@ import { afterEach, expect, it, vi } from 'vitest';
 import type { AccountSummary } from '../../../shared/provider-directory';
 import { I18nProvider, type Locale } from '../i18n/I18n';
 import { AccountSettings, fetchAccountSummary } from './AccountSettings';
-import { setPendingAttribution } from './entitlementAttribution';
+import { clearActiveTemplateAttribution, readActiveTemplateAttribution, rememberActiveTemplateAttribution, setPendingAttribution } from './entitlementAttribution';
 import { GITHUB_REPOSITORY } from './githubRepository';
 import { notifyProvidersChanged } from './useProviderDirectory';
 import { trackMotion } from './tracking';
+import { peekUpgradeIntent, resetUpgradeIntent } from './upgradeIntent';
 
 const hooks = vi.hoisted(() => ({ account: undefined as unknown, request: vi.fn() }));
 vi.mock('./gatewayClient', () => ({ gatewayRequest: hooks.request }));
@@ -275,6 +276,30 @@ it('starts login from the signed-out subscription offer and switches to upgrade 
   expect(actions(upgrade)).toEqual(['Upgrade to Plus']);
 });
 
+it('remembers the upgrade when an Agent media request opened the page signed out, and not for a plain sign-in', async () => {
+  const originalUrl = window.location.href;
+  try {
+    resetUpgradeIntent();
+    window.history.replaceState(null, '', '/settings/providers?provider=account&entry_from=agent_media_signed_out');
+    let page = await open({ state: 'signed-out' }, 'en', 'subscription');
+    hooks.account = { state: 'authorizing', authorizationUrl: activation };
+    await act(async () => button(page.querySelector<HTMLElement>('[data-guide="sign-in"]')!, 'Sign in now')!.click());
+    const login = hooks.request.mock.calls.find(call => call[0] === 'settings/account/login')!;
+    // The plans dialog later opens under the Agent media hook with the sign-in's own entry id.
+    expect(peekUpgradeIntent()).toMatchObject({ reason: 'agent_media_sign_in', attribution: { hookId: 'agent_media_gate', entryId: (login[2] as { entryId: string }).entryId } });
+
+    act(() => root!.unmount()); document.body.innerHTML = ''; resetUpgradeIntent();
+    window.history.replaceState(null, '', '/settings/account');
+    page = await open({ state: 'signed-out' }, 'en', 'subscription');
+    hooks.account = { state: 'authorizing', authorizationUrl: activation };
+    await act(async () => button(page.querySelector<HTMLElement>('[data-guide="sign-in"]')!, 'Sign in now')!.click());
+    expect(peekUpgradeIntent()).toBeNull();
+  } finally {
+    window.history.replaceState(null, '', originalUrl);
+    resetUpgradeIntent();
+  }
+});
+
 it.each(['account', 'subscription'] as const)('shows the localized seven-day upgrade offer on the %s page', async section => {
   const page = await open({ state: 'signed-in', plan: 'free' }, 'zh-CN', section);
   const guide = page.querySelector<HTMLElement>('[data-guide="upgrade"]')!;
@@ -406,4 +431,34 @@ it('coalesces simultaneous cold-start settings/account reads without caching set
   expect(await afterBilling).toEqual(freshAccount);
   resolveStale(initialAccount);
   await stalePending;
+});
+
+it('clears remembered template attribution on sign-out and cross-account identity switches while preserving guest-to-sign-in attribution', async () => {
+  try {
+    // 1) Guest browses a template, then signs in -> remembered template survives into post-sign-in upgrade
+    const guestPage = await open({ state: 'signed-out' }, 'en', 'account');
+    rememberActiveTemplateAttribution({ gameId: 'gold-miner' });
+    hooks.account = { state: 'signed-in', user: { email: 'alice@example.test' }, plan: 'free', consoleUrl: 'https://open-design.ai/cloud' };
+    await act(async () => window.dispatchEvent(new Event('motion:account-changed')));
+    expect(readActiveTemplateAttribution()).toEqual({ gameId: 'gold-miner' });
+
+    // 2) Signed-in Alice signs out -> remembered template is cleared immediately
+    hooks.request.mockImplementation(async (route: string) => (
+      route === 'settings/account/logout'
+        ? { state: 'signed-out', consoleUrl: 'https://open-design.ai/cloud' }
+        : hooks.account
+    ));
+    await act(async () => button(guestPage, 'Sign out')!.click());
+    expect(readActiveTemplateAttribution()).toBeNull();
+
+    // 3) Signed-in Alice switches directly to Bob (e.g., refreshed from another tab) -> cleared
+    act(() => root!.unmount()); document.body.innerHTML = '';
+    await open({ state: 'signed-in', user: { email: 'alice@example.test' }, plan: 'free' }, 'en', 'account');
+    rememberActiveTemplateAttribution({ templateId: 'kinetic-intro-01' });
+    hooks.account = { state: 'signed-in', user: { email: 'bob@example.test' }, plan: 'go', consoleUrl: 'https://open-design.ai/cloud' };
+    await act(async () => window.dispatchEvent(new Event('motion:account-changed')));
+    expect(readActiveTemplateAttribution()).toBeNull();
+  } finally {
+    clearActiveTemplateAttribution();
+  }
 });

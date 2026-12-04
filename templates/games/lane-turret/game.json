@@ -23,5 +23,151 @@
       "controls": "左右拖动瞄准，拾取卡片后三选一升级"
     }
   },
-  "orientation": "portrait"
+  "orientation": "portrait",
+  "remix": {
+    "skins": [
+      {
+        "id": "original",
+        "name": "Starport",
+        "thumb": "themes/original.webp",
+        "hero": "assets/02.webp",
+        "heroes": [
+          {
+            "id": "h0",
+            "name": "Flame cannon",
+            "src": "heroes/h0.webp"
+          },
+          {
+            "id": "h1",
+            "name": "Laser turret",
+            "src": "heroes/h1.webp"
+          }
+        ]
+      },
+      {
+        "id": "navy",
+        "name": "Naval battle",
+        "thumb": "themes/navy.webp",
+        "hero": "skins/navy/assets/02.webp",
+        "heroes": [
+          {
+            "id": "h0",
+            "name": "Flame cannon",
+            "src": "heroes/h0.webp"
+          },
+          {
+            "id": "h1",
+            "name": "Laser turret",
+            "src": "heroes/h1.webp"
+          }
+        ]
+      },
+      {
+        "id": "garden",
+        "name": "Garden",
+        "thumb": "themes/garden.webp",
+        "hero": "skins/garden/assets/02.webp",
+        "heroes": [
+          {
+            "id": "h0",
+            "name": "Flame cannon",
+            "src": "heroes/h0.webp"
+          },
+          {
+            "id": "h1",
+            "name": "Laser turret",
+            "src": "heroes/h1.webp"
+          }
+        ]
+      },
+      {
+        "id": "castle",
+        "name": "Castle",
+        "thumb": "themes/castle.webp",
+        "hero": "skins/castle/assets/02.webp",
+        "heroes": [
+          {
+            "id": "h0",
+            "name": "Flame cannon",
+            "src": "heroes/h0.webp"
+          },
+          {
+            "id": "h1",
+            "name": "Laser turret",
+            "src": "heroes/h1.webp"
+          }
+        ]
+      }
+    ],
+    "params": [
+      {
+        "id": "lives",
+        "label": "Lives",
+        "unit": "",
+        "min": 1,
+        "max": 15,
+        "step": 1,
+        "default": 7
+      },
+      {
+        "id": "fire",
+        "label": "Fire rate",
+        "unit": "×",
+        "min": 0.5,
+        "max": 3,
+        "step": 0.1,
+        "default": 1
+      },
+      {
+        "id": "enemy",
+        "label": "Enemy speed",
+        "unit": "×",
+        "min": 0.5,
+        "max": 2,
+        "step": 0.1,
+        "default": 1
+      },
+      {
+        "id": "spawn",
+        "label": "Enemy rate",
+        "unit": "×",
+        "min": 0.5,
+        "max": 2,
+        "step": 0.1,
+        "default": 1
+      }
+    ],
+    "heroAsset": "02",
+    "heroNoun": "turret",
+    "heroAi": {
+      "enabled": true,
+      "view": "front",
+      "subject": "object"
+    },
+    "themeAi": {
+      "enabled": true,
+      "parts": [
+        {
+          "asset": "00",
+          "role": "scene",
+          "file": "assets/00.webp",
+          "width": 192,
+          "height": 192,
+          "fit": "cover",
+          "view": "top-down",
+          "describe": "A seamless square tile for the field enemies march down, seen from directly above; it repeats in both directions, so all four edges must continue each other"
+        },
+        {
+          "asset": "02",
+          "role": "hero",
+          "file": "assets/02.webp",
+          "width": 192,
+          "height": 192,
+          "view": "front",
+          "subject": "object",
+          "describe": "The defense turret the player slides along the bottom, barrels pointing up"
+        }
+      ]
+    }
+  }
 }

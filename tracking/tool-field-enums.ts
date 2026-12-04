@@ -1,11 +1,11 @@
 import { templateEntries } from '../shared/template-attribution.ts';
 
 const legacyAssetActions = ['list', 'get', 'import', 'update', 'generate', 'jobs', 'status', 'cancel', 'retry_save', 'resume', 'import_to_project'] as const;
-export const assetActions = [...legacyAssetActions, 'read', 'brand_kit', 'transcript', 'scenario', 'batch', 'trigger', 'web_publish'] as const;
+export const assetActions = [...legacyAssetActions, 'read', 'wait_all', 'brand_kit', 'transcript', 'scenario', 'batch', 'trigger', 'web_publish'] as const;
 export const actionSets = {
   openmotion_capability_discover: ['list', 'describe', 'quote', 'providers', 'models'],
   openmotion_capability_run: ['run'],
-  openmotion_job_manage: ['list', 'status', 'cancel', 'retry_save', 'resume'],
+  openmotion_job_manage: ['list', 'status', 'wait_all', 'cancel', 'retry_save', 'resume'],
   openmotion_asset_manage: ['list', 'get', 'read', 'import', 'update', 'import_to_project', 'brand_kit', 'present_asset', 'browse_models', 'search_models', 'acquire_model'],
   openmotion_game_trailer: ['start', 'status'],
   openmotion_game_tune: ['get', 'apply_draft', 'propose_presets', 'commit', 'reset'],
@@ -26,13 +26,13 @@ export const actionSets = {
   opendesign_catalog: ['list', 'search', 'get'],
   opendesign_project_read: ['list', 'get', 'versions'],
   opendesign_asset_read: ['list', 'get', 'read', 'brand_kit_list', 'brand_kit_get'],
-  opendesign_verify: ['validate', 'playtest', 'simulate', 'lint', 'info', 'check'],
+  opendesign_verify: ['validate', 'playtest', 'simulate', 'compliance', 'lint', 'info', 'check', 'verify'],
   opendesign_project_write: ['create', 'update_meta', 'set_status', 'duplicate', 'archive', 'restore', 'restore_version'],
   opendesign_file_write: ['write', 'import_asset'],
   opendesign_asset_write: ['import', 'update', 'acquire_catalog', 'brand_kit_write'],
   opendesign_studio_action: ['capture_cover', 'trailer', 'tune', 'comments', 'export', 'import', 'open_in', 'canvas', 'captions', 'work_round', 'archive'],
   opendesign_capability_run: ['run'],
-  opendesign_job_read: ['list', 'status'],
+  opendesign_job_read: ['list', 'status', 'wait_all'],
   opendesign_job_write: ['cancel', 'retry_save', 'resume'],
   opendesign_publish: ['publish', 'deploy', 'deploy_status', 'unpublish', 'list', 'status', 'set_appid', 'confirm', 'confirm_upload', 'ip_check', 'preview', 'upload'],
 } as const;
@@ -87,7 +87,7 @@ export const mediaGenerationRejectionReasons = [
   'STUDIO_NOT_OPEN', 'NATIVE_RUNTIME_MISSING', 'WORKSPACE_LOCK_TIMEOUT',
   'CAPABILITY_NOT_FOUND', 'CAPABILITY_COMING_SOON', 'CAPABILITY_DEPRECATED', 'CAPABILITY_CHANNEL_DISABLED',
   'CAPABILITY_UNAVAILABLE', 'CAPABILITY_MODEL_INCOMPATIBLE',
-  'ACCOUNT_SIGNED_OUT', 'ACCOUNT_NOT_ENTITLED', 'KEY_REJECTED', 'PROVIDER_NOT_CONFIGURED', 'MODEL_UNAVAILABLE',
+  'ACCOUNT_SIGNED_OUT', 'ACCOUNT_NOT_ENTITLED', 'PAID_GENERATION_FORBIDDEN', 'KEY_REJECTED', 'PROVIDER_NOT_CONFIGURED', 'MODEL_UNAVAILABLE',
   'CODEX_CIRCUIT_OPEN',
   'CONFIG_CHANGED', 'OPTIONS_INVALID', 'REFERENCE_UNSUPPORTED', 'REFERENCE_LIMIT_EXCEEDED',
   'REFERENCE_TOO_LARGE', 'REFERENCE_INVALID_FORMAT', 'REFERENCE_UNREADABLE', 'REFERENCE_CONFLICT',
@@ -123,6 +123,17 @@ export const mediaGenerationUpstreamErrorCodes = [
   'cancelled', 'internal_error', 'service_unavailable', 'other',
 ] as const;
 export type MediaGenerationUpstreamErrorCode = typeof mediaGenerationUpstreamErrorCodes[number];
+export const mediaGenerationInvalidParams = [
+  'model', 'prompt', 'images', 'ratio', 'aspect_ratio', 'duration',
+  'resolution', 'generate_audio', 'size', 'output', 'quality',
+  'background', 'voice', 'music_length_ms', 'duration_seconds',
+  'loop', 'prompt_influence', 'text',
+] as const;
+export type MediaGenerationInvalidParam = typeof mediaGenerationInvalidParams[number];
+export const mediaGenerationInvalidReasons = [
+  'model_unavailable', 'model_edits_unsupported',
+] as const;
+export type MediaGenerationInvalidReason = typeof mediaGenerationInvalidReasons[number];
 export const mediaGenerationErrorCodes = [
   'AUTH_REJECTED', 'PLAN_NOT_ENTITLED', 'BALANCE_LOW', 'RATE_LIMITED', 'INVALID_REQUEST',
   'CONTENT_BLOCKED', 'UPSTREAM_5XX', 'NETWORK_ERROR', 'UPLOAD_FAILED', 'EMPTY_OUTPUT',
@@ -244,7 +255,7 @@ export const invalidFields = [
   'expectedRevisions', 'expectedTitle', 'expectedVersionId', 'exportJobId', 'file', 'file.length',
   'file.offset', 'file.path', 'files', 'files[]', 'files[].content', 'files[].path', 'generation',
   'includeVideo', 'items', 'items[]', 'items[].itemId', 'items[].licensePath', 'items[].name',
-  'items[].sourcePath', 'jobId', 'language', 'limit', 'modality', 'mode', 'model', 'name', 'namingLanguage',
+  'items[].sourcePath', 'jobId', 'jobIds', 'jobIds[]', 'waitMs', 'language', 'limit', 'modality', 'mode', 'model', 'name', 'namingLanguage',
   'offset', 'onboarding', 'parameters', 'parentVersionId', 'presentation', 'projectId', 'projectIds',
   'projectIds[]', 'projectType', 'prompt', 'provider', 'query', 'referenceAsset', 'referenceUrl',
   'referenceVideoId', 'references', 'references[]', 'references[].assetId', 'references[].versionId', 'refresh',
@@ -300,19 +311,24 @@ export const invalidFields = [
   'scenario.activeOnly', 'scenario.includeStandaloneHtml', 'scenario.includeMotionSource',
   // Game tool input fields (kept in sync with shared/game-tools.ts via unit test)
   'multiplayer', 'genre', 'style', 'setting', 'orientation', 'playableAd',
+  'deletePaths', 'deletePaths[]', 'replaceAll',
   'description', 'controls', 'cover', 'i18n', 'room', 'delayMs', 'waitForReadyMs',
   'actions', 'actions[]', 'actions[].type', 'actions[].key', 'actions[].event', 'actions[].x', 'actions[].y',
   'actions[].selector', 'actions[].button', 'actions[].ms', 'actions[].label', 'actions[].count',
-  'actions[].intervalMs', 'actions[].action',
+  'actions[].intervalMs', 'actions[].repeat', 'actions[].action',
   'clients', 'durationMs', 'movementThreshold', 'expectedPhase',
   'scripts', 'scripts[]', 'scripts[][]',
   'scripts[][].type', 'scripts[][].key', 'scripts[][].event', 'scripts[][].x', 'scripts[][].y',
   'scripts[][].selector', 'scripts[][].button', 'scripts[][].ms', 'scripts[][].label', 'scripts[][].count',
-  'scripts[][].intervalMs', 'scripts[][].action',
+  'scripts[][].intervalMs', 'scripts[][].repeat', 'scripts[][].action',
   'scripts[][].fromTick', 'scripts[][].toTick',
   'players', 'maxTicks', 'appid', 'step', 'version', 'desc', 'confirmMissing', 'present',
+  'view', 'type', 'gamePlatform', 'region', 'topicId', 'tags', 'tags[]', 'since', 'until', 'days',
+  'filters', 'filters.view', 'filters.type', 'filters.gamePlatform', 'filters.region', 'filters.topicId',
+  'filters.tags', 'filters.tags[]', 'filters.since', 'filters.until', 'filters.days',
   'patch', 'focusIds', 'focusIds[]', 'presets', 'presetId', 'note',
   'containerAudit', 'audioAudit', 'personaAudit',
+  'chinaStore', 'triage', 'includeTemplates', 'sourceGameId', 'includeMarkdown',
   'skillId',
   // OpenDesign Kernel v2 input fields (kept in sync with shared/opendesign-kernel-tools.ts via unit test)
   'studio', 'kind', 'verifier', 'surface', 'kitId', 'catalogId', 'dimension', 'command', 'length',
@@ -322,7 +338,12 @@ export const invalidFields = [
   'params.actions[]', 'params.actions[].type', 'params.actions[].key', 'params.actions[].event',
   'params.actions[].x', 'params.actions[].y', 'params.actions[].selector', 'params.actions[].button',
   'params.actions[].ms', 'params.actions[].label', 'params.actions[].count', 'params.actions[].intervalMs',
-  'params.actions[].action',
+  'params.actions[].repeat', 'params.actions[].action',
+  // Design verify input fields (kept in sync with shared/design-tools.ts and shared/opendesign-kernel-tools.ts)
+  'viewports', 'viewports[]', 'viewports[].width', 'viewports[].height', 'viewports[].label',
+  'steps', 'steps[]', 'steps[].type', 'steps[].selector', 'steps[].value', 'steps[].ms',
+  'steps[].textContains', 'steps[].visible', 'steps[].minCount', 'steps[].viewport', 'steps[].label',
+  'checkExportedPptx', 'exportId',
 ] as const;
 
 export const toolErrorCodes = [
@@ -331,7 +352,7 @@ export const toolErrorCodes = [
   'GAME_NOT_FOUND', 'GAME_BROWSER_UNAVAILABLE', 'GAME_BROWSER_LAUNCH_FAILED', 'GAME_BROWSER_BUSY',
   'GAME_ROOT_NOT_FOUND', 'GAME_START_TIMEOUT', 'GAME_BLANK_SCREEN', 'GAME_ASSET_LOAD_FAILED',
   'GAME_NO_VISUAL_RESPONSE', 'GAME_NO_LOGIC_MODULE', 'GAME_LOGIC_RUNTIME_ERROR',
-  'GAME_SCRIPT_INVALID', 'GAME_VALIDATION_FAILED', 'GAME_EXPORT_INVALID',
+  'GAME_SCRIPT_INVALID', 'GAME_VALIDATION_FAILED', 'COMMUNITY_FEED_UNAVAILABLE', 'GAME_EXPORT_INVALID',
   'COMMENT_TARGET_NOT_FOUND', 'COMMENT_NOT_FOUND', 'COMMENT_CONFLICT', 'COMMENT_LIMIT', 'NOT_FOUND', 'UNSUPPORTED',
   'INVALID_ARGUMENT', 'VERSION_CONFLICT', 'PROJECT_NOT_BOUND', 'PROJECT_NOT_FOUND', 'PROJECT_SESSION_MISMATCH',
   'REQUEST_ID_CONFLICT', 'REQUEST_IN_PROGRESS', 'OPTIONS_INVALID', 'REQUEST_STATE_UNKNOWN', 'MCP_TOOL_NOT_EXPOSED', 'EXPORT_BUSY', 'EXPORT_NOT_FOUND',
@@ -351,6 +372,7 @@ export const toolErrorCodes = [
   'INVALID_VERIFIER', 'INVALID_CREATE_PARAMS', 'INVALID_COMMENT_PARAMS', 'DESTRUCTIVE_DELETE_NOT_ALLOWED',
   'UNKNOWN_STUDIO_ACTION', 'VERSIONING_NOT_SUPPORTED', 'UNSUPPORTED_OPERATION', 'UNSUPPORTED_FIELD',
   'INVALID_STEP', 'INVALID_APPID', 'INVALID_VERSION', 'INVALID_DESC', 'INVALID_REQUEST',
+  'GENERATION_TIMED_OUT', 'PAID_GENERATION_FORBIDDEN', 'APPROVAL_TIMED_OUT',
   'ABORTED', 'TOOL_FAILED',
 ] as const;
 

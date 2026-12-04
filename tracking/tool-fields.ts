@@ -11,6 +11,8 @@ import {
   mediaGenerationAccountPlans,
   mediaGenerationAspectRatios,
   mediaGenerationCancelPhases,
+  mediaGenerationInvalidParams,
+  mediaGenerationInvalidReasons,
   mediaGenerationResolutions,
   mediaGenerationUpstreamErrorCodes,
   mediaModalities,
@@ -26,6 +28,8 @@ import {
   type MediaGenerationErrorCategory,
   type MediaGenerationErrorCode,
   type MediaGenerationFailurePhase,
+  type MediaGenerationInvalidParam,
+  type MediaGenerationInvalidReason,
   type MediaGenerationResolution,
   type MediaGenerationRouteChannel,
   type MediaGenerationUpstreamErrorCode,
@@ -151,15 +155,44 @@ export function extractUpstreamErrorCode(error: unknown): MediaGenerationUpstrea
   return normalizeUpstreamErrorCode(record.upstreamCode);
 }
 
-function extractInvalidReason(error: unknown): string | undefined {
+const invalidParamSet: ReadonlySet<string> = new Set(mediaGenerationInvalidParams);
+const invalidReasonSet: ReadonlySet<string> = new Set(mediaGenerationInvalidReasons);
+
+export function normalizeInvalidParam(raw: unknown): MediaGenerationInvalidParam | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const normalized = raw.trim().toLowerCase();
+  if (!normalized) return undefined;
+  if (invalidParamSet.has(normalized)) return normalized as MediaGenerationInvalidParam;
+  const firstSegment = normalized.split('.')[0];
+  return firstSegment && invalidParamSet.has(firstSegment)
+    ? firstSegment as MediaGenerationInvalidParam
+    : undefined;
+}
+
+export function extractInvalidParam(error: unknown): MediaGenerationInvalidParam | undefined {
   if (!error || typeof error !== 'object') return undefined;
-  const direct = (error as { invalidReason?: unknown }).invalidReason;
-  if (typeof direct === 'string') return direct;
+  const direct = normalizeInvalidParam((error as { invalidParam?: unknown }).invalidParam);
+  if (direct) return direct;
   const wrapped = (error as { cause?: unknown }).cause;
-  if (wrapped && typeof wrapped === 'object' && typeof (wrapped as { invalidReason?: unknown }).invalidReason === 'string') {
-    return (wrapped as { invalidReason: string }).invalidReason;
-  }
-  return undefined;
+  return wrapped && typeof wrapped === 'object'
+    ? normalizeInvalidParam((wrapped as { invalidParam?: unknown }).invalidParam)
+    : undefined;
+}
+
+function normalizeInvalidReason(raw: unknown): MediaGenerationInvalidReason | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const normalized = raw.trim().toLowerCase();
+  return invalidReasonSet.has(normalized) ? normalized as MediaGenerationInvalidReason : undefined;
+}
+
+export function extractInvalidReason(error: unknown): MediaGenerationInvalidReason | undefined {
+  if (!error || typeof error !== 'object') return undefined;
+  const direct = normalizeInvalidReason((error as { invalidReason?: unknown }).invalidReason);
+  if (direct) return direct;
+  const wrapped = (error as { cause?: unknown }).cause;
+  return wrapped && typeof wrapped === 'object'
+    ? normalizeInvalidReason((wrapped as { invalidReason?: unknown }).invalidReason)
+    : undefined;
 }
 
 
@@ -210,6 +243,7 @@ export function resolveKernelToolStudioId(tool: string, input: unknown, result?:
   if (tool === 'opendesign_catalog') {
     if (args.kind === 'models_2d' || args.kind === 'models_3d') return 'media';
     if (args.kind === 'design_systems') return 'design';
+    if (args.kind === 'community') return 'game';
     if (args.kind === 'workflows' && typeof args.id === 'string') {
       const domain = args.id.split('/')[0];
       if (domain === 'video' || domain === 'production') return 'motion';
@@ -287,6 +321,7 @@ export function resolveCanonicalMcpToolName(rawTool: string, input: unknown, res
       return 'motion_show_template_recommendations';
     case 'opendesign_catalog': {
       if (kind === 'design_systems') return 'motion_design_catalog';
+      if (kind === 'community') return 'motion_game_community';
       if (kind === 'models_2d' || kind === 'models_3d') return 'motion_asset_manage';
       if (kind === 'templates') {
         if (studio === 'design') return 'motion_design_catalog';
@@ -316,10 +351,12 @@ export function resolveCanonicalMcpToolName(rawTool: string, input: unknown, res
     case 'opendesign_verify': {
       if (studio === 'game') {
         if (verifier === 'validate') return 'motion_game_validate';
+        if (verifier === 'compliance') return 'motion_game_compliance_audit';
         if (verifier === 'playtest') return 'motion_game_playtest';
         if (verifier === 'simulate') return 'motion_game_simulate';
       }
       if (studio === 'motion' && (verifier === 'lint' || verifier === 'info')) return 'motion_get_project';
+      if (studio === 'design' && verifier === 'verify') return 'motion_design_verify';
       if (studio === 'design' && verifier === 'check') return 'motion_design_project';
       return rawTool;
     }

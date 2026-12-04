@@ -11,7 +11,7 @@ import {
   type MediaStudio,
   type TechniqueStudio,
 } from '../../../shared/studio-catalog';
-import type { SuperAgentChatSummary } from '../../../shared/super-agent';
+import type { SuperAgentChatSummary, SuperAgentExternalTaskSummary } from '../../../shared/super-agent';
 import { BrandLogo } from '../../../packages/design-system/react/BrandLogo';
 import { brand } from '../../../packages/design-system/index.js';
 import { Menu, MenuItem, MenuSeparator } from '../components/ui/Menu';
@@ -22,7 +22,12 @@ import { RemixIcon } from '../icons/RemixIcons';
 import { preloadWorkspacePage } from '../router/lazyPages';
 import { prefetchStudioTarget } from '../router/routePrefetch';
 import { useOptionalAgentTasks } from '../super-agent/AgentTasksContext';
-import { ConversationRowContent } from '../super-agent/ConversationSidebar';
+import {
+  ConversationRowContent,
+  conversationTaskTooltip,
+  ExternalTaskRowContent,
+  externalTaskTooltip,
+} from '../super-agent/ConversationSidebar';
 import { getDesktopBridge, useDesktopChrome } from '../utils/platformHost';
 import { lazyWithChunkReload } from '../utils/chunkReload';
 import { ApplicationAccountMenu } from './ApplicationChrome';
@@ -158,28 +163,36 @@ function saveStudiosExpanded(expanded: boolean) {
 
 const SidebarTasksSection = memo(function SidebarTasksSection({
   conversations,
+  externalTasks,
   loading,
   activeTaskId,
+  activeGameId,
   onSelectChat,
+  onSelectExternalGame,
   onNewTask,
   onNotify,
   onPointerEnter,
   renameTask,
   togglePinTask,
   removeTask,
+  dismissExternalTask,
   prefetchTask,
   taskResultRead,
 }: {
   conversations: SuperAgentChatSummary[];
+  externalTasks: SuperAgentExternalTaskSummary[];
   loading: boolean;
   activeTaskId: string | null;
+  activeGameId: string | null;
   onSelectChat: (chatId: string) => void;
+  onSelectExternalGame?: (gameId: string) => void;
   onNewTask: () => void;
   onNotify?: (message: string, tone?: 'info' | 'error') => void;
   onPointerEnter: () => void;
   renameTask?: (id: string, title: string) => Promise<unknown>;
   togglePinTask?: (id: string, pinned: boolean) => Promise<unknown>;
   removeTask?: (id: string) => Promise<void>;
+  dismissExternalTask?: (studio: 'game', projectId: string) => Promise<void>;
   prefetchTask?: (id: string) => void;
   taskResultRead?: (item: SuperAgentChatSummary) => boolean;
 }) {
@@ -221,10 +234,76 @@ const SidebarTasksSection = memo(function SidebarTasksSection({
     }
   };
 
-  const { pinned, recent } = useMemo(() => ({
-    pinned: conversations.filter(item => item.pinned),
-    recent: conversations.filter(item => !item.pinned),
-  }), [conversations]);
+  const handleDismissExternal = async (item: SuperAgentExternalTaskSummary) => {
+    if (!dismissExternalTask) return;
+    try {
+      await dismissExternalTask(item.studio, item.projectId);
+      onNotify?.(t('Hidden from Tasks. Still available in Library.'), 'info');
+    } catch (error) {
+      onNotify?.(error instanceof Error ? error.message : t('Could not hide external game'), 'error');
+    }
+  };
+
+  const { pinned, recentEntries } = useMemo(() => {
+    const pinnedChats = conversations.filter(item => item.pinned);
+    const mergedRecent = [
+      ...conversations.filter(item => !item.pinned).map(chat => ({ kind: 'chat' as const, updatedAt: chat.updatedAt, chat })),
+      ...externalTasks.map(task => ({ kind: 'external' as const, updatedAt: task.updatedAt, task })),
+    ].sort((a, b) => b.updatedAt - a.updatedAt);
+    return { pinned: pinnedChats, recentEntries: mergedRecent };
+  }, [conversations, externalTasks]);
+
+  const renderExternalRow = (item: SuperAgentExternalTaskSummary) => {
+    const isActive = item.studio === 'game' && item.projectId === activeGameId;
+    const tip = externalTaskTooltip(item, t);
+    return (
+      <div key={item.id} className="om-sa-chat-row" data-external="true" data-active={isActive || undefined}>
+        <Tooltip label={tip.label} description={tip.description} side="right" delay={220}>
+          <Button
+            variant="plain"
+            type="button"
+            className="om-sa-chat-row-btn"
+            aria-current={isActive ? 'page' : undefined}
+            onClick={() => onSelectExternalGame?.(item.projectId)}
+          >
+            <ExternalTaskRowContent item={item} />
+          </Button>
+        </Tooltip>
+        {dismissExternalTask && (
+          <Menu
+            modal={false}
+            side="bottom"
+            align="end"
+            aria-label={t('External game actions')}
+            className="om-selection-panel om-menu-panel"
+            trigger={
+              <IconButton
+                variant="plain"
+                size="sm"
+                className="om-sa-chat-more"
+                aria-label={t('External game actions')}
+                icon={<RemixIcon name="more-2-line" size={14} />}
+              />
+            }
+          >
+            <MenuItem onClick={() => onSelectExternalGame?.(item.projectId)}>
+              <span className="om-menu-label">
+                <RemixIcon name="gamepad-line" size={15} />
+                {t('Open preview')}
+              </span>
+            </MenuItem>
+            <MenuSeparator />
+            <MenuItem onClick={() => void handleDismissExternal(item)}>
+              <span className="om-menu-label">
+                <RemixIcon name="eye-off-line" size={15} />
+                {t('Hide from Tasks')}
+              </span>
+            </MenuItem>
+          </Menu>
+        )}
+      </div>
+    );
+  };
 
   const renderTaskRow = (item: SuperAgentChatSummary) => {
     const isActive = item.id === activeTaskId;
@@ -266,22 +345,25 @@ const SidebarTasksSection = memo(function SidebarTasksSection({
       );
     }
 
+    const tip = conversationTaskTooltip(item, t);
     return (
       <div key={item.id} className="om-sa-chat-row" data-active={isActive || undefined}>
-        <Button
-          variant="plain"
-          type="button"
-          className="om-sa-chat-row-btn"
-          aria-current={isActive ? 'page' : undefined}
-          onPointerEnter={() => prefetchTask?.(item.id)}
-          onFocus={() => prefetchTask?.(item.id)}
-          onClick={() => onSelectChat(item.id)}
-        >
-          <ConversationRowContent
-            item={item}
-            resultRead={taskResultRead ? taskResultRead(item) : true}
-          />
-        </Button>
+        <Tooltip label={tip.label} description={tip.description} side="right" delay={220}>
+          <Button
+            variant="plain"
+            type="button"
+            className="om-sa-chat-row-btn"
+            aria-current={isActive ? 'page' : undefined}
+            onPointerEnter={() => prefetchTask?.(item.id)}
+            onFocus={() => prefetchTask?.(item.id)}
+            onClick={() => onSelectChat(item.id)}
+          >
+            <ConversationRowContent
+              item={item}
+              resultRead={taskResultRead ? taskResultRead(item) : true}
+            />
+          </Button>
+        </Tooltip>
         <Menu
           modal={false}
           side="bottom"
@@ -338,7 +420,7 @@ const SidebarTasksSection = memo(function SidebarTasksSection({
 
       <section className="om-sa-chat-group" aria-label={t('Tasks')}>
         <h2 className="om-sa-chat-group-title">{t('Tasks')}</h2>
-        {loading && !conversations.length ? (
+        {loading && !conversations.length && !externalTasks.length ? (
           <div className="om-sa-chat-skeletons" aria-hidden="true">
             {['76%', '62%', '84%', '54%', '70%', '66%'].map((width, index) => (
               <div key={index} className="om-sa-chat-skeleton-row">
@@ -347,12 +429,12 @@ const SidebarTasksSection = memo(function SidebarTasksSection({
               </div>
             ))}
           </div>
-        ) : !conversations.length ? (
+        ) : !conversations.length && !externalTasks.length ? (
           <p className="om-sa-chat-empty">
             {t('Start a new conversation to create sites, games, films, or media.')}
           </p>
         ) : (
-          recent.map(renderTaskRow)
+          recentEntries.map(entry => (entry.kind === 'chat' ? renderTaskRow(entry.chat) : renderExternalRow(entry.task)))
         )}
       </section>
     </div>
@@ -362,6 +444,7 @@ const SidebarTasksSection = memo(function SidebarTasksSection({
 export type AppNavigationProps = {
   currentPage: 'explore' | 'mcp' | 'agent' | null;
   activeChatId: string | null;
+  activeGameId?: string | null;
   destination: StudioDestination | null;
   soundTab?: SoundTabId | null;
   specialty: TechniqueStudio | null;
@@ -440,6 +523,7 @@ export function DesktopWindowControls({ floating = false }: { floating?: boolean
 export function AppSidebar({
   currentPage,
   activeChatId,
+  activeGameId = null,
   destination,
   soundTab,
   specialty,
@@ -471,10 +555,12 @@ export function AppSidebar({
   onNotify,
   onCollapse,
   onAfterNavigate,
+  showPricing = false,
   inDrawer = false,
 }: AppNavigationProps & {
   onCollapse: () => void;
   onAfterNavigate?: () => void;
+  showPricing?: boolean;
   inDrawer?: boolean;
 }) {
   const { t } = useI18n();
@@ -607,7 +693,11 @@ export function AppSidebar({
   }, [clearFlyoutTimers, openFlyoutNow]);
 
   const conversations = agentTasks?.conversations ?? [];
+  const externalTasks = agentTasks?.externalTasks ?? [];
   const tasksLoading = agentTasks?.loading ?? false;
+  const activeExternalMirrorId = activeGameId && externalTasks.some(item => item.projectId === activeGameId)
+    ? activeGameId
+    : null;
 
   const syncScrollFade = useCallback(() => {
     const el = scrollRef.current;
@@ -634,7 +724,7 @@ export function AppSidebar({
     const observer = new ResizeObserver(syncScrollFade);
     observer.observe(el);
     return () => observer.disconnect();
-  }, [conversations.length, studiosExpanded, tasksLoading, syncScrollFade]);
+  }, [conversations.length, externalTasks.length, studiosExpanded, tasksLoading, syncScrollFade]);
 
   useEffect(() => () => {
     clearFlyoutTimers();
@@ -729,17 +819,24 @@ export function AppSidebar({
     if (studio.id === 'design' && designActive) return true;
     if (studio.id === 'cinema' && cinemaActive) return true;
     if (studio.id === 'ads' && Boolean(scenarioActive)) return true;
+    if (studio.id === 'game' && activeExternalMirrorId) return false;
     return (studio.id === destination?.studio.id && !destination?.landing && !destination?.mediaTab) || studio.id === specialty?.id;
   };
 
   const isNewTaskActive = currentPage === 'agent' && !activeChatId && !settings && !assetsOpen;
 
-  const taskActionsRef = useRef({ onSelectChat, onNewTask, onNotify, onAfterNavigate, closeFlyoutNow });
-  taskActionsRef.current = { onSelectChat, onNewTask, onNotify, onAfterNavigate, closeFlyoutNow };
+  const taskActionsRef = useRef({ onSelectChat, onOpenGame, onNewTask, onNotify, onAfterNavigate, closeFlyoutNow });
+  taskActionsRef.current = { onSelectChat, onOpenGame, onNewTask, onNotify, onAfterNavigate, closeFlyoutNow };
   const handleSelectTask = useCallback((chatId: string) => {
     const actions = taskActionsRef.current;
     actions.closeFlyoutNow();
     actions.onSelectChat(chatId);
+    actions.onAfterNavigate?.();
+  }, []);
+  const handleSelectExternalGame = useCallback((gameId: string) => {
+    const actions = taskActionsRef.current;
+    actions.closeFlyoutNow();
+    actions.onOpenGame?.(gameId);
     actions.onAfterNavigate?.();
   }, []);
   const handleNewTaskFromList = useCallback(() => {
@@ -1277,21 +1374,25 @@ export function AppSidebar({
 
         <SidebarTasksSection
           conversations={conversations}
+          externalTasks={externalTasks}
           loading={tasksLoading}
           activeTaskId={currentPage === 'agent' ? activeChatId : null}
+          activeGameId={activeExternalMirrorId}
           onSelectChat={handleSelectTask}
+          onSelectExternalGame={handleSelectExternalGame}
           onNewTask={handleNewTaskFromList}
           onNotify={handleNotifyFromList}
           onPointerEnter={handleTasksPointerEnter}
           renameTask={agentTasks?.rename}
           togglePinTask={agentTasks?.togglePin}
           removeTask={agentTasks?.remove}
+          dismissExternalTask={agentTasks?.dismissExternalTask}
           prefetchTask={agentTasks?.prefetch}
           taskResultRead={agentTasks?.taskResultRead}
         />
       </div>
 
-      {currentPage !== 'agent' && (
+      {showPricing && (
         <div className="om-app-sidebar-upgrade" onPointerEnter={() => scheduleCloseFlyout(70)}>
           <PricingEntry trackingPage={trackingPage} layout="sidebar" />
         </div>
@@ -1322,6 +1423,7 @@ export function AppCollapsedTopBar({
   sidebarCollapsed = true,
   variant = 'bar',
   overDarkHero = false,
+  hidePricing = false,
   currentPage,
   onExpand,
   onNewTask,
@@ -1372,6 +1474,7 @@ export function AppCollapsedTopBar({
   sidebarCollapsed?: boolean;
   variant?: 'bar' | 'overlay';
   overDarkHero?: boolean;
+  hidePricing?: boolean;
   onExpand: () => void;
   pageTitle?: string;
 }) {
@@ -1458,7 +1561,7 @@ export function AppCollapsedTopBar({
               <GitHubLink />
             </div>
           )}
-          {currentPage !== 'agent' && <PricingEntry trackingPage={trackingPage} layout="sidebar" />}
+          {!hidePricing && currentPage !== 'agent' && <PricingEntry trackingPage={trackingPage} layout="sidebar" />}
           {sidebarCollapsed && (
             <ApplicationAccountMenu
               variant="header"

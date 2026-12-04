@@ -26,5 +26,55 @@
       "description": "旋转观察悬浮在空中的 3D 立体箭头方块阵，找准毫无遮挡的突破口逐个弹射清空，解压又烧脑。",
       "controls": "点击前方无阻挡的箭头方块即可沿方向弹出，单指拖动可 360° 旋转视角观察结构。"
     }
+  },
+  "remix": {
+    "skins": [
+      {
+        "id": "original",
+        "name": "Original version",
+        "thumb": "skins/original/thumb.png"
+      },
+      {
+        "id": "meme-doodle",
+        "name": "Quirky Doodle Cartoon",
+        "thumb": "skins/meme-doodle/thumb.png"
+      },
+      {
+        "id": "tactile-toy",
+        "name": "Tactile Puzzle Toy",
+        "thumb": "skins/tactile-toy/thumb.png"
+      },
+      {
+        "id": "hyper-cartoon",
+        "name": "Hyper-Casual Cartoon",
+        "thumb": "skins/hyper-cartoon/thumb.png"
+      },
+      {
+        "id": "cozy-handpainted",
+        "name": "Cozy Storybook",
+        "thumb": "skins/cozy-handpainted/thumb.png"
+      },
+      {
+        "id": "guochao-ink",
+        "name": "Guochao Ink Cultivation",
+        "thumb": "skins/guochao-ink/thumb.png"
+      },
+      {
+        "id": "spooky-toon",
+        "name": "Spooky Folklore Toon",
+        "thumb": "skins/spooky-toon/thumb.png"
+      },
+      {
+        "id": "wasteland-comic",
+        "name": "Wasteland Comic Action",
+        "thumb": "skins/wasteland-comic/thumb.png"
+      },
+      {
+        "id": "retro-pixel",
+        "name": "Retro Pixel Arcade",
+        "thumb": "skins/retro-pixel/thumb.png"
+      }
+    ],
+    "params": []
   }
 }

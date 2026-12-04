@@ -28,7 +28,8 @@ describe('editor language resources', () => {
 
   it('keeps the Explore play cue separate from the leaderboard label', () => {
     expect(translate('zh-CN', 'Play now', undefined, 'Explore game')).toBe('立刻试玩');
-    expect(translate('zh-CN', 'Play now')).toBe('试玩');
+    expect(translate('en', 'Play', undefined, 'game')).toBe('Play');
+    expect(translate('zh-CN', 'Play', undefined, 'game')).toBe('试玩');
   });
 
   it('keeps Studio navigation and handbook messages complete in each supported locale', () => {
@@ -152,13 +153,16 @@ describe('editor language resources', () => {
 });
 
 it('keeps Chinese additions interpolated and preserves fallback for unexposed advanced controls', () => {
+  const otherLocales = languages.filter(({ locale }) => locale !== 'zh-CN').map(({ locale }) => ({
+    locale,
+    additions: { ...errorUi[locale as keyof typeof errorUi], ...templateUi[locale as keyof typeof templateUi], ...settingsUi[locale as keyof typeof settingsUi], ...superAgentUi[locale as keyof typeof superAgentUi] } as Record<string, string>,
+  }));
   for (const [source, translated] of Object.entries(mvpMessages['zh-CN']!)) {
     expect(isKnownMessage(source)).toBe(true);
     expect(typeof translated).toBe('string');
     const values = Object.fromEntries([...source.matchAll(/\{(\w+)\}/g)].map(match => [match[1], 'sample']));
     expect(translate('zh-CN', source, values)).not.toMatch(/\{\w+\}/);
-    for (const { locale } of languages.filter(language => language.locale !== 'zh-CN')) {
-      const additions: Record<string, string> = { ...errorUi[locale as keyof typeof errorUi], ...templateUi[locale as keyof typeof templateUi], ...settingsUi[locale as keyof typeof settingsUi], ...superAgentUi[locale as keyof typeof superAgentUi] };
+    for (const { locale, additions } of otherLocales) {
       if (!additions[source] && !mvpMessages[locale]?.[source] && (locale === 'en' || !dictionaries[locale]?.[source])) expect(translate(locale, source, values)).toBe(translate('en', source, values));
     }
   }
@@ -251,14 +255,16 @@ it('localizes audited controls and history without translating authored names', 
   }
 });
 
-it('localizes the Visual novel game genre across all supported locales', () => {
+it('localizes game template filters across all supported locales', () => {
   expect(gameGenreLabels.story).toBe('Visual novel');
   expect(translate('en', gameGenreLabels.story)).toBe('Visual novel');
   expect(translate('zh-CN', gameGenreLabels.story)).toBe('视觉小说');
   expect(translate('ja', gameGenreLabels.story)).toBe('ビジュアルノベル');
+  expect(translate('en', 'Top earning')).toBe('Top earning');
+  expect(translate('zh-CN', 'Top earning')).toBe('TOP赚钱');
   for (const { locale } of languages.filter(language => language.locale !== 'en')) {
     const entries = gameStudioUi[locale as keyof typeof gameStudioUi] as Record<string, string>;
-    for (const label of Object.values(gameGenreLabels)) {
+    for (const label of [...Object.values(gameGenreLabels), 'Top earning']) {
       expect(entries[label]?.trim(), `${locale}: ${label}`).toBeTruthy();
       expect(translate(locale, label), `${locale}: ${label}`).toBe(entries[label]);
     }

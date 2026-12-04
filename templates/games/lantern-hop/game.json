@@ -23,5 +23,155 @@
       "controls": "空格 / ↑ / W / 点击 跳跃 · 按住跳更高 · 空中再按一次二段跳 · P / Esc 暂停 · R 重开"
     }
   },
-  "orientation": "landscape"
+  "orientation": "landscape",
+  "remix": {
+    "skins": [
+      {
+        "id": "original",
+        "name": "Lantern village",
+        "thumb": "themes/original.webp",
+        "hero": "assets/fox.webp",
+        "heroes": [
+          {
+            "id": "h0",
+            "name": "Scarf rabbit",
+            "src": "heroes/h0.webp"
+          },
+          {
+            "id": "h1",
+            "name": "Red panda",
+            "src": "heroes/h1.webp"
+          }
+        ]
+      },
+      {
+        "id": "xmas",
+        "name": "Christmas",
+        "thumb": "themes/xmas.webp",
+        "hero": "skins/xmas/assets/fox.webp",
+        "heroes": [
+          {
+            "id": "h0",
+            "name": "Scarf rabbit",
+            "src": "heroes/h0.webp"
+          },
+          {
+            "id": "h1",
+            "name": "Red panda",
+            "src": "heroes/h1.webp"
+          }
+        ]
+      },
+      {
+        "id": "space",
+        "name": "Outer space",
+        "thumb": "themes/space.webp",
+        "hero": "skins/space/assets/fox.webp",
+        "heroes": [
+          {
+            "id": "h0",
+            "name": "Scarf rabbit",
+            "src": "heroes/h0.webp"
+          },
+          {
+            "id": "h1",
+            "name": "Red panda",
+            "src": "heroes/h1.webp"
+          }
+        ]
+      },
+      {
+        "id": "sea",
+        "name": "Under the sea",
+        "thumb": "themes/sea.webp",
+        "hero": "skins/sea/assets/fox.webp",
+        "heroes": [
+          {
+            "id": "h0",
+            "name": "Scarf rabbit",
+            "src": "heroes/h0.webp"
+          },
+          {
+            "id": "h1",
+            "name": "Red panda",
+            "src": "heroes/h1.webp"
+          }
+        ]
+      }
+    ],
+    "params": [
+      {
+        "id": "speed",
+        "label": "Run speed",
+        "unit": "×",
+        "min": 0.5,
+        "max": 2,
+        "step": 0.1,
+        "default": 1
+      },
+      {
+        "id": "jump",
+        "label": "Jump power",
+        "unit": "×",
+        "min": 0.7,
+        "max": 1.5,
+        "step": 0.05,
+        "default": 1
+      },
+      {
+        "id": "gravity",
+        "label": "Gravity",
+        "unit": "×",
+        "min": 0.5,
+        "max": 1.5,
+        "step": 0.05,
+        "default": 1
+      },
+      {
+        "id": "gap",
+        "label": "Roof gaps",
+        "unit": "×",
+        "min": 0.6,
+        "max": 1.8,
+        "step": 0.1,
+        "default": 1
+      }
+    ],
+    "heroAsset": "fox",
+    "heroAi": {
+      "enabled": true
+    },
+    "themeAi": {
+      "enabled": true,
+      "parts": [
+        {
+          "asset": "village",
+          "role": "scene",
+          "file": "assets/village.webp",
+          "width": 800,
+          "height": 450,
+          "describe": "The far background behind the rooftops: a village skyline at night seen from the side under a big sky; it scrolls sideways, so its left and right edges should continue each other"
+        },
+        {
+          "asset": "rooftop",
+          "role": "prop",
+          "file": "assets/rooftop.webp",
+          "width": 360,
+          "height": 331,
+          "fit": "cover",
+          "view": "side",
+          "subject": "object",
+          "describe": "One tile of the rooftop the hero runs along, seen from the side: the roof surface along the top edge and the wall with small windows below it, filling the whole width so tiles placed side by side join without gaps"
+        },
+        {
+          "asset": "fox",
+          "role": "hero",
+          "file": "assets/fox.webp",
+          "width": 360,
+          "height": 263,
+          "describe": "A small animal hero that runs and double-jumps across rooftops"
+        }
+      ]
+    }
+  }
 }

@@ -447,16 +447,16 @@ test('openmotion-game prioritizes multimodal discovery, 3-view->3D slot, and man
   assert.match(gameStart.content, /\*\*Audio & BGM\*\*[\s\S]*game-audio\.md/);
   assert.match(gameStart.content, /BGM-only generation does not upgrade/);
 
-  // Shared gameAssetInstructions stays aligned with SKILL.md (read-only discovery first + mandatory sign-in/subscription handoff)
+  // Shared gameAssetInstructions stays aligned with Kernel v2 (read-only discovery first + mandatory sign-in/subscription handoff)
   assert.doesNotMatch(gameAssetInstructions, /Pure code-driven gameplay-first games.*without calling/);
-  assert.doesNotMatch(gameAssetInstructions, /do not call openmotion_open_preview/);
+  assert.doesNotMatch(gameAssetInstructions, /do not call (?:openmotion_open_preview|opendesign_present)/);
   assert.doesNotMatch(gameAssetInstructions, /build a playable code-placeholder prototype first/i);
   assert.doesNotMatch(gameAssetInstructions, /Pause in one turn with two clear choices/i);
   assert.match(gameAssetInstructions, /do not proactively offer or fall back to code-placeholder assets to bypass official multimodal generation/i);
   assert.match(gameAssetInstructions, /read-only live capability discovery first/);
   assert.match(gameAssetInstructions, /orthographic 3-view turnaround images into Image-to-3D/);
-  assert.match(gameAssetInstructions, /agent_media_signed_out.*MUST call openmotion_open_preview/);
-  assert.match(gameAssetInstructions, /agent_media_upgrade_free.*agent_media_upgrade_go.*MUST call openmotion_open_preview/);
+  assert.match(gameAssetInstructions, /agent_media_signed_out.*MUST call opendesign_present/);
+  assert.match(gameAssetInstructions, /agent_media_upgrade_free.*agent_media_upgrade_go.*MUST call opendesign_present/);
   assert.match(gameAssetInstructions, /requires subscribing to OpenDesign Plus/);
   assert.match(gameAssetInstructions, /looping BGM/);
 
@@ -492,15 +492,13 @@ test('openmotion-game prioritizes multimodal discovery, 3-view->3D slot, and man
   const discoverModalities = (capabilityDiscoverTool.inputSchema as { properties: { modality: { enum: string[] } } }).properties.modality.enum;
   assert.ok(!mediaUseModalities.includes('3d'), 'openmotion_media_use modality enum must not silently claim 3d support');
   assert.ok(discoverModalities.includes('3d'), 'openmotion_capability_discover modality enum must support 3d');
-  for (const [label, text] of [
-    ['openmotion-game/SKILL.md', gameStart.content],
-    ['shared/game-contract.ts#gameAssetInstructions', gameAssetInstructions],
-  ] as const) {
-    assert.match(text, /openmotion_capability_discover\([^)]*modality:\s*"3d"|openmotion_capability_discover\([^)]*modality="3d"/, `${label} must route 3D discovery via openmotion_capability_discover`);
-    assert.doesNotMatch(text, /openmotion_media_use\([^)]*modality\s*[:=]\s*["']3d["']/, `${label} must never pass modality "3d" to openmotion_media_use`);
-    assert.doesNotMatch(text, /\(\+\s*["']3d["']\s+on 3D briefs\)/, `${label} must not imply passing "3d" into openmotion_media_use`);
-    assert.doesNotMatch(text, /refreshAccount\s*[:=]\s*true/, `${label} must not reference nonexistent refreshAccount parameter on openmotion_media_use`);
-  }
+  assert.match(gameStart.content, /openmotion_capability_discover\([^)]*modality:\s*"3d"|openmotion_capability_discover\([^)]*modality="3d"/, 'openmotion-game/SKILL.md must route 3D discovery via openmotion_capability_discover');
+  assert.doesNotMatch(gameStart.content, /openmotion_media_use\([^)]*modality\s*[:=]\s*["']3d["']/, 'openmotion-game/SKILL.md must never pass modality "3d" to openmotion_media_use');
+  assert.doesNotMatch(gameStart.content, /\(\+\s*["']3d["']\s+on 3D briefs\)/, 'openmotion-game/SKILL.md must not imply passing "3d" into openmotion_media_use');
+  assert.doesNotMatch(gameStart.content, /refreshAccount\s*[:=]\s*true/, 'openmotion-game/SKILL.md must not reference nonexistent refreshAccount parameter on openmotion_media_use');
+  assert.match(gameAssetInstructions, /opendesign_discover\([^)]*target="capabilities",\s*modality="3d"/, 'shared/game-contract.ts#gameAssetInstructions must route 3D discovery via opendesign_discover(target="capabilities", modality="3d")');
+  assert.doesNotMatch(gameAssetInstructions, /openmotion_(?:game|media|assets|open|capability|present)/, 'shared/game-contract.ts#gameAssetInstructions must not emit legacy openmotion_* tool names');
+  assert.doesNotMatch(gameAssetInstructions, /openmotion:\/\//, 'shared/game-contract.ts#gameAssetInstructions must use opendesign:// workflow URIs');
 
   // Playable ad MRAID dual-gate invariant: execute the documented lifecycle snippet directly against a mock MRAID container.
   assert.match(playable.content, /mraidReady\s*&&\s*mraidViewable/);

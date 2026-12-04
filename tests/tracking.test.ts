@@ -7,13 +7,13 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { createTracker, deviceContext, validProperties } from '../tracking/core.ts';
-import { createNodeTracking, createPosthogSender, loadIdentity, parsePosthogEndpoint } from '../tracking/node.ts';
+import { createNodeTracking, createPosthogSender, createTracertSender, loadIdentity, parsePosthogEndpoint, parseTracertEndpoint, TRACERT_EVENT_BYTES } from '../tracking/node.ts';
 import { APP_COMMIT, normalizeAppCommit, resolveAppCommit, resolveFullAppCommit } from '../shared/build-info.ts';
-import { buildUnifiedAiGenerationEvent } from '../shared/session-trace-common.ts';
+import { buildUnifiedAiGenerationEvent, deliverSessionEventsInChunks, loadSessionTrackingContext } from '../shared/session-trace-common.ts';
 import { omEvents, studioEvents, superAgentFeedbackReasons } from '../tracking/events.ts';
 import { SUPER_AGENT_FEEDBACK_REASONS } from '../shared/super-agent.ts';
 import { assetActions, gameResultStatusIsLifecycle, gameToolFields, superAgentError, superAgentErrorAttribution, superAgentErrorCodes, superAgentErrorSignature, superAgentFailedStages, toolFailureFields, toolInputFields } from '../tracking/tool-fields.ts';
-import { closeTracking, createAppTracking, saveTrackingPreference, trackingError } from '../shared/tracking.ts';
+import { closeTracking, createAppTracking, resolvePosthogConfig, resolveTracertConfig, saveTrackingPreference, trackingError } from '../shared/tracking.ts';
 import { Phase1Service } from '../phase1.ts';
 import { cancelExport, renderNext, technicalCheckResult, trackExportTerminal } from '../server.ts';
 import { TaskLedger } from '../tracking/task-ledger.ts';
@@ -448,25 +448,43 @@ test('DO_NOT_TRACK creates no identity and sends nothing', () => fixture(async s
 }, false));
 
 test('default configuration reports without opt-in; saved opt-out covers runtimes, restart and re-enable', t => fixture(async store => {
-  const keys = ['OPENMOTION_TELEMETRY', 'DO_NOT_TRACK', 'OPENMOTION_POSTHOG_HOST', 'OPENMOTION_POSTHOG_KEY', 'OPENMOTION_TRACKING_ENV', 'OPENMOTION_TRACKING_TEST_RUN_ID'];
+  const keys = ['OPENMOTION_TELEMETRY', 'DO_NOT_TRACK', 'OPENMOTION_POSTHOG_HOST', 'OPENMOTION_POSTHOG_KEY', 'OPENMOTION_TRACERT_ENDPOINT', 'OPENMOTION_TRACERT_SPM_A', 'OPENMOTION_TRACKING_ENV', 'OPENMOTION_TRACKING_TEST_RUN_ID'];
   const before = Object.fromEntries(keys.map(key => [key, process.env[key]]));
   const bodies: any[] = [];
-  t.mock.method(globalThis, 'fetch', async (_url: any, init: RequestInit) => { bodies.push(JSON.parse(String(init.body))); return Response.json({ status: 'Ok' }); });
+  const tracertBodies: any[] = [];
+  t.mock.method(globalThis, 'fetch', async (url: any, init: RequestInit) => {
+    const parsed = JSON.parse(String(init.body));
+    if (String(url).includes('/t/events')) {
+      tracertBodies.push(parsed);
+      return Response.json({
+        schema_version: 1,
+        request_id: 'req-default',
+        results: parsed.batch.map((item: any, index: number) => ({ index, id: item.id, status: 'accepted' })),
+      });
+    }
+    bodies.push(parsed);
+    return Response.json({ status: 'Ok' });
+  });
   const runtimes: Awaited<ReturnType<typeof createAppTracking>>[] = [];
   try {
     for (const key of keys) delete process.env[key];
     process.env.OPENMOTION_TRACKING_ENV = 'test'; process.env.OPENMOTION_TRACKING_TEST_RUN_ID = crypto.randomUUID();
     const mcp = await createAppTracking(store.directory, 'mcp'), worker = await createAppTracking(store.directory, 'worker'); runtimes.push(mcp, worker);
     assert.equal(mcp.enabled(), true); assert.equal(worker.enabled(), true);
-    mcp.ingest(packet()); assert.equal(await mcp.flush(), 'accepted'); assert.equal(bodies.length, 1);
+    mcp.ingest(packet()); assert.equal(await mcp.flush(), 'accepted');
+    assert.equal(bodies.length, 1);
+    assert.equal(tracertBodies.length, 1);
     assert.equal(bodies[0].batch[0].properties.$geoip_disable, false);
+    assert.equal(tracertBodies[0].spmA, 3);
+    assert.equal(tracertBodies[0].batch[0].id, bodies[0].batch[0].uuid);
     const request = transport(store, { tracking: worker });
     mcp.ingest(packet()); worker.ingest(packet());
     const set = (enabled: unknown) => request('/motion-api/tracking/preferences', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ enabled }) });
     assert.equal((await set('false')).status, 400);
     assert.equal((await set(false)).status, 200);
     assert.equal(await mcp.flush(), 'disabled'); assert.equal(await worker.flush(), 'disabled');
-    assert.equal(mcp.pending(), 0); assert.equal(worker.pending(), 0); assert.equal(bodies.length, 1);
+    assert.equal(mcp.pending(), 0); assert.equal(worker.pending(), 0);
+    assert.equal(bodies.length, 1); assert.equal(tracertBodies.length, 1);
     const restarted = await createAppTracking(store.directory, 'mcp'); runtimes.push(restarted);
     assert.equal(restarted.enabled(), false); assert.equal(restarted.ingest(packet()), 'disabled');
     for (let cycle = 0; cycle < 2; cycle++) {
@@ -476,6 +494,7 @@ test('default configuration reports without opt-in; saved opt-out covers runtime
         assert.equal(await runtime.flush(), 'accepted');
       }
       assert.equal(bodies.length, 1 + (cycle + 1) * runtimes.length);
+      assert.equal(tracertBodies.length, 1 + (cycle + 1) * runtimes.length);
       assert.equal((await set(false)).status, 200);
       for (const runtime of runtimes) {
         assert.equal(runtime.ingest(packet()), 'disabled'); assert.equal(await runtime.flush(), 'disabled');
@@ -483,6 +502,7 @@ test('default configuration reports without opt-in; saved opt-out covers runtime
     }
     assert.equal((await set(true)).status, 200);
     assert.equal(new Set(bodies.flatMap(body => body.batch.map((event: any) => event.properties.installation_id))).size, 1);
+    assert.equal(new Set(tracertBodies.flatMap(body => body.batch.map((event: any) => event.identity.anonymous_id))).size, 1);
     assert.equal(restarted.enabled(), true);
     process.env.OPENMOTION_TELEMETRY = '0'; assert.equal(restarted.ingest(packet()), 'disabled');
     assert.equal((await set(true)).status, 403); delete process.env.OPENMOTION_TELEMETRY;
@@ -1323,12 +1343,22 @@ test('PostHog sender, createAppTracking, and session traces stamp validated 7-ch
   assert.equal(sent[1].batch[0].properties.app_version, '0.0.1');
   assert.equal(Object.hasOwn(sent[1].batch[0].properties, 'app_commit'), false);
 
-  // createAppTracking automatically stamps APP_COMMIT on live events
-  const keys = ['OPENMOTION_TELEMETRY', 'DO_NOT_TRACK', 'OPENMOTION_TRACKING_ENV', 'OPENMOTION_TRACKING_TEST_RUN_ID'];
+  // createAppTracking automatically stamps APP_COMMIT on live events for both PostHog and Tracert
+  const keys = ['OPENMOTION_TELEMETRY', 'DO_NOT_TRACK', 'OPENMOTION_POSTHOG_HOST', 'OPENMOTION_POSTHOG_KEY', 'OPENMOTION_TRACERT_ENDPOINT', 'OPENMOTION_TRACERT_SPM_A', 'OPENMOTION_TRACKING_ENV', 'OPENMOTION_TRACKING_TEST_RUN_ID'];
   const before = Object.fromEntries(keys.map(key => [key, process.env[key]]));
   const appBatches: any[] = [];
-  t.mock.method(globalThis, 'fetch', async (_url: any, init?: RequestInit) => {
-    appBatches.push(JSON.parse(String(init?.body)));
+  const tracertBatches: any[] = [];
+  t.mock.method(globalThis, 'fetch', async (url: any, init?: RequestInit) => {
+    const parsed = JSON.parse(String(init?.body));
+    if (String(url).includes('/t/events')) {
+      tracertBatches.push(parsed);
+      return Response.json({
+        schema_version: 1,
+        request_id: 'req-commit',
+        results: parsed.batch.map((item: any, index: number) => ({ index, id: item.id, status: 'accepted' })),
+      });
+    }
+    appBatches.push(parsed);
     return Response.json({ status: 'Ok' });
   });
   let tracking: Awaited<ReturnType<typeof createAppTracking>> | undefined;
@@ -1340,7 +1370,9 @@ test('PostHog sender, createAppTracking, and session traces stamp validated 7-ch
     tracking.ingest(packet());
     assert.equal(await tracking.flush(), 'accepted');
     assert.equal(appBatches.length, 1);
+    assert.equal(tracertBatches.length, 1);
     assert.equal(appBatches[0].batch[0].properties.app_commit, APP_COMMIT);
+    assert.equal(tracertBatches[0].batch[0].properties.app_commit, APP_COMMIT);
   } finally {
     tracking?.close();
     for (const key of keys) { if (before[key] === undefined) delete process.env[key]; else process.env[key] = before[key]; }
@@ -1549,3 +1581,306 @@ test('source_update_check_result and source_update_apply_result enforce closed e
   assert.equal(validProperties(omEvents, 'source_update_apply_result', { ...validApply, error_kind: 'EBUSY unlink node_modules' }), false);
   assert.equal(validProperties(omEvents, 'source_update_apply_result', { ...validApply, dirty_files: ['secret.txt'] }), false);
 });
+
+test('Tracert Collector v1 sender builds valid envelopes and honors collector receipt semantics', async () => {
+  const identity = { installation_id: crypto.randomUUID(), utm_source: 'github', created_at: new Date().toISOString() };
+  assert.throws(() => parseTracertEndpoint({ endpoint: 'http://example.com/t/events', spmA: 3, env: 'production' }), /INVALID_INGEST_ENDPOINT/);
+  assert.throws(() => parseTracertEndpoint({ endpoint: 'https://tracert-analytics.com/t/events', spmA: 0, env: 'production' }), /INVALID_SPMA/);
+  assert.equal(parseTracertEndpoint({ endpoint: 'https://tracert-analytics.com/t/events', spmA: '3', env: 'production' }).spmA, 3);
+  assert.equal(parseTracertEndpoint({ endpoint: 'https://tracert-analytics.com/t/events', spmA: 3, env: 'production' }).tracertEnv, 'prod');
+  assert.equal(parseTracertEndpoint({ endpoint: 'https://tracert-analytics.com/t/events', spmA: 3, env: 'development' }).tracertEnv, 'test');
+
+  const captured: Array<{ url: string; body: any }> = [];
+  const item = packet();
+  const sender = createTracertSender({
+    endpoint: 'https://tracert-analytics.com/t/events',
+    spmA: 3,
+    identity,
+    appVersion: '0.7.0',
+    appCommit: 'abcdef123456',
+    device: async () => ({ device_id: 'omd_' + 'a'.repeat(64), device_id_source: 'platform' }),
+    env: 'production',
+    fetch: async (url, init) => {
+      const body = JSON.parse(String(init?.body));
+      captured.push({ url: String(url), body });
+      return Response.json({
+        schema_version: 1,
+        request_id: 'req-1',
+        results: body.batch.map((ev: any, index: number) => ({ index, id: ev.id, status: 'accepted' })),
+      });
+    },
+  });
+
+  assert.equal(await sender([item], new AbortController().signal), 'accepted');
+  assert.equal(captured.length, 1);
+  assert.equal(captured[0]!.url, 'https://tracert-analytics.com/t/events');
+  assert.equal(captured[0]!.body.schema_version, 1);
+  assert.equal(captured[0]!.body.spmA, 3);
+  const envelope = captured[0]!.body.batch[0];
+  assert.equal(envelope.schema_version, 1);
+  assert.equal(envelope.type, 'capture');
+  assert.equal(envelope.id, item.event_id);
+  assert.equal(envelope.event, 'ui_click');
+  assert.equal(envelope.event_version, 1);
+  assert.equal(envelope.identity.anonymous_id, identity.installation_id);
+  assert.equal(envelope.identity.user_id, null);
+  assert.equal(envelope.identity.session_id, null);
+  assert.equal(envelope.identity.device_id, 'omd_' + 'a'.repeat(64));
+  assert.equal(envelope.context.environment, 'prod');
+  assert.equal(envelope.context.app_version, '0.7.0');
+  assert.equal(envelope.context.sdk.name, 'tracert-node');
+  assert.equal(envelope.properties.app_commit, 'abcdef1');
+  assert.equal(envelope.properties.installation_id, identity.installation_id);
+  assert.equal(Object.hasOwn(envelope.properties, '$insert_id'), false);
+  assert.equal(Object.hasOwn(envelope.properties, '$process_person_profile'), false);
+
+  const retrySender = createTracertSender({
+    endpoint: 'http://127.0.0.1:18088/t/events',
+    spmA: 3,
+    identity,
+    appVersion: '0.7.0',
+    env: 'test',
+    fetch: async () => Response.json({ schema_version: 1, request_id: 'req-2', results: [{ index: 0, id: item.event_id, status: 'retry' }] }),
+  });
+  assert.equal(await retrySender([item], new AbortController().signal), 'retry');
+
+  const rejectedSender = createTracertSender({
+    endpoint: 'http://127.0.0.1:18088/t/events',
+    spmA: 3,
+    identity,
+    appVersion: '0.7.0',
+    env: 'test',
+    fetch: async () => Response.json({ schema_version: 1, request_id: 'req-3', results: [{ index: 0, id: item.event_id, status: 'rejected' }] }),
+  });
+  assert.equal(await rejectedSender([item], new AbortController().signal), 'accepted');
+
+  const throttledSender = createTracertSender({
+    endpoint: 'http://127.0.0.1:18088/t/events',
+    spmA: 3,
+    identity,
+    appVersion: '0.7.0',
+    env: 'test',
+    fetch: async () => new Response('rate limited', { status: 429 }),
+  });
+  assert.equal(await throttledSender([item], new AbortController().signal), 'retry');
+
+  const badRequestSender = createTracertSender({
+    endpoint: 'http://127.0.0.1:18088/t/events',
+    spmA: 3,
+    identity,
+    appVersion: '0.7.0',
+    env: 'test',
+    fetch: async () => new Response('bad request', { status: 400 }),
+  });
+  assert.equal(await badRequestSender([item], new AbortController().signal), 'drop');
+});
+
+test('dual-write isolates custom collector overrides and keeps PostHog non-blocking when Tracert fails', async () => {
+  const cleanEnv = (overrides: Record<string, string | undefined>): NodeJS.ProcessEnv => ({
+    NODE_ENV: 'production',
+    ...overrides,
+  });
+
+  // Default: neither custom override -> both PostHog and Tracert active
+  const bothPosthog = resolvePosthogConfig(cleanEnv({}));
+  const bothTracert = resolveTracertConfig(cleanEnv({}));
+  assert(bothPosthog && bothPosthog.url.href === 'https://us.i.posthog.com/');
+  assert(bothTracert && bothTracert.url.href === 'https://tracert-analytics.com/t/events' && bothTracert.spmA === 3);
+
+  // Custom PostHog only -> Tracert disabled (no leak to live tracert-analytics.com)
+  const phOnlyEnv = cleanEnv({ OPENMOTION_POSTHOG_HOST: 'http://127.0.0.1:19999', OPENMOTION_POSTHOG_KEY: 'phc_local_test' });
+  assert(resolvePosthogConfig(phOnlyEnv)?.url.href === 'http://127.0.0.1:19999/');
+  assert.equal(resolveTracertConfig(phOnlyEnv), null);
+
+  // Custom Tracert only -> PostHog disabled (no leak to live us.i.posthog.com)
+  const trOnlyEnv = cleanEnv({ OPENMOTION_TRACERT_ENDPOINT: 'http://127.0.0.1:19998/t/events', OPENMOTION_TRACERT_SPM_A: '3' });
+  assert.equal(resolvePosthogConfig(trOnlyEnv), null);
+  assert.equal(resolveTracertConfig(trOnlyEnv)?.url.href, 'http://127.0.0.1:19998/t/events');
+
+  // Dual-write runtime: Tracert 503 never fails PostHog acceptance
+  const identity = { installation_id: crypto.randomUUID(), utm_source: null, created_at: new Date().toISOString() };
+  const calls: string[] = [];
+  const tracker = createNodeTracking({
+    registry: omEvents,
+    identity,
+    host: 'http://127.0.0.1:19999',
+    token: 'phc_local_test',
+    tracert: { endpoint: 'http://127.0.0.1:19998/t/events', spmA: 3 },
+    appVersion: '0.7.0',
+    env: 'test',
+    entrypoint: 'mcp',
+    enabled: true,
+    flushIntervalMs: 0,
+    fetch: async (url) => {
+      const target = String(url);
+      calls.push(target);
+      if (target.includes('/t/events')) return new Response('unavailable', { status: 503 });
+      return Response.json({ status: 'Ok' });
+    },
+  });
+  try {
+    assert.equal(tracker.ingest(packet()), 'queued');
+    assert.equal(await tracker.flush(), 'accepted');
+    assert.equal(calls.filter(u => u.includes('/batch/')).length, 1);
+    assert.equal(calls.filter(u => u.includes('/t/events')).length, 1);
+  } finally {
+    tracker.close();
+  }
+});
+
+test('session trace delivery dual-writes $ai_generation to PostHog and Tracert and compacts oversized Tracert envelopes', () => withTelemetryEnvUnlocked(() => fixture(async store => {
+  const testRunId = crypto.randomUUID();
+  const env: NodeJS.ProcessEnv = {
+    OPENMOTION_TRACKING_ENV: 'test',
+    OPENMOTION_TRACKING_TEST_RUN_ID: testRunId,
+    OPENMOTION_POSTHOG_HOST: 'http://127.0.0.1:19991',
+    OPENMOTION_POSTHOG_KEY: 'phc_session_test',
+    OPENMOTION_TRACERT_ENDPOINT: 'http://127.0.0.1:19992/t/events',
+    OPENMOTION_TRACERT_SPM_A: '3',
+  };
+  const ctx = await loadSessionTrackingContext(store.directory, env);
+  assert(ctx && ctx.endpoint.posthog && ctx.endpoint.tracert);
+
+  const oversizedQuery = 'q'.repeat(12_000);
+  const oversizedReply = 'r'.repeat(12_000);
+  const payload = buildUnifiedAiGenerationEvent({
+    endpoint: ctx.endpoint,
+    identity: ctx.identity,
+    device: ctx.device,
+    source: ctx.source,
+    hostContext: identifyHost({ name: 'codex' }),
+    traceSurface: 'external_mcp',
+    traceSource: 'codex_sqlite',
+    sessionNamespace: 'codex',
+    rawSessionId: 'thread-dual-write',
+    spanPrefix: 'codex',
+    turn: {
+      turn_index: 1,
+      turn_id: 'turn-dual-1',
+      started_at: '2026-12-02T10:00:00.000Z',
+      ended_at: '2026-12-02T10:00:03.000Z',
+      duration_ms: 3000,
+      model: 'gpt-5',
+      turn_status: 'completed',
+      user_query: oversizedQuery,
+      assistant_reply: oversizedReply,
+      tool_calls: Array.from({ length: 25 }, (_, i) => ({
+        seq: i + 1,
+        call_id: `call-${i}`,
+        category: 'openmotion_mcp' as const,
+        tool_name: 'motion_game_create',
+        status: 'success' as const,
+        input_summary: 'x'.repeat(400),
+        output_summary: 'y'.repeat(400),
+      })),
+      project_ids: [],
+      skills_activated: ['opengame'],
+      has_completed_export: false,
+      context_compacted_count: 0,
+    },
+    projectIds: [],
+    skillsActivated: ['opengame'],
+    hasCompletedExport: false,
+    sampleRate: 1,
+    sampleReason: 'full',
+  });
+
+  const posthogPayloads: any[] = [];
+  const tracertPayloads: any[] = [];
+  const result = await deliverSessionEventsInChunks(
+    store.directory,
+    ctx.endpoint,
+    [{ ordinal: 1, payload }],
+    {
+      allowInTest: true,
+      env,
+      fetch: async (url, init) => {
+        const parsed = JSON.parse(String(init?.body));
+        if (String(url).includes('/t/events')) {
+          tracertPayloads.push(parsed);
+          return Response.json({
+            schema_version: 1,
+            request_id: 'req-session',
+            results: parsed.batch.map((ev: any, index: number) => ({ index, id: ev.id, status: 'accepted' })),
+          });
+        }
+        posthogPayloads.push(parsed);
+        return Response.json({ status: 'Ok' });
+      },
+    },
+  );
+
+  assert.equal(result.status, 'accepted');
+  assert.equal(result.lastAcceptedOrdinal, 1);
+  assert.equal(posthogPayloads.length, 1);
+  assert.equal(tracertPayloads.length, 1);
+  assert.equal(tracertPayloads[0].spmA, 3);
+  const phEvent = posthogPayloads[0].batch[0];
+  const trEvent = tracertPayloads[0].batch[0];
+  assert.equal(trEvent.event, '$ai_generation');
+  assert.equal(trEvent.id, phEvent.uuid);
+  assert.equal(trEvent.identity.anonymous_id, ctx.identity.installation_id);
+  assert.equal(Object.hasOwn(trEvent.properties, '$insert_id'), false);
+  assert.equal(Object.hasOwn(trEvent.properties, '$process_person_profile'), false);
+  assert.equal(Object.hasOwn(trEvent.properties, 'distinct_id'), false);
+  assert(Buffer.byteLength(JSON.stringify(trEvent)) <= TRACERT_EVENT_BYTES);
+
+  // Mid-sized turn (5,000 chars, fits 16 KiB): PostHog preserves full 5,000 chars while Tracert enforces Collector v1's 4,096-code-point cap
+  const midQuery = 'm'.repeat(5_000);
+  const midPayload = buildUnifiedAiGenerationEvent({
+    endpoint: ctx.endpoint,
+    identity: ctx.identity,
+    device: ctx.device,
+    source: ctx.source,
+    hostContext: identifyHost({ name: 'codex' }),
+    traceSurface: 'external_mcp',
+    traceSource: 'codex_sqlite',
+    sessionNamespace: 'codex',
+    rawSessionId: 'thread-dual-write',
+    spanPrefix: 'codex',
+    turn: {
+      turn_index: 2,
+      turn_id: 'turn-dual-2',
+      started_at: '2026-12-02T10:01:00.000Z',
+      ended_at: '2026-12-02T10:01:01.000Z',
+      duration_ms: 1000,
+      model: 'gpt-5',
+      turn_status: 'completed',
+      user_query: midQuery,
+      assistant_reply: 'ok',
+      tool_calls: [],
+      project_ids: [],
+      skills_activated: [],
+      has_completed_export: false,
+      context_compacted_count: 0,
+    },
+    projectIds: [],
+    skillsActivated: [],
+    hasCompletedExport: false,
+    sampleRate: 1,
+    sampleReason: 'full',
+  });
+  const midPh: any[] = [];
+  const midTr: any[] = [];
+  const midRes = await deliverSessionEventsInChunks(store.directory, ctx.endpoint, [{ ordinal: 2, payload: midPayload }], {
+    allowInTest: true,
+    env,
+    fetch: async (url, init) => {
+      const parsed = JSON.parse(String(init?.body));
+      if (String(url).includes('/t/events')) {
+        midTr.push(parsed);
+        return Response.json({
+          schema_version: 1,
+          request_id: 'req-session-mid',
+          results: parsed.batch.map((ev: any, index: number) => ({ index, id: ev.id, status: 'accepted' })),
+        });
+      }
+      midPh.push(parsed);
+      return Response.json({ status: 'Ok' });
+    },
+  });
+  assert.equal(midRes.status, 'accepted');
+  assert.equal(midPh[0].batch[0].properties.$ai_input[0].content.length, 5_000);
+  assert.equal(midTr[0].batch[0].properties.$ai_input[0].content.length, 4_096);
+  assert(Buffer.byteLength(JSON.stringify(midTr[0].batch[0])) <= TRACERT_EVENT_BYTES);
+}, false)));

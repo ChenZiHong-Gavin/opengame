@@ -118,6 +118,11 @@
       "source": "lobe",
       "path": "packages/static-svg/icons/codex-color.svg"
     },
+    "codex-mark.svg": {
+      "source": "lobe",
+      "path": "packages/static-svg/icons/codex-color.svg",
+      "variant": "White tile removed for compact controls"
+    },
     "grok.svg": {
       "source": "lobe",
       "path": "packages/static-svg/icons/grok.svg"

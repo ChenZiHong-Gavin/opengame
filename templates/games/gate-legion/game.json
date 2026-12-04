@@ -23,5 +23,149 @@
       "controls": "左右拖动带领军团"
     }
   },
-  "orientation": "portrait"
+  "orientation": "portrait",
+  "remix": {
+    "skins": [
+      {
+        "id": "original",
+        "name": "Grassland legion",
+        "thumb": "themes/original.webp",
+        "hero": "assets/02.webp",
+        "heroes": [
+          {
+            "id": "h0",
+            "name": "Viking warrior",
+            "src": "heroes/h0.webp"
+          },
+          {
+            "id": "h1",
+            "name": "Elf archer",
+            "src": "heroes/h1.webp"
+          }
+        ]
+      },
+      {
+        "id": "robot",
+        "name": "Robot legion",
+        "thumb": "themes/robot.webp",
+        "hero": "skins/robot/assets/02.webp",
+        "heroes": [
+          {
+            "id": "h0",
+            "name": "Viking warrior",
+            "src": "heroes/h0.webp"
+          },
+          {
+            "id": "h1",
+            "name": "Elf archer",
+            "src": "heroes/h1.webp"
+          }
+        ]
+      },
+      {
+        "id": "pirate",
+        "name": "Pirate crew",
+        "thumb": "themes/pirate.webp",
+        "hero": "skins/pirate/assets/02.webp",
+        "heroes": [
+          {
+            "id": "h0",
+            "name": "Viking warrior",
+            "src": "heroes/h0.webp"
+          },
+          {
+            "id": "h1",
+            "name": "Elf archer",
+            "src": "heroes/h1.webp"
+          }
+        ]
+      },
+      {
+        "id": "ninja",
+        "name": "Ninja clan",
+        "thumb": "themes/ninja.webp",
+        "hero": "skins/ninja/assets/02.webp",
+        "heroes": [
+          {
+            "id": "h0",
+            "name": "Viking warrior",
+            "src": "heroes/h0.webp"
+          },
+          {
+            "id": "h1",
+            "name": "Elf archer",
+            "src": "heroes/h1.webp"
+          }
+        ]
+      }
+    ],
+    "params": [
+      {
+        "id": "speed",
+        "label": "March speed",
+        "unit": "×",
+        "min": 0.5,
+        "max": 2,
+        "step": 0.1,
+        "default": 1
+      },
+      {
+        "id": "army",
+        "label": "Starting army",
+        "unit": "",
+        "min": 4,
+        "max": 40,
+        "step": 1,
+        "default": 12
+      },
+      {
+        "id": "foe",
+        "label": "Enemy army",
+        "unit": "×",
+        "min": 0.5,
+        "max": 1.5,
+        "step": 0.05,
+        "default": 1
+      }
+    ],
+    "heroAsset": "02",
+    "heroAi": {
+      "enabled": true
+    },
+    "themeAi": {
+      "enabled": true,
+      "parts": [
+        {
+          "asset": "01",
+          "role": "scene",
+          "file": "assets/01.webp",
+          "width": 192,
+          "height": 192,
+          "fit": "cover",
+          "view": "top-down",
+          "describe": "A seamless square tile of the wide road an army marches along, seen from directly above; it repeats in both directions, so all four edges must continue each other"
+        },
+        {
+          "asset": "00",
+          "role": "prop",
+          "file": "assets/00.webp",
+          "width": 192,
+          "height": 192,
+          "fit": "cover",
+          "view": "top-down",
+          "subject": "object",
+          "transparent": false,
+          "describe": "A seamless square tile of the ground on both sides of the road, seen from directly above; it repeats in both directions, so all four edges must continue each other"
+        },
+        {
+          "asset": "02",
+          "role": "hero",
+          "file": "assets/02.webp",
+          "width": 192,
+          "height": 192,
+          "describe": "One small soldier of the marching army, running, seen from the side"
+        }
+      ]
+    }
+  }
 }

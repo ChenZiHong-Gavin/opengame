@@ -16,10 +16,10 @@ const productionSections = Object.keys(workflowRegistry.production.sections);
 const entries = Object.entries(workflowRegistry).filter(([name]) => workflows.includes(name)).flatMap(([workflow, definition]) =>
   Object.entries(definition.sections).map(([section, documentId]) => ({ workflow, section, documentId, status: definition.status })));
 
-function stdio(directory: string, messages: Record<string, unknown>[], entry = path.join(root, 'mcp.ts')) {
+function stdio(directory: string, messages: Record<string, unknown>[], entry = path.join(root, 'mcp.ts'), extraEnv: NodeJS.ProcessEnv = {}) {
   const child = spawnSync(process.execPath, ['--experimental-strip-types', entry], {
     cwd: directory, input: messages.map(message => JSON.stringify({ jsonrpc: '2.0', ...message })).join('\n') + '\n',
-    encoding: 'utf8', env: { ...process.env, MOTION_DATA_DIR: directory }, timeout: 10_000, maxBuffer: 8 * 1024 * 1024,
+    encoding: 'utf8', env: { ...process.env, MOTION_DATA_DIR: directory, ...extraEnv }, timeout: 10_000, maxBuffer: 8 * 1024 * 1024,
   });
   assert.equal(child.status, 0, child.stderr);
   const responses = child.stdout.trim().split('\n').map(line => JSON.parse(line));
@@ -45,7 +45,7 @@ test('MCP-only client discovers and reads the packaged workflow without starting
     ]);
     assert.match(responses.get(1).instructions, /resources\/read/);
     assert.ok(!responses.get(2).tools.some((tool: any) => tool.name === 'openmotion_get_workflow'));
-    assert.ok(responses.get(20).resources.some((resource: { uri: string }) => resource.uri === 'openmotion://workflow/production/materials'));
+    assert.ok(responses.get(20).resources.some((resource: { uri: string }) => resource.uri === 'opendesign://workflow/production/materials'));
     assert.equal(responses.get(3).structuredContent.documentId, 'skills/openmotion-video/workflows/production.md');
     assert.equal(responses.get(21).structuredContent.documentId, 'skills/openmotion-video/references/shared/materials.md');
     assert.equal(responses.get(21).structuredContent.contentHash, (await getWorkflow('materials')).contentHash);
@@ -258,7 +258,12 @@ test('MCP starts through a symlinked installation path from another working dire
 test('phase1 resource discovery exposes all five routes and their supporting documents, without starting a project', async () => {
   const directory = await mkdtemp(path.join(tmpdir(), 'motion-five-routes-'));
   try {
-    const result = stdio(directory, [{ id: 1, method: 'resources/list' }]).get(1);
+    const v2Result = stdio(directory, [{ id: 1, method: 'resources/list' }]).get(1);
+    const v2Uris = v2Result.resources.map((resource: { uri: string }) => resource.uri);
+    assert.ok(v2Uris.includes('opendesign://workflow/game/start'));
+    assert.ok(v2Uris.includes('opendesign://workflow/video-to-template/verification'));
+
+    const result = stdio(directory, [{ id: 1, method: 'resources/list' }], undefined, { OPENDESIGN_MCP_KERNEL: 'legacy' }).get(1);
     const uris = result.resources.map((resource: { uri: string }) => resource.uri);
     const expected = entries.map(({ workflow, section }) => `openmotion://workflow/${workflow}/${section}`);
     assert.deepEqual(uris, [...expected, 'openmotion://fonts/index', 'openmotion://engine/SKILL.md', 'ui://openmotion/inline-video/v2/player.html']);

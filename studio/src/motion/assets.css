@@ -4,8 +4,8 @@
 .om-assets-view-switch > .om-choice-tabs { width: 100%; }
 .om-assets-view-switch .om-nav-item { white-space: nowrap; }
 .om-assets-page { display: flex; flex-direction: column; min-width: 0; min-height: 0; flex: 1; }
-.om-assets-main { container: asset-gallery / inline-size; flex: 1; min-width: 280px; overflow-y: auto; scrollbar-gutter: stable; padding: var(--motion-space-24); }
-.om-assets-heading { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: var(--motion-space-16); margin-bottom: var(--motion-space-24); }
+.om-assets-main { container: asset-gallery / inline-size; flex: 1; min-width: 280px; overflow-y: auto; scrollbar-gutter: stable; padding: var(--motion-space-12) var(--motion-space-24) var(--motion-space-24); }
+.om-assets-heading { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: var(--motion-space-16); margin-bottom: var(--motion-space-16); }
 .om-assets-heading p { margin-top: var(--motion-space-6); }
 .om-asset-actions, .om-asset-tabs, .om-asset-references { display: flex; gap: var(--motion-space-8); align-items: center; flex-wrap: wrap; }
 .om-assets-heading .om-asset-actions { flex-shrink: 0; }

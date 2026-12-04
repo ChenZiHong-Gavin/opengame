@@ -7,6 +7,8 @@
  * is published to the local game market where anyone can play it and remix it.
  */
 
+import type { ExternalMcpOrigin } from './external-mcp-origin.ts';
+
 export const gameGenres = ['shooter', 'platformer', 'story', 'casual', 'racing', 'horror', 'strategy'] as const;
 export const gameStyles = ['pixel', 'minimal', 'ascii', 'voxel', 'anime', '3d'] as const;
 export const gameSettings = ['medieval', 'cyberpunk', 'retro', 'modern', 'space', 'fantasy'] as const;
@@ -31,6 +33,8 @@ export const gameGenreLabels: Record<GameGenre, string> = {
 
 /** Lifecycle of a game project. Only `published` games appear in Explore. */
 export type GameStatus = 'draft' | 'building' | 'ready' | 'published' | 'failed';
+/** Whether a game workspace contains directly editable source files or a pre-compiled engine bundle (e.g. Cocos Creator). */
+export type GameEditableKind = 'source' | 'compiled-bundle';
 
 export type GameBrief = {
   prompt: string;
@@ -73,9 +77,13 @@ export type GameCard = {
   favorite: boolean;
   /** `template` games ship with OpenMotion; `mine` games were made in this workspace; `community` games are external links. */
   source: 'template' | 'mine' | 'community';
+  /** Indicates whether files are directly editable source code or a pre-compiled bundle (e.g. Cocos Creator). */
+  editableKind?: GameEditableKind;
   /** Community games open on the creator's own site and cannot be remixed here. */
   external?: { url: string; author: string; postUrl: string; model: string; embeddable: boolean };
   remixOf: string | null;
+  /** Looks and numbers the player may change without an Agent turn; only built-in templates declare them. */
+  remix?: GameRemixSpec;
   controls: string;
   /** Optional per-locale title, description and controls shipped with the game (e.g. { 'zh-CN': { title, description } }). */
   i18n?: Record<string, { title?: string; description?: string; controls?: string }>;
@@ -89,6 +97,8 @@ export type GameCard = {
     plays: number;
     uniquePlayers: number;
   };
+  /** Provenance recorded when an external MCP client creates, edits, or presents this workspace game. */
+  mcpOrigin?: ExternalMcpOrigin;
   createdAt: string;
   updatedAt: string;
 };
@@ -117,6 +127,60 @@ export type GameTrailer = {
 export type GameCatalogIssue = { id: string; message: string };
 export type GameCatalog = { games: GameCard[]; issues?: GameCatalogIssue[]; templateSource?: 'prism' };
 
+/**
+ * Looks and tunable numbers a template lets the player change without an Agent turn.
+ * A remix-aware game reads `?skin=<id>` and `?<param>=<value>` on load, applies
+ * `postMessage({ type: 'og-tune', params })` and `{ type: 'og-asset', name, src }` while running, freezes
+ * the round on `{ type: 'og-pause' }` until `{ type: 'og-resume' }`, and
+ * reports `{ type: 'og-state', event }` (`ready`, `level_clear`, ...) to its parent window.
+ */
+export type HeroAiView = 'side' | 'top-down' | 'rear' | 'front';
+export type HeroAiSubject = 'character' | 'vehicle' | 'object';
+
+export type GameRemixSpec = {
+  /**
+   * The first look is the original. `thumb`, `hero` (the look's own hero picture) and each ready-made
+   * hero `src` are files inside the game's playable bundle.
+   */
+  skins: Array<{ id: string; name: string; thumb: string; hero?: string; heroes?: Array<{ id: string; name: string; src: string }> }>;
+  params: Array<{ id: string; label: string; min: number; max: number; step: number; default: number; unit?: string }>;
+  /** Name of the picture the player may replace with their own. */
+  heroAsset?: string;
+  /**
+   * What the replaceable picture is, when it is not a hero: an English i18n key such as "block" or "flower".
+   * The section then reads "Put your own block in" (换成我的方块); without it, "Put your own hero in" (换成我的).
+   */
+  heroNoun?: string;
+  /**
+   * Offers drawing a hero with the account's image models; it follows the account rules of AI media generation.
+   * `view` is how the game shows its hero (default side view facing right); `subject` is what the hero is:
+   * a character (default), a vehicle, or a plain object such as a block or a rune.
+   */
+  heroAi?: { enabled: boolean; view?: HeroAiView; subject?: HeroAiSubject };
+  /**
+   * Offers drawing a whole new theme with the account's image models, under the same account rules as `heroAi`.
+   * Each part is one picture of the bundle the game swaps live by name (`og-asset` with `name: asset`); see ThemeAiPart.
+   */
+  themeAi?: { enabled: boolean; parts: ThemeAiPartSpec[] };
+};
+
+/**
+ * One picture of an AI-drawn theme, all read from the template's card:
+ * - `asset`: the name the game takes in `og-asset`; `file`: the bundle file it replaces (to put the original back).
+ * - `role`: `scene` (the backdrop the play happens on, drawn first and used as the style reference), `sky` (a strip
+ *   above the scene), `hero` (the hero picture; `view` / `subject` default to `heroAi`'s), `prop` (any other object).
+ * - `width` × `height`: the picture the game gets; `transparent`: a cut-out on a transparent background (default for
+ *   `hero` and `prop`); `clearTop`: share of a scene's top edge faded out so a sky drawn behind it shows through.
+ * - `describe`: what the picture shows in this game (English, sent to the image model with the player's theme).
+ * - `fit`: how the game fits the picture into the original's frame: `cover` fills it (default for backdrops, and for
+ *   tiles that must join), `contain` keeps the whole picture (default for cut-outs).
+ */
+export type ThemeAiPartSpec = {
+  asset: string; role: 'scene' | 'sky' | 'hero' | 'prop'; file?: string;
+  width?: number; height?: number; transparent?: boolean; clearTop?: number;
+  describe?: string; view?: HeroAiView; subject?: HeroAiSubject; fit?: 'cover' | 'contain';
+};
+
 /** Optional metadata overrides applied when remixing an existing local game or template. */
 export type GameRemixOptions = {
   genre?: GameGenre | null;
@@ -125,6 +189,12 @@ export type GameRemixOptions = {
   orientation?: 'landscape' | 'portrait' | null;
   /** Promote a pristine built-in template copy straight to ready when no agent build turn follows. */
   ready?: boolean;
+  /** Prebuilt look the player picked. Sent by the Studio; the service does not store it on the copy yet. */
+  skinId?: string;
+  /** Tunable numbers that differ from the template defaults. Sent by the Studio; not stored on the copy yet. */
+  params?: Record<string, number>;
+  /** Start from a clean editable starter scaffold instead of copying a compiled bundle's 900+ engine files. */
+  cleanScaffold?: boolean;
 };
 
 /** True when a game is a complete, playable built-in local template eligible for zero-rebuild remix delivery. */
@@ -133,6 +203,44 @@ export function isReadyBuiltInTemplate(
 ): boolean {
   return !game.external && game.source === 'template' && (game.status === 'ready' || game.status === 'published');
 }
+
+const EXPLICIT_REMAKE_NEGATION_RE = /(?:(?:不|不要|不用|不需要|无需|不必|别|非)\s*(?:原创重制|商业重制|重制|去模板化?|脱离模板|一键翻新|翻新))/i;
+
+const COMMERCIAL_NEGATION_RE = /(?:(?:不|不要|不用|不需要|无需|不必|非)\s*(?:商用|商业化|商业发行|上架|提审)|自己玩|随便玩玩|玩玩而已|自娱自乐|just\s+for\s+fun\b|personal\s+use\s+only\b|not\s+for\s+commercial\b|non-?commercial\b)/i;
+
+const EXPLICIT_REMAKE_OR_IP_RE = /(?:原创重制|商业重制|一键翻新|去模板化?|脱离模板|去\s*cocos|去\s*unity|去侵权|防侵权|避免侵权|算不算侵权|版权风险|版权合规|版权清理|侵权|软著|软件著作权|洁净室|clean[- ]?room\b|original\s+remake\b|de-?templat(?:e|ing)\b|copyright[- ]?(?:safe|clean|risk|infringement|compliance)\b|avoid(?:ing)?\s+(?:copyright|ip)\s+infringement\b|software\s+copyright\b)/i;
+
+const TEMPLATE_COMMERCIAL_STORE_RE = /(?:商业化|商业发行|直接商用|拿去商用|商用|(?:上架|上线|发布|提审|发行|变现).{0,10}(?:微信小游戏|抖音小游戏|小游戏|TapTap|商店|平台)|(?:微信小游戏|抖音小游戏).{0,8}(?:上架|上线|发布|商用|提审|发行|变现)|commercial(?:\s+(?:use|release|launch|publish|remake|version)|ize|ization)\b)/i;
+
+/**
+ * True when a user prompt/brief expresses Clean-Room Original Remake, copyright/IP cleanup,
+ * de-templating, or (when operating on a built-in template copy) commercial/store release intent.
+ * Explicit remake/de-templating/IP terms take precedence over casual non-commercial phrases
+ * (e.g. "去模板化，不商用，但我要避免侵权"), while explicit remake negation still opts out.
+ * New 0->1 scratch games asking for commercial/store features return false unless explicit
+ * remake/de-templating/IP terms are present, preserving Fast Track performance.
+ */
+export function hasOriginalRemakeIntent(
+  text: string | null | undefined,
+  options: { isTemplateContext?: boolean } = {},
+): boolean {
+  if (typeof text !== 'string' || !text.trim()) return false;
+  if (EXPLICIT_REMAKE_NEGATION_RE.test(text)) return false;
+  if (EXPLICIT_REMAKE_OR_IP_RE.test(text)) return true;
+  if (COMMERCIAL_NEGATION_RE.test(text)) return false;
+  if (options.isTemplateContext && TEMPLATE_COMMERCIAL_STORE_RE.test(text)) return true;
+  return false;
+}
+
+export type GameComplianceStatus = 'clean' | 'needs-compliance' | 'template-risk';
+
+export type GameComplianceAuditSummary = {
+  status: GameComplianceStatus;
+  passed: boolean;
+  checksPassed: number;
+  checksTotal: number;
+  reasons: string[];
+};
 
 /**
  * Curated default display order for the Top-100 flagship TOP赚钱 mini-game templates when play counts are tied.
@@ -327,4 +435,4 @@ export const wechatPublishInstructions = 'For WeChat Mini Game publishing, read 
 
 export const gameIntentPrecedenceInstructions = 'Treat UI composer selections (active tab, genre, style, setting, orientation, and playableAd/"Ad-revenue game" hints) as neutral metadata, never hard overrides of the user\'s message. Prioritize explicit user intent: (a) if the user is only asking a question, comparing engines/templates, evaluating feasibility, inspecting local code, or asking to align before starting, respond or inspect directly without building or editing game files; (b) distinguish full commercial/ad-monetized mini-games (persistent saves, long progression, optional in-game rewarded/interstitial ad placements) from buy-side playable ads (30–60s interactive ad creatives with no save storage and an App Store CTA); (c) apply references/game-playable-ad.md only when the user actually wants a short interactive ad creative, and if a pre-created draft has mismatched playableAd or orientation flags from UI defaults, correct them with openmotion_game_update_meta before building.';
 
-export const gameAssetInstructions = 'Follow openmotion-media routing in openmotion://workflow/game/start for every Game Studio project unless the user explicitly requested pure-code / zero-asset output: even when the user does not mention AI assets, elevate quality with multimodal models (default packs unless minimalist/text-only styling is asked — for 2D games: 3–4 cohesive visuals sharing one pinned style prefix + looping BGM + crisp core action SFX; for interactive ad creatives: 1 illustrated backdrop + 1–2 full-body hero/prop sprites + upbeat looping BGM + action/reward SFX; and for 3D briefs: isolated concepts or orthographic 3-view turnaround images into Image-to-3D when live 3D is available — prioritizing 1–2 P0 actors/props with operation="rig_retarget" and multi-clip rigPreset "mixamo-combat"/"mixamo-locomotion", or 1-step operation="retarget" on existing rigTaskId, plus vendor/HumanoidRigController.js). Run read-only live capability discovery first in ONE parallel turn via openmotion_media_use(action="inspect", modality="image"|"audio") plus openmotion_capability_discover(action="list", modality="3d") on 3D briefs (never pass modality:"3d" to openmotion_media_use); only call models(refresh:true) or openmotion_capability_discover(action="describe", capabilityId=...) when inspect/list lacks needed model IDs or schema — never stack redundant inspect/models/reference/asset_models/discover calls. Prefer usable signed-in OpenDesign models (mediaEntitlement "included" or signed-in "unknown", or listed in entitledModelIds) or BYOK. When no usable provider fits a planned modality: if signed out with no API key (agent_media_signed_out), you MUST call openmotion_open_preview with the modality-scoped settingsHandoff; if signed in without multimodal access (Free/Go mediaEntitlement "not-included", agent_media_upgrade_free / agent_media_upgrade_go), you MUST call openmotion_open_preview with that settingsHandoff (and share upgrade.url if returned) and state that multimodal generation requires subscribing to OpenDesign Plus (or adding an API key); if rejected (agent_media_key_rejected), call openmotion_open_preview with settingsHandoff to replace it. Pause until the user replies (then re-run openmotion_media_use(action="inspect", modality=...) which refreshes account billing); do not proactively offer or fall back to code-placeholder assets to bypass official multimodal generation. Fall back to procedural/CC0 art and WebAudio BGM/SFX only when the user explicitly declines generation or requests pure-code output (or for the 3D mesh step alone when no live 3D model is yet available, while still running image/audio discovery and onboarding normally). Never pre-block Plus+ on cached hasBalance; on real low-balance failure ("balance is too low" / insufficient_balance), stop without retrying, call openmotion_open_preview(target="providers", entry="agent_media_balance_low"), and ask the user to top up and reply to resume. When usable models are ready, obtain one batched spend consent when required (skip if already granted or managed by Studio/host generation consent settings; stop after plan + that consent question if waiting), submit concurrently via openmotion_capability_run or openmotion_assets_use(action="generate"), author core game code while jobs run, skip optional manage renaming, inspect completed images once via batch read (never re-read the same asset), embed whole literal /motion-api/assets/<assetId>/versions/<versionId>/media URLs (or import local .glb models), gate placeholders only with if (url) (never startsWith("/")), and load canvas sprites with offscreen new Image().';
+export const gameAssetInstructions = 'Follow media routing in opendesign://workflow/game/start for every Game Studio project unless the user explicitly requested pure-code / zero-asset output: even when the user does not mention AI assets, elevate quality with multimodal models (default packs unless minimalist/text-only styling is asked — for 2D games: 3–4 cohesive visuals sharing one pinned style prefix + looping BGM + crisp core action SFX; for interactive ad creatives: 1 illustrated backdrop + 1–2 full-body hero/prop sprites + upbeat looping BGM + action/reward SFX; and for 3D briefs: isolated concepts or orthographic 3-view turnaround images into Image-to-3D when live 3D is available — prioritizing 1–2 P0 actors/props with operation="rig_retarget" and multi-clip rigPreset "mixamo-combat"/"mixamo-locomotion", or 1-step operation="retarget" on existing rigTaskId, plus vendor/HumanoidRigController.js). Run read-only live capability discovery first in ONE parallel turn via opendesign_discover(target="providers", modality="image"|"audio") plus opendesign_discover(target="capabilities", modality="3d") on 3D briefs (never pass modality:"3d" to target="providers"); only call opendesign_discover(target="models", refresh=true) or opendesign_discover(target="capabilities", action="describe", id=...) when providers/capabilities lacks needed model IDs or schema — never stack redundant discovery calls. If discovery reports paidGenerationPolicy="forbid", skip paid generation upfront and fall back directly to procedural/CC0 art and WebAudio. Prefer usable signed-in OpenDesign models (mediaEntitlement "included" or signed-in "unknown", or listed in entitledModelIds) or BYOK. When no usable provider fits a planned modality: if signed out with no API key (agent_media_signed_out), you MUST call opendesign_present with the modality-scoped settingsHandoff; if signed in without multimodal access (Free/Go mediaEntitlement "not-included", agent_media_upgrade_free / agent_media_upgrade_go), you MUST call opendesign_present with that settingsHandoff (and share upgrade.url if returned) and state that multimodal generation requires subscribing to OpenDesign Plus (or adding an API key); if rejected (agent_media_key_rejected), call opendesign_present with settingsHandoff to replace it. Pause until the user replies (then re-run opendesign_discover(target="providers", modality=...) which refreshes account billing); do not proactively offer or fall back to code-placeholder assets to bypass official multimodal generation. Fall back to procedural/CC0 art and WebAudio BGM/SFX only when paidGenerationPolicy is "forbid" or the user explicitly declines generation or requests pure-code output (or for the 3D mesh step alone when no live 3D model is yet available, while still running image/audio discovery and onboarding normally). Never pre-block Plus+ on cached hasBalance; on real low-balance failure ("balance is too low" / insufficient_balance), stop without retrying, call opendesign_present(target="workspace_surface", surface="providers", entry="agent_media_balance_low"), and ask the user to top up and reply to resume. When usable models are ready, obtain one batched spend consent when required (skip if already granted or managed by Studio/host generation consent settings; stop after plan + that consent question if waiting), submit concurrently via opendesign_capability_run, author core game code while jobs run, await parallel jobs in ONE call via opendesign_job_read(action="wait_all", jobIds=[...]) (fall back cleanly after 1 GENERATION_TIMED_OUT on non-blocking secondary assets), skip optional asset renaming, inspect completed images once via opendesign_asset_read (never re-read the same asset), embed whole literal /motion-api/assets/<assetId>/versions/<versionId>/media URLs (or import local .glb models), gate placeholders only with if (url) (never startsWith("/")), and load canvas sprites with offscreen new Image().';

@@ -29,6 +29,8 @@ import {
 
 export interface GameTuningLocator {
   locate(id: string, mineOnly?: boolean): Promise<{ dir: string; source: 'mine' | 'template'; resolvedId: string }>;
+  /** Records that the game's saved content changed (moves its updatedAt), so a tuned copy counts as the player's own work. */
+  touch?(id: string): Promise<void>;
 }
 
 interface DraftOverlay {
@@ -549,6 +551,10 @@ export class GameTuningStore {
       } catch (error) {
         await unlink(tmpPath).catch(() => {});
         throw error;
+      }
+
+      if (loaded.values.some(param => mergedValues[param.id] !== undefined && !valuesEqual(mergedValues[param.id], beforeSaved[param.id]))) {
+        await this.locator.touch?.(loaded.resolvedId);
       }
 
       const refreshed = await this.loadResolved(loaded.resolvedId);

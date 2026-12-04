@@ -107,6 +107,16 @@ export function useBuildWait(): BuildWaitRecord | null {
 }
 
 /**
+ * The name to show for the followed build: the game artifact's current title, the same one the game
+ * preview's top bar shows. The agent renames the game while it builds (at first the title is the prompt),
+ * so callers refresh the record whenever this changes.
+ */
+export function buildWaitTitleFrom(artifact: { title?: string | null } | null | undefined): string | null {
+  const title = typeof artifact?.title === 'string' ? artifact.title.trim() : '';
+  return title || null;
+}
+
+/**
  * How a finished run ended for the game it was building. A run can fail or time out after the game
  * already became playable, or end normally without a playable game; the game's own build phase wins
  * over the chat state whenever the artifact reports one.

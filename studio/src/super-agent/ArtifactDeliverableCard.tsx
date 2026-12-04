@@ -86,6 +86,25 @@ export function artifactDeliverableMeta(artifact: SuperAgentArtifact): ArtifactD
         primaryActionIcon: 'eye-line',
       };
     case 'workspace-file': {
+      if (artifact.downloadUrl && !artifact.rootKey) {
+        const lower = (artifact.filePath ?? artifact.title).toLowerCase();
+        if (lower.endsWith('.pptx')) {
+          return { icon: 'slideshow-line', tone: 'audio', typeLabel: 'PPTX', primaryActionLabel: 'Download', primaryActionIcon: 'download-2-line' };
+        }
+        if (lower.endsWith('.pdf')) {
+          return { icon: 'file-text-line', tone: 'audio', typeLabel: 'PDF', primaryActionLabel: 'Download', primaryActionIcon: 'download-2-line' };
+        }
+        if (lower.endsWith('.zip')) {
+          return { icon: 'download-2-line', tone: 'agent', typeLabel: 'ZIP', primaryActionLabel: 'Download', primaryActionIcon: 'download-2-line' };
+        }
+        if (lower.endsWith('.html') || lower.endsWith('.htm')) {
+          return { icon: 'global-line', tone: 'coding', typeLabel: 'HTML', primaryActionLabel: 'Download', primaryActionIcon: 'download-2-line' };
+        }
+        if (lower.endsWith('.png') || lower.endsWith('.jpg') || lower.endsWith('.jpeg') || lower.endsWith('.webp')) {
+          return { icon: 'image-line', tone: 'image', typeLabel: 'Image', primaryActionLabel: 'Download', primaryActionIcon: 'download-2-line' };
+        }
+        return { icon: 'file-line', tone: 'agent', typeLabel: 'File', primaryActionLabel: 'Download', primaryActionIcon: 'download-2-line' };
+      }
       const kind = detectGameAssetPreview(artifact.filePath ?? artifact.title);
       return {
         icon: kind === 'glb' || kind === 'model' ? 'box-3-line' : 'file-line',
@@ -245,6 +264,9 @@ function formatArtifactCardSubtitle(artifact: SuperAgentArtifact, t: (key: strin
 function resolveMediaDownloadUrl(artifact: SuperAgentArtifact): string | undefined {
   if (artifact.kind === 'motion-export') {
     return artifact.downloadUrl || artifact.url;
+  }
+  if (artifact.kind === 'workspace-file' && artifact.downloadUrl) {
+    return artifact.downloadUrl;
   }
   if (isMediaArtifact(artifact.kind)) {
     return artifact.downloadUrl || (artifact.url ? appendDownloadParam(artifact.url) : undefined);
@@ -421,7 +443,8 @@ export function ArtifactDeliverableCard({
 
   const inlineAudio = isInlineAudioArtifact(artifact);
   const lightboxMedia = isLightboxMediaArtifact(artifact);
-  const usesInlinePreview = inlineAudio || lightboxMedia;
+  const isDirectExportDownload = artifact.kind === 'workspace-file' && Boolean(artifact.downloadUrl) && !artifact.rootKey;
+  const usesInlinePreview = inlineAudio || lightboxMedia || isDirectExportDownload;
   const audioUrl = inlineAudio ? resolveArtifactMediaUrl(artifact) : null;
 
   const audio = useInlineAudioPlayer({
@@ -432,6 +455,10 @@ export function ArtifactDeliverableCard({
   });
 
   const handlePrimaryAction = () => {
+    if (isDirectExportDownload && artifact.downloadUrl) {
+      void handleDirectDownload(artifact.downloadUrl, artifact.title);
+      return;
+    }
     if (inlineAudio) {
       void audio.toggle();
       return;
@@ -690,7 +717,7 @@ export function ArtifactDeliverableCard({
         </Popover>
       )}
 
-      {mediaDownloadUrl && (
+      {mediaDownloadUrl && !isDirectExportDownload && (
         <Button
           variant="plain"
           type="button"

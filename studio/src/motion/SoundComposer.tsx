@@ -4,13 +4,14 @@ import { useEffect, useId, useRef, useState, type Dispatch, type RefObject, type
 import {
   buildCapabilityParameters,
   buildCapabilityPrompt,
+  capabilitySupportsModel,
   defaultCapabilities,
   defaultCapabilityControlChoice,
   findCapability,
   resolveCapabilityOptions,
 } from '../../../shared/capability-registry';
-import type { GenerationJob, Model } from '../../../shared/gateway';
-import { generationOptions, resolveGenerationParameters } from '../../../shared/generation-options';
+import { isModelRunnableOnProvider, type GenerationJob, type Model } from '../../../shared/gateway';
+import { generationOptions, resolveGenerationParameters, validateGenerationOptions } from '../../../shared/generation-options';
 import { Select } from '../components/ui/Select';
 import { Skeleton } from '../components/ui/Skeleton';
 import { Tooltip } from '../components/ui/Tooltip';
@@ -53,9 +54,8 @@ export function resolveSoundModels(studio: StudioCreation, tabId: SoundLiveTabId
       ? allForScene.filter(model => !isSfxModel(model) || model.id === modelId)
       : allForScene;
 
-  const available = compatible.filter(model =>
-    gateway?.status.providers.some(provider => provider.id === model.provider && provider.available),
-  );
+  const providers = gateway?.status.providers ?? [];
+  const available = compatible.filter(model => isModelRunnableOnProvider(model, providers));
   const preferred = modelId
     ? compatible.find(model => model.id === modelId)
     : available.find(model => model.id === gateway?.status.routes.audio) ?? available[0] ?? compatible[0];
@@ -132,9 +132,13 @@ export function SoundComposer({
   const modelId = studio.destination.model;
   const promptId = useId();
   const { failed, retry } = studio.catalog;
-  const { gateway, compatible, available, preferred, selected, selectedProvider, preferredProvider } = resolveSoundModels(studio, tabId);
+  const { gateway, compatible, available, preferred, selected, preferredProvider } = resolveSoundModels(studio, tabId);
   const runtimeCapabilities = gateway?.capabilities ?? defaultCapabilities;
-  const activeCapability = effectiveTab !== 'sfx' ? findCapability(effectiveTab, runtimeCapabilities) : undefined;
+  const capabilityLookupId = effectiveTab === 'sfx' ? 'sound-effects' : effectiveTab;
+  const rawCapability = findCapability(capabilityLookupId, runtimeCapabilities);
+  const activeCapability = rawCapability && (!selected || effectiveTab !== 'sfx' || capabilitySupportsModel(rawCapability, selected))
+    ? rawCapability
+    : undefined;
   const capabilityControls = activeCapability?.input.controls ?? [];
   const capabilityOptions = draft.capabilityOptions ?? {};
   const minReferences = activeCapability?.input.minReferences ?? 0;
@@ -147,13 +151,15 @@ export function SoundComposer({
     return () => { mounted.current = false; };
   }, []);
 
-  const unconfiguredPreferred = Boolean(gateway && preferred && !selected && preferredProvider && !preferredProvider.available);
   const accountProvider = gateway?.status.providers.find(provider => provider.id === 'account');
-  const accountNotIncluded = selected
-    ? selected.provider === 'account'
-      && selectedProvider?.mediaEntitlement === 'not-included'
-      && !selectedProvider.entitledModelIds?.includes(selected.id)
+  const accountNotIncluded = preferred?.provider === 'account'
+    ? Boolean(
+        preferredProvider?.available
+        && preferredProvider.mediaEntitlement === 'not-included'
+        && !preferredProvider.entitledModelIds?.includes(preferred.id),
+      )
     : Boolean(!available.length && accountProvider?.available && accountProvider.mediaEntitlement === 'not-included');
+  const unconfiguredPreferred = Boolean(!accountNotIncluded && gateway && preferred && !selected && preferredProvider && !preferredProvider.available);
   const studioId = studio.destination.studio.id;
   const signInGateReportedRef = useRef(false);
   useEffect(() => {
@@ -171,15 +177,17 @@ export function SoundComposer({
       ? previewModel.defaults.speed
       : 1;
   const estimatedSeconds = effectiveTab === 'speech' ? estimateSpeechSeconds(draft.prompt, currentSpeed) : 0;
+  const promptMaxLength = effectiveTab === 'sfx' ? 450 : 20000;
+  const promptTooLong = draft.prompt.length > promptMaxLength;
   const promptReady = Boolean(draft.prompt.trim()) || !promptRequired;
   const referencesReady = draft.references.length >= minReferences && (maxReferences === 0 || draft.references.length <= maxReferences);
-  const canSubmit = Boolean(selected && promptReady && referencesReady && !busy);
+  const canSubmit = Boolean(selected && !accountNotIncluded && promptReady && !promptTooLong && referencesReady && !busy);
   const cjkLocale = locale === 'zh-CN' || locale === 'ja';
   const tags = tabId === 'sfx' ? SOUND_SFX_TAGS : SOUND_MUSIC_TAGS;
   const showStarterChips = effectiveTab === 'music' || effectiveTab === 'sfx' || effectiveTab === 'speech';
 
   const submit = async () => {
-    if (!selected || !promptReady || !referencesReady || busy) return;
+    if (!selected || accountNotIncluded || !promptReady || promptTooLong || !referencesReady || busy) return;
     setBusy(true);
     const studioContext = { studio: studio.destination.studio.id, scene: effectiveTab, model: selected.id, ...(activeCapability ? { capabilityId: activeCapability.id } : {}) };
     try {
@@ -197,6 +205,7 @@ export function SoundComposer({
       const submitParams = activeCapability
         ? buildCapabilityParameters(activeCapability, effectiveCapabilityOptions, baseParams)
         : baseParams;
+      validateGenerationOptions(selected, resolveGenerationParameters(selected, submitParams, draft.references.length > 0), draft.references.length > 0);
       const submittedPrompt = activeCapability
         ? buildCapabilityPrompt(activeCapability.id, draft.prompt, effectiveCapabilityOptions, runtimeCapabilities) || activeCapability.title
         : draft.prompt;
@@ -344,8 +353,8 @@ export function SoundComposer({
                   ~{estimatedSeconds}s
                 </span>
               )}
-              {draft.prompt.length >= 1000 && (
-                <span className="om-eyebrow om-sound-char-count">{draft.prompt.length.toLocaleString()} / 20k</span>
+              {(effectiveTab === 'sfx' ? draft.prompt.length >= 300 : draft.prompt.length >= 1000) && (
+                <span className="om-eyebrow om-sound-char-count">{draft.prompt.length.toLocaleString()} / {effectiveTab === 'sfx' ? '450' : '20k'}</span>
               )}
               {draft.prompt.length > 0 && (
                 <Button
@@ -532,7 +541,7 @@ export function SoundComposer({
             </div>
           )}
 
-          {gateway && !available.length && compatible.length > 0 && !unconfiguredPreferred && (
+          {gateway && !available.length && compatible.length > 0 && !unconfiguredPreferred && !accountNotIncluded && (
             <Button type="button" variant="ghost" className="om-button h-auto" onClick={openModelSettings}>
               {t('Configure a provider or sign in to use media models.')}
             </Button>
@@ -549,7 +558,7 @@ export function SoundComposer({
             />
           )}
 
-          {gateway && modelId && !selected && !unconfiguredPreferred && (
+          {gateway && modelId && !selected && !unconfiguredPreferred && !accountNotIncluded && (
             <p className="om-muted" role="status">
               <strong>{gateway.models.find(model => model.id === modelId)?.label ?? modelId} · </strong>
               {t('This task’s model is unavailable. Choose a model to continue.')}

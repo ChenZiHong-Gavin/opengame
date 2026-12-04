@@ -53,7 +53,7 @@ export function buildGameSearchDoc(game: GameCard, locale: string, t: Translate)
       ...(game.style ? [game.style] : []),
       ...(game.setting ? [game.setting] : []),
       ...(game.tags ?? []),
-      ...(isTopEarningGame(game) ? [TOP_EARNING_TAG] : []),
+      ...(isTopEarningGame(game) ? [TOP_EARNING_TAG, t('Top earning')] : []),
     ],
     aliases: [
       game.title,

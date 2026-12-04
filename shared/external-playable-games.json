@@ -3,143 +3,82 @@
   "generatedAt": "2026-12-01T08:16:14.532Z",
   "sourceMode": "external-embed",
   "clidBound": false,
-  "sources": [
-    {
-      "id": "onlinegames",
-      "name": "OnlineGames.io",
-      "status": "active",
-      "dimensions": [
-        "Featured 3D",
-        "Action",
-        "Racing",
-        "Puzzle"
-      ],
-      "feedUrl": "https://www.onlinegames.io/media/plugins/genGames/embed.json",
-      "embedTemplate": "https://www.onlinegames.io/games/.../index.html",
-      "commercialParam": "Official Embed Feed (exclude play.wgplayground.com)",
-      "license": "OnlineGames.io Embed",
-      "allowRemix": false,
-      "reason": "Phase 1 primary: ad-free instant-load 3D/H5 embed.json (264 self-hosted games, XFO/CSP clean)"
-    },
-    {
-      "id": "playgama",
-      "name": "Playgama",
-      "status": "active",
-      "dimensions": [
-        "Featured",
-        "Puzzle",
-        "Arcade"
-      ],
-      "feedUrl": "https://playgama.com/category/puzzle",
-      "embedTemplate": "https://playgama.com/export/game/{slug}",
-      "commercialParam": "clid (Publisher ID)",
-      "license": "Playgama Embed",
-      "allowRemix": false,
-      "reason": "Phase 1 primary: CSP frame-ancestors *, clean iframe render, filter 6-12% IP clones"
-    },
-    {
-      "id": "sausi7-mit",
-      "name": "sausi-7 Open Source (MIT)",
-      "status": "active",
-      "dimensions": [
-        "puzzle",
-        "arcade",
-        "strategy",
-        "board",
-        "action"
-      ],
-      "feedUrl": "https://sausi-7.github.io/games/games/registry.json",
-      "embedTemplate": "https://sausi-7.github.io/games/{path}",
-      "commercialParam": "None (MIT Attribution)",
-      "license": "MIT",
-      "allowRemix": false,
-      "reason": "Phase 1 optional open-source pool: zero ads, zero XFO/CSP, clean MIT games after IP filter"
-    },
-    {
-      "id": "gamedistribution",
-      "name": "GameDistribution",
-      "status": "pending_review",
-      "dimensions": [
-        "Popular",
-        "Newest",
-        "Puzzle"
-      ],
-      "feedUrl": "https://catalog.api.gamedistribution.com/api/v2.0/rss/All/?format=json",
-      "embedTemplate": "https://html5.gamedistribution.com/{id}/",
-      "commercialParam": "Domain whitelist + ads.txt (~3 weeks)",
-      "license": "GameDistribution Publisher",
-      "allowRemix": false,
-      "reason": "Phase 2 primary: black screen before domain whitelist approval; submit review in Phase 1"
-    },
-    {
-      "id": "famobi",
-      "name": "Famobi (html5games.com)",
-      "status": "pending_review",
-      "dimensions": [
-        "Best",
-        "Puzzle",
-        "Skill"
-      ],
-      "feedUrl": "https://api.famobi.com/feed",
-      "embedTemplate": "https://play.famobi.com/{slug}",
-      "commercialParam": ">=50K MAU + support@famobi.com whitelist",
-      "license": "Famobi Affiliate",
-      "allowRemix": false,
-      "reason": "Phase 2 backup: triggers redirectToBlank before domain whitelist approval"
-    },
-    {
-      "id": "crazygames",
-      "name": "CrazyGames",
-      "status": "blocked",
-      "dimensions": [],
-      "feedUrl": "https://www.crazygames.com/",
-      "embedTemplate": "N/A",
-      "commercialParam": "Forbidden",
-      "license": "Exclusive / Sitelock",
-      "allowRemix": false,
-      "reason": "Blocked: XFO=SAMEORIGIN, /embed stalls, strict sitelock & no external aggregation"
-    },
-    {
-      "id": "poki",
-      "name": "Poki",
-      "status": "blocked",
-      "dimensions": [],
-      "feedUrl": "https://poki.com/",
-      "embedTemplate": "N/A",
-      "commercialParam": "Forbidden",
-      "license": "Exclusive / Sitelock",
-      "allowRemix": false,
-      "reason": "Blocked: CSP frame-ancestors blocked, exclusive distribution only"
-    },
-    {
-      "id": "gamepix",
-      "name": "GamePix",
-      "status": "blocked",
-      "dimensions": [],
-      "feedUrl": "https://feeds.gamepix.com/v2/json",
-      "embedTemplate": "N/A",
-      "commercialParam": "ToS Conflict",
-      "license": "GamePix Publisher",
-      "allowRemix": false,
-      "reason": "Excluded: Terms explicitly prohibit distribution inside paid subscription services"
-    },
-    {
-      "id": "gamemonetize",
-      "name": "GameMonetize",
-      "status": "blocked",
-      "dimensions": [],
-      "feedUrl": "https://gamemonetize.com/",
-      "embedTemplate": "N/A",
-      "commercialParam": "Security Blacklist",
-      "license": "Blacklisted",
-      "allowRemix": false,
-      "reason": "Permanent security blacklist: /sdk_preload.js?v=2 injects malicious Sepolia on-chain scripts"
-    }
-  ],
   "probedCount": 36,
   "passedCount": 13,
   "rejectedCount": 23,
   "games": [
+    {
+      "id": "ext-playgama-deadly-descent",
+      "slug": "deadly-descent",
+      "title": "Deadly Descent",
+      "description": "Playgama Featured · HTML5 instant play via Playgama",
+      "genre": "casual",
+      "orientation": "landscape",
+      "provider": "playgama",
+      "providerLabel": "Playgama",
+      "embedUrl": "https://playgama.com/export/game/deadly-descent",
+      "sourceUrl": "https://playgama.com/game/deadly-descent",
+      "coverUrl": "https://releases.open-design.ai/open-game/feeds/covers/ext-playgama-deadly-descent-91865487c7.avif",
+      "license": "Playgama Embed",
+      "allowRemix": false,
+      "rank": 1,
+      "chartName": "Playgama Featured",
+      "tags": [
+        "Playgama",
+        "HTML5",
+        "Featured"
+      ],
+      "ipClean": true,
+      "tier": "A",
+      "ageRating": "all",
+      "probe": {
+        "passed": true,
+        "frameLoaded": true,
+        "nonBlackCanvas": true,
+        "noLoginWall": true,
+        "staysInFrame": true,
+        "loadMs": 3852,
+        "totalKB": 42,
+        "reason": "Passed (3.9s, 42 KB)",
+        "probedAt": "2026-12-01T08:16:54.012Z"
+      }
+    },
+    {
+      "id": "ext-playgama-arrow-puzzle",
+      "slug": "arrow-puzzle",
+      "title": "Arrow Puzzle",
+      "description": "Playgama Featured · HTML5 instant play via Playgama",
+      "genre": "casual",
+      "orientation": "landscape",
+      "provider": "playgama",
+      "providerLabel": "Playgama",
+      "embedUrl": "https://playgama.com/export/game/arrow-puzzle",
+      "sourceUrl": "https://playgama.com/game/arrow-puzzle",
+      "coverUrl": "https://releases.open-design.ai/open-game/feeds/covers/ext-playgama-arrow-puzzle-883bb3af41.avif",
+      "license": "Playgama Embed",
+      "allowRemix": false,
+      "rank": 2,
+      "chartName": "Playgama Featured",
+      "tags": [
+        "Playgama",
+        "HTML5",
+        "Featured"
+      ],
+      "ipClean": true,
+      "tier": "A",
+      "ageRating": "all",
+      "probe": {
+        "passed": true,
+        "frameLoaded": true,
+        "nonBlackCanvas": true,
+        "noLoginWall": true,
+        "staysInFrame": true,
+        "loadMs": 4042,
+        "totalKB": 82,
+        "reason": "Passed (4.0s, 82 KB)",
+        "probedAt": "2026-12-01T08:16:28.319Z"
+      }
+    },
     {
       "id": "ext-playgama-extreme-car-driving-simulator",
       "slug": "extreme-car-driving-simulator",
@@ -151,10 +90,10 @@
       "providerLabel": "Playgama",
       "embedUrl": "https://playgama.com/export/game/extreme-car-driving-simulator",
       "sourceUrl": "https://playgama.com/game/extreme-car-driving-simulator",
-      "coverUrl": "https://static.playgama.com/p-img/pg/extreme-car-driving-simulator/preview/f58928cddbf641fbbcb9d72ce1f6d4fe?width=256&noindex=1",
+      "coverUrl": "https://releases.open-design.ai/open-game/feeds/covers/ext-playgama-extreme-car-driving-simulator-7479a64b01.avif",
       "license": "Playgama Embed",
       "allowRemix": false,
-      "rank": 1,
+      "rank": 3,
       "chartName": "Playgama Featured",
       "tags": [
         "Playgama",
@@ -162,6 +101,8 @@
         "Featured"
       ],
       "ipClean": true,
+      "tier": "B",
+      "ageRating": "all",
       "probe": {
         "passed": true,
         "frameLoaded": true,
@@ -185,10 +126,10 @@
       "providerLabel": "Playgama",
       "embedUrl": "https://playgama.com/export/game/high-school-popular-girls",
       "sourceUrl": "https://playgama.com/game/high-school-popular-girls",
-      "coverUrl": "https://static.playgama.com/p-img/pg/preview/eda3969f995b4f7f9bc59d7abc0221ce?width=256&noindex=1",
+      "coverUrl": "https://releases.open-design.ai/open-game/feeds/covers/ext-playgama-high-school-popular-girls-8fd14a2a43.avif",
       "license": "Playgama Embed",
       "allowRemix": false,
-      "rank": 2,
+      "rank": 4,
       "chartName": "Playgama Featured",
       "tags": [
         "Playgama",
@@ -219,10 +160,10 @@
       "providerLabel": "Playgama",
       "embedUrl": "https://playgama.com/export/game/mahjong-classic",
       "sourceUrl": "https://playgama.com/game/mahjong-classic",
-      "coverUrl": "https://static.playgama.com/p-img/pg/backfill/game-121631/preview/37d6479d4890cc2d95ff713d7ac4b55cd28e4b01164d3e99be9bd48dc81f3d4b?width=256&noindex=1",
+      "coverUrl": "https://releases.open-design.ai/open-game/feeds/covers/ext-playgama-mahjong-classic-0a2bfc3f0f.avif",
       "license": "Playgama Embed",
       "allowRemix": false,
-      "rank": 3,
+      "rank": 5,
       "chartName": "Playgama Featured",
       "tags": [
         "Playgama",
@@ -243,40 +184,6 @@
       }
     },
     {
-      "id": "ext-playgama-deadly-descent",
-      "slug": "deadly-descent",
-      "title": "Deadly Descent",
-      "description": "Playgama Featured · HTML5 instant play via Playgama",
-      "genre": "casual",
-      "orientation": "landscape",
-      "provider": "playgama",
-      "providerLabel": "Playgama",
-      "embedUrl": "https://playgama.com/export/game/deadly-descent",
-      "sourceUrl": "https://playgama.com/game/deadly-descent",
-      "coverUrl": "https://static.playgama.com/p-img/pg/backfill/game-44/preview/6480424b47e9ec7ea615377df4ff936ab517aa6fd4c6e102b3d54f6b40bf31dc?width=256&noindex=1",
-      "license": "Playgama Embed",
-      "allowRemix": false,
-      "rank": 4,
-      "chartName": "Playgama Featured",
-      "tags": [
-        "Playgama",
-        "HTML5",
-        "Featured"
-      ],
-      "ipClean": true,
-      "probe": {
-        "passed": true,
-        "frameLoaded": true,
-        "nonBlackCanvas": true,
-        "noLoginWall": true,
-        "staysInFrame": true,
-        "loadMs": 3852,
-        "totalKB": 42,
-        "reason": "Passed (3.9s, 42 KB)",
-        "probedAt": "2026-12-01T08:16:54.012Z"
-      }
-    },
-    {
       "id": "ext-playgama-good-sort-master",
       "slug": "good-sort-master",
       "title": "Good Sort Master: Triple Match",
@@ -287,10 +194,10 @@
       "providerLabel": "Playgama",
       "embedUrl": "https://playgama.com/export/game/good-sort-master",
       "sourceUrl": "https://playgama.com/game/good-sort-master",
-      "coverUrl": "https://static.playgama.com/p-img/pg/backfill/game-46/preview/5a9572290892cfac1e71f82aae6f7fe97f01997039a530296c736793b8bf9970?width=256&noindex=1",
+      "coverUrl": "https://releases.open-design.ai/open-game/feeds/covers/ext-playgama-good-sort-master-5319cc2c5b.avif",
       "license": "Playgama Embed",
       "allowRemix": false,
-      "rank": 5,
+      "rank": 6,
       "chartName": "Playgama Featured",
       "tags": [
         "Playgama",
@@ -298,6 +205,8 @@
         "Featured"
       ],
       "ipClean": true,
+      "tier": "B",
+      "ageRating": "all",
       "probe": {
         "passed": true,
         "frameLoaded": true,
@@ -321,10 +230,10 @@
       "providerLabel": "Playgama",
       "embedUrl": "https://playgama.com/export/game/idol-livestream-doll-dress-up",
       "sourceUrl": "https://playgama.com/game/idol-livestream-doll-dress-up",
-      "coverUrl": "https://static.playgama.com/p-img/pg/idol-livestream-doll-dress-up/preview/8b3f1ae5f2c847998ee6788d97bb31ba?width=256&noindex=1",
+      "coverUrl": "https://releases.open-design.ai/open-game/feeds/covers/ext-playgama-idol-livestream-doll-dress-up-0415c1beaf.avif",
       "license": "Playgama Embed",
       "allowRemix": false,
-      "rank": 6,
+      "rank": 7,
       "chartName": "Playgama Featured",
       "tags": [
         "Playgama",
@@ -355,10 +264,10 @@
       "providerLabel": "Playgama",
       "embedUrl": "https://playgama.com/export/game/mystery-dumpling-go-merge-io",
       "sourceUrl": "https://playgama.com/game/mystery-dumpling-go-merge-io",
-      "coverUrl": "https://static.playgama.com/p-img/pg/mystery-dumpling-go-merge-io/preview/3628dea68c794980b782fae2d42ad709?width=256&noindex=1",
+      "coverUrl": "https://releases.open-design.ai/open-game/feeds/covers/ext-playgama-mystery-dumpling-go-merge-io-457c37bb1f.avif",
       "license": "Playgama Embed",
       "allowRemix": false,
-      "rank": 7,
+      "rank": 8,
       "chartName": "Playgama Featured",
       "tags": [
         "Playgama",
@@ -389,10 +298,10 @@
       "providerLabel": "Playgama",
       "embedUrl": "https://playgama.com/export/game/mahjong-lines",
       "sourceUrl": "https://playgama.com/game/mahjong-lines",
-      "coverUrl": "https://static.playgama.com/p-img/pg/mahjong-lines/preview/edb1e152e1024a30a3ed7d61fe8fefae?width=256&noindex=1",
+      "coverUrl": "https://releases.open-design.ai/open-game/feeds/covers/ext-playgama-mahjong-lines-0efae67fd9.avif",
       "license": "Playgama Embed",
       "allowRemix": false,
-      "rank": 8,
+      "rank": 9,
       "chartName": "Playgama Featured",
       "tags": [
         "Playgama",
@@ -400,6 +309,8 @@
         "Featured"
       ],
       "ipClean": true,
+      "tier": "B",
+      "ageRating": "all",
       "probe": {
         "passed": true,
         "frameLoaded": true,
@@ -413,74 +324,6 @@
       }
     },
     {
-      "id": "ext-playgama-arrow-puzzle",
-      "slug": "arrow-puzzle",
-      "title": "Arrow Puzzle",
-      "description": "Playgama Featured · HTML5 instant play via Playgama",
-      "genre": "casual",
-      "orientation": "landscape",
-      "provider": "playgama",
-      "providerLabel": "Playgama",
-      "embedUrl": "https://playgama.com/export/game/arrow-puzzle",
-      "sourceUrl": "https://playgama.com/game/arrow-puzzle",
-      "coverUrl": "https://static.playgama.com/p-img/pg/backfill/game-121000/preview/b3bdeeb6daae54a9319d0541cf91de833a649051f6f34b0105f80835e16443b4?width=256&noindex=1",
-      "license": "Playgama Embed",
-      "allowRemix": false,
-      "rank": 9,
-      "chartName": "Playgama Featured",
-      "tags": [
-        "Playgama",
-        "HTML5",
-        "Featured"
-      ],
-      "ipClean": true,
-      "probe": {
-        "passed": true,
-        "frameLoaded": true,
-        "nonBlackCanvas": true,
-        "noLoginWall": true,
-        "staysInFrame": true,
-        "loadMs": 4042,
-        "totalKB": 82,
-        "reason": "Passed (4.0s, 82 KB)",
-        "probedAt": "2026-12-01T08:16:28.319Z"
-      }
-    },
-    {
-      "id": "ext-playgama-secret-hall-hidden-objects",
-      "slug": "secret-hall-hidden-objects",
-      "title": "Secret Hall: Hidden Objects",
-      "description": "Playgama Featured · HTML5 instant play via Playgama",
-      "genre": "casual",
-      "orientation": "landscape",
-      "provider": "playgama",
-      "providerLabel": "Playgama",
-      "embedUrl": "https://playgama.com/export/game/secret-hall-hidden-objects",
-      "sourceUrl": "https://playgama.com/game/secret-hall-hidden-objects",
-      "coverUrl": "https://static.playgama.com/p-img/pg/secret-hall-hidden-objects/preview/404e8434701a4417a5415fe61673a228?width=256&noindex=1",
-      "license": "Playgama Embed",
-      "allowRemix": false,
-      "rank": 10,
-      "chartName": "Playgama Featured",
-      "tags": [
-        "Playgama",
-        "HTML5",
-        "Featured"
-      ],
-      "ipClean": true,
-      "probe": {
-        "passed": true,
-        "frameLoaded": true,
-        "nonBlackCanvas": true,
-        "noLoginWall": true,
-        "staysInFrame": true,
-        "loadMs": 4122,
-        "totalKB": 42,
-        "reason": "Passed (4.1s, 42 KB)",
-        "probedAt": "2026-12-01T08:16:43.730Z"
-      }
-    },
-    {
       "id": "ext-playgama-hidden-object-clues-and-mysteries",
       "slug": "hidden-object-clues-and-mysteries",
       "title": "Hidden Object: Clues and Mysteries",
@@ -491,10 +334,10 @@
       "providerLabel": "Playgama",
       "embedUrl": "https://playgama.com/export/game/hidden-object-clues-and-mysteries",
       "sourceUrl": "https://playgama.com/game/hidden-object-clues-and-mysteries",
-      "coverUrl": "https://static.playgama.com/p-img/pg/backfill/game-99671/preview/81e7c801da198f1ff5ad658b2edc9c5345d5ba4ff7bcce7e43949af0cbf84290?width=256&noindex=1",
+      "coverUrl": "https://releases.open-design.ai/open-game/feeds/covers/ext-playgama-hidden-object-clues-and-mysteries-a42cde3eab.avif",
       "license": "Playgama Embed",
       "allowRemix": false,
-      "rank": 11,
+      "rank": 10,
       "chartName": "Playgama Featured",
       "tags": [
         "Playgama",
@@ -525,10 +368,10 @@
       "providerLabel": "Playgama",
       "embedUrl": "https://playgama.com/export/game/baydayio",
       "sourceUrl": "https://playgama.com/game/baydayio",
-      "coverUrl": "https://static.playgama.com/p-img/pg/baydayio/preview/c7335844b2cc46f5b7aca525274e919a?width=256&noindex=1",
+      "coverUrl": "https://releases.open-design.ai/open-game/feeds/covers/ext-playgama-baydayio-dad36cfd9f.avif",
       "license": "Playgama Embed",
       "allowRemix": false,
-      "rank": 12,
+      "rank": 11,
       "chartName": "Playgama Featured",
       "tags": [
         "Playgama",
@@ -536,6 +379,8 @@
         "Featured"
       ],
       "ipClean": true,
+      "tier": "B",
+      "ageRating": "all",
       "probe": {
         "passed": true,
         "frameLoaded": true,
@@ -559,10 +404,10 @@
       "providerLabel": "Playgama",
       "embedUrl": "https://playgama.com/export/game/piece-of-cake-merge--bake",
       "sourceUrl": "https://playgama.com/game/piece-of-cake-merge--bake",
-      "coverUrl": "https://static.playgama.com/p-img/pg/piece-of-cake-merge--bake/preview/623a1ac5f6f84b289795bac9bbab018c?width=256&noindex=1",
+      "coverUrl": "https://releases.open-design.ai/open-game/feeds/covers/ext-playgama-piece-of-cake-merge--bake-fdfe2def37.avif",
       "license": "Playgama Embed",
       "allowRemix": false,
-      "rank": 13,
+      "rank": 12,
       "chartName": "Playgama Featured",
       "tags": [
         "Playgama",
@@ -570,6 +415,8 @@
         "Featured"
       ],
       "ipClean": true,
+      "tier": "B",
+      "ageRating": "all",
       "probe": {
         "passed": true,
         "frameLoaded": true,
@@ -580,6 +427,42 @@
         "totalKB": 0,
         "reason": "Passed (5.0s, 0 KB)",
         "probedAt": "2026-12-01T08:16:21.632Z"
+      }
+    },
+    {
+      "id": "ext-playgama-secret-hall-hidden-objects",
+      "slug": "secret-hall-hidden-objects",
+      "title": "Secret Hall: Hidden Objects",
+      "description": "Playgama Featured · HTML5 instant play via Playgama",
+      "genre": "casual",
+      "orientation": "landscape",
+      "provider": "playgama",
+      "providerLabel": "Playgama",
+      "embedUrl": "https://playgama.com/export/game/secret-hall-hidden-objects",
+      "sourceUrl": "https://playgama.com/game/secret-hall-hidden-objects",
+      "coverUrl": "https://releases.open-design.ai/open-game/feeds/covers/ext-playgama-secret-hall-hidden-objects-e60a17af6e.avif",
+      "license": "Playgama Embed",
+      "allowRemix": false,
+      "rank": 13,
+      "chartName": "Playgama Featured",
+      "tags": [
+        "Playgama",
+        "HTML5",
+        "Featured"
+      ],
+      "ipClean": true,
+      "tier": "C",
+      "ageRating": "all",
+      "probe": {
+        "passed": true,
+        "frameLoaded": true,
+        "nonBlackCanvas": true,
+        "noLoginWall": true,
+        "staysInFrame": true,
+        "loadMs": 4122,
+        "totalKB": 42,
+        "reason": "Passed (4.1s, 42 KB)",
+        "probedAt": "2026-12-01T08:16:43.730Z"
       }
     }
   ]

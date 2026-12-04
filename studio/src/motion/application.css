@@ -4,6 +4,7 @@
 .om-application > .motion-workspace { grid-column: 1; width: auto; height: auto; margin: 0 var(--motion-space-4) var(--motion-space-4); }
 .om-application .om-app-stage-body > .motion-workspace,
 .om-application .om-app-stage > .motion-workspace { flex: 1 1 auto; width: auto; height: auto; margin: 0; }
+.motion-workspace > .om-empty { flex: 1 1 auto; width: 100%; min-width: 0; align-content: center; }
 .om-app-brand { display: flex; align-items: center; gap: var(--motion-space-8); flex: 0 0 auto; }
 .om-app-brand .motion-brand-lockup { height: var(--motion-space-16); }
 @container (width > 700px) {
@@ -237,12 +238,12 @@
 .om-model-choice-list strong, .om-model-choice-list small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .om-model-choice-list strong { font-weight: var(--motion-weight-medium); }
 .om-model-choice-list small { margin-top: var(--motion-space-4); }
-@media (max-width: 1200px) {
+@container app-stage (max-width: 1020px) {
   .om-provider-detail-inner { padding: var(--motion-space-20); }
   .om-settings-page { padding: var(--motion-space-24); }
   .om-account-summary { align-items: flex-start; flex-direction: column; }
 }
-@media (max-width: 900px) {
+@container app-stage (max-width: 780px) {
   .om-settings-center { flex-direction: column; }
   .om-settings-navigation-slot { flex: 0 0 auto; }
   .om-settings-navigation { width: auto; height: auto; padding: var(--motion-space-6); border-right: 0; border-bottom: 1px solid var(--motion-border-subtle); }
@@ -252,7 +253,7 @@
   .om-settings-main { min-height: 0; }
   .om-provider-list { flex-basis: 200px; }
 }
-@media (max-width: 680px) {
+@container app-stage (max-width: 600px) {
   .om-app-header { gap: var(--motion-space-8); padding-inline: var(--motion-space-8); }
   .om-app-header-actions { margin-left: 0; }
   .om-app-header-links a span { display: none; }
@@ -305,7 +306,7 @@
 .om-agent-choice-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--motion-space-16); }
 .om-agent-choice-fields[data-compact="true"] { grid-template-columns: minmax(0, 1fr); }
 .om-agent-choice-fields > .om-label { min-width: 0; }
-@media (max-width: 680px) {
+@container app-stage (max-width: 600px) {
   .om-agent-choice-fields, .om-default-param-grid { grid-template-columns: minmax(0, 1fr); }
 }
 

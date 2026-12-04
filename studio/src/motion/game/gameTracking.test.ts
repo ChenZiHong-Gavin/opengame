@@ -90,6 +90,9 @@ it('reports Game detail/handoff exposures, trailer actions, and Assets game entr
   const searchId = crypto.randomUUID();
   tracking.reportGameSearch(searchId, '  snake  ', 0, 'arcade');
   tracking.reportGameSearch(crypto.randomUUID(), '   ', 10, 'all');
+  tracking.reportGameSearch(crypto.randomUUID(), 'a', 0, 'all');
+  const cjkSearchId = crypto.randomUUID();
+  tracking.reportGameSearch(cjkSearchId, '车', 4, 'all');
 
   expect(of('surface_view')).toEqual([
     expect.objectContaining({ page_name: 'creative_studio', studio_id: 'game', area: 'game_detail', element: 'detail', game_id: mine.id }),
@@ -97,6 +100,7 @@ it('reports Game detail/handoff exposures, trailer actions, and Assets game entr
   ]);
   expect(of('game_search_result')).toEqual([
     expect.objectContaining({ page_name: 'creative_studio', studio_id: 'game', area: 'game_market', search_id: searchId, search_keyword: 'snake', query_length: 5, result_count: 0, outcome: 'success', filter_value: 'arcade' }),
+    expect.objectContaining({ page_name: 'creative_studio', studio_id: 'game', area: 'game_market', search_id: cjkSearchId, search_keyword: '车', query_length: 1, result_count: 4, outcome: 'success' }),
   ]);
   expect(of('game_action_result').map(row => [row.action, row.outcome])).toEqual([
     ['start_trailer', 'success'],
@@ -120,12 +124,14 @@ it('reports leaderboard exposure and clicks with the board, data source and rank
   tracking.reportLeaderboardTabShown();
   tracking.reportLeaderboardChipClick({ id: 'monetize', data: 'curated' });
   tracking.reportLeaderboardRemix({ id: 'market_trends', data: 'live' }, 1, card());
+  tracking.reportGameClick('game_detail', 'remix_game', card(), { leaderboard_id: 'social', leaderboard_data: 'live' });
   tracking.reportLeaderboardRegionChange('cn');
   tracking.reportLeaderboardOpportunityClick('stone-gacha', 1);
   expect(of('surface_view').at(-1)).toEqual(expect.objectContaining({ area: 'game_leaderboard', element: 'library' }));
-  expect(of('ui_click').slice(-4)).toEqual([
+  expect(of('ui_click').slice(-5)).toEqual([
     expect.objectContaining({ area: 'game_leaderboard', element: 'collection_tab', leaderboard_id: 'monetize', leaderboard_data: 'curated' }),
     expect.objectContaining({ area: 'game_leaderboard', element: 'remix_game', leaderboard_id: 'market_trends', leaderboard_data: 'live', position: 1, game_id: 'tennis-go-wild' }),
+    expect.objectContaining({ area: 'game_detail', element: 'remix_game', leaderboard_id: 'social', leaderboard_data: 'live', game_id: 'tennis-go-wild' }),
     expect.objectContaining({ area: 'game_leaderboard', element: 'filter_option', filter_value: 'cn' }),
     expect.objectContaining({ area: 'game_leaderboard', element: 'try_prompt', leaderboard_id: 'opportunities', leaderboard_data: 'live', position: 1, filter_value: 'stone-gacha' }),
   ]);

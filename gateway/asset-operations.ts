@@ -1,4 +1,7 @@
 import { buildCapabilityParameters, findCapability } from '../shared/capability-registry.ts';
+import { assetMediaUrl } from '../shared/asset-library.ts';
+import type { GenerationJob } from '../shared/gateway.ts';
+import { ToolInputError } from '../shared/tool-input-error.ts';
 import type { OmTracking } from '../shared/tracking.ts';
 import type { HostContext } from '../tracking/host.ts';
 import type { MediaGenerationEntrySurface } from '../tracking/tool-fields.ts';
@@ -14,11 +17,259 @@ import {
   recordPreGatewayRejection,
   spatialKindForCapability,
 } from './media-telemetry.ts';
-import { gatewayFor } from './service.ts';
+import { gatewayFor, type ModelGateway } from './service.ts';
 import { requireNativeRuntime } from '../scripts/npm-runtime.mjs';
 import { pluginRoot } from '../hyperframes.ts';
 import { readLibraryAsset } from './asset-read.ts';
 import { isStaticImageOrGlbFilename } from './asset-probe.ts';
+
+export const WAIT_ALL_DEFAULT_MS = 120_000;
+export const WAIT_ALL_MAX_MS = 180_000;
+export const WAIT_ALL_MAX_JOB_IDS = 20;
+const WAIT_ALL_POLL_INTERVAL_MS = 1_000;
+
+export type WaitAllMode = 'all' | 'any';
+
+export type CompactWaitJob = {
+  id: string;
+  state: GenerationJob['state'];
+  phase: string;
+  modality: GenerationJob['modality'];
+  model: string;
+  capabilityId?: string;
+  libraryAssets?: { assetId: string; versionId: string }[];
+  assetId?: string;
+  versionId?: string;
+  mediaUrl?: string;
+  assets?: GenerationJob['assets'];
+  savePending?: boolean;
+  error?: string;
+  errorCode?: string;
+  retryable?: boolean;
+  queueReason?: 'server_busy';
+  retryAfterSeconds?: number;
+  hint?: string;
+};
+
+export type WaitAllResult = {
+  done: boolean;
+  mode: WaitAllMode;
+  completed: string[];
+  failed: string[];
+  pending: string[];
+  jobs: CompactWaitJob[];
+  topup?: unknown;
+  codexRecovery?: unknown;
+  settingsHandoff?: unknown;
+  _upgradeLinkResult?: unknown;
+};
+
+function toCompactWaitJob(gateway: ModelGateway, job: GenerationJob, now: number): CompactWaitJob {
+  const firstAsset = job.libraryAssets?.[0];
+  const busyFields = busyQueueGuidanceForJob(job, now, gateway.effectiveNextAttemptAt(job, now));
+  return {
+    id: job.id,
+    state: job.state,
+    phase: job.phase,
+    modality: job.modality,
+    model: job.model.id,
+    ...(job.capabilityId ? { capabilityId: job.capabilityId } : {}),
+    ...(job.libraryAssets?.length ? { libraryAssets: job.libraryAssets } : {}),
+    ...(firstAsset ? {
+      assetId: firstAsset.assetId,
+      versionId: firstAsset.versionId,
+      mediaUrl: assetMediaUrl(firstAsset.assetId, firstAsset.versionId),
+    } : {}),
+    ...(job.assets?.length ? { assets: job.assets } : {}),
+    ...(job.savePending ? { savePending: true } : {}),
+    ...(job.error ? { error: job.error } : {}),
+    ...(job.errorCode ? { errorCode: job.errorCode } : {}),
+    ...(typeof job.retryable === 'boolean' ? { retryable: job.retryable } : {}),
+    ...busyFields,
+  };
+}
+
+/**
+ * Waits in a single server-side call for up to 20 generation jobs to reach terminal state
+ * (`completed`, `failed`, or `cancelled`) under `mode: 'all'` (default) or `mode: 'any'`.
+ * Wakes immediately on in-process job updates while keeping a bounded poll fallback for cross-process writes.
+ */
+export async function waitForGenerationJobs(
+  store: WorkspaceStore,
+  gateway: ModelGateway,
+  args: { jobIds?: unknown; waitMs?: unknown; mode?: unknown; waitMode?: unknown; projectId?: unknown },
+  options: {
+    requireLibrary?: boolean;
+    channel?: 'gui' | 'mcp';
+    mcpChannel?: McpChannel;
+    tracking?: OmTracking;
+    host?: HostContext;
+    emitUpgradeLinkResult?: boolean;
+    signal?: AbortSignal;
+    pollIntervalMs?: number;
+  } = {},
+): Promise<WaitAllResult> {
+  if (!Array.isArray(args.jobIds) || args.jobIds.length === 0) {
+    throw new ToolInputError('jobIds must be a non-empty array of 1–20 job IDs', 'jobIds', args.jobIds === undefined ? 'missing' : 'invalid_type');
+  }
+  if (args.jobIds.length > WAIT_ALL_MAX_JOB_IDS) {
+    throw new ToolInputError(`jobIds supports at most ${WAIT_ALL_MAX_JOB_IDS} job IDs`, 'jobIds', 'out_of_range');
+  }
+  const uniqueIds: string[] = [];
+  const seen = new Set<string>();
+  for (const rawId of args.jobIds) {
+    if (typeof rawId !== 'string' || !rawId.trim()) {
+      throw new ToolInputError('Every entry in jobIds must be a non-empty job ID string', 'jobIds', 'invalid_type');
+    }
+    const id = rawId.trim();
+    if (!seen.has(id)) {
+      seen.add(id);
+      uniqueIds.push(id);
+    }
+  }
+  const rawMode = args.waitMode ?? args.mode;
+  let mode: WaitAllMode = 'all';
+  if (rawMode !== undefined) {
+    if (rawMode !== 'all' && rawMode !== 'any') {
+      throw new ToolInputError('mode for wait_all must be "all" or "any"', 'mode', 'invalid_enum');
+    }
+    mode = rawMode;
+  }
+  let waitMs = WAIT_ALL_DEFAULT_MS;
+  if (args.waitMs !== undefined) {
+    if (typeof args.waitMs !== 'number' || !Number.isFinite(args.waitMs) || args.waitMs < 0) {
+      throw new ToolInputError('waitMs must be a non-negative number', 'waitMs', 'out_of_range');
+    }
+    waitMs = Math.min(WAIT_ALL_MAX_MS, Math.floor(args.waitMs));
+  }
+
+  const projectIdFilter = typeof args.projectId === 'string' && args.projectId.trim() ? args.projectId.trim() : undefined;
+  const loadSnapshot = async (): Promise<GenerationJob[]> => {
+    const jobs = await Promise.all(uniqueIds.map(id => gateway.getJob(id)));
+    for (const job of jobs) {
+      if (options.requireLibrary && !job.library && !job.saveToLibrary) {
+        throw new Error('ASSET_JOB_NOT_FOUND');
+      }
+      if (projectIdFilter && job.projectId !== projectIdFilter) {
+        throw new Error('GENERATION_NOT_FOUND: job does not belong to this project');
+      }
+    }
+    return jobs;
+  };
+
+  const evaluate = (jobs: GenerationJob[]) => {
+    const completed: string[] = [];
+    const failed: string[] = [];
+    const pending: string[] = [];
+    for (const job of jobs) {
+      if (job.state === 'completed') completed.push(job.id);
+      else if (job.state === 'failed' || job.state === 'cancelled') failed.push(job.id);
+      else pending.push(job.id);
+    }
+    const done = mode === 'any'
+      ? (completed.length > 0 || failed.length > 0)
+      : pending.length === 0;
+    return { done, completed, failed, pending };
+  };
+
+  const deadline = Date.now() + waitMs;
+  const pollIntervalMs = options.pollIntervalMs
+    ?? (typeof gateway.options.pollMs === 'number' && gateway.options.pollMs > 0
+      ? Math.min(WAIT_ALL_POLL_INTERVAL_MS, Math.max(20, Math.floor(gateway.options.pollMs)))
+      : WAIT_ALL_POLL_INTERVAL_MS);
+  const idSet = new Set(uniqueIds);
+  const signal = options.signal;
+
+  let jobs = await loadSnapshot();
+  let summary = evaluate(jobs);
+
+  if (!summary.done && waitMs > 0 && !signal?.aborted) {
+    let wakeWaiter: (() => void) | undefined;
+    let dirty = false;
+    const unsubscribe = gateway.subscribeJobUpdates(updated => {
+      if (!idSet.has(updated.id)) return;
+      dirty = true;
+      const wake = wakeWaiter;
+      wakeWaiter = undefined;
+      wake?.();
+    });
+    try {
+      while (!summary.done && Date.now() < deadline && !signal?.aborted) {
+        if (!dirty) {
+          const remainingMs = deadline - Date.now();
+          if (remainingMs <= 0) break;
+          const stepMs = Math.min(pollIntervalMs, Math.max(10, remainingMs));
+          await new Promise<void>(resolve => {
+            let settled = false;
+            const finish = () => {
+              if (settled) return;
+              settled = true;
+              clearTimeout(timer);
+              signal?.removeEventListener('abort', finish);
+              if (wakeWaiter === finish) wakeWaiter = undefined;
+              resolve();
+            };
+            wakeWaiter = finish;
+            const timer = setTimeout(finish, stepMs);
+            timer.unref?.();
+            if (signal) {
+              if (signal.aborted) {
+                finish();
+                return;
+              }
+              signal.addEventListener('abort', finish, { once: true });
+            }
+          });
+        }
+        dirty = false;
+        if (signal?.aborted) break;
+        jobs = await loadSnapshot();
+        summary = evaluate(jobs);
+      }
+    } finally {
+      unsubscribe();
+    }
+  }
+
+  const now = Date.now();
+  const channel = options.channel ?? 'mcp';
+  const mcpChannel = options.mcpChannel ?? 'mcp_stdio';
+  let handoffExtra: Record<string, unknown> = {};
+  if (channel !== 'gui' && summary.failed.length > 0) {
+    const failedJobs = jobs.filter(job => job.state === 'failed');
+    for (const failedJob of failedJobs) {
+      const handoffOptions = {
+        channel,
+        mcpChannel,
+        studioId: (failedJob.projectId ? 'motion' : 'assets') as 'motion' | 'assets',
+        directory: (store.workspaceStore ?? store).directory,
+        tracking: options.tracking,
+        host: options.host,
+        emitUpgradeLinkResult: options.emitUpgradeLinkResult ?? true,
+      };
+      const topupFields = await balanceLowTopupForJob(gateway, failedJob, handoffOptions);
+      if (Object.keys(topupFields).length > 0) {
+        handoffExtra = topupFields;
+        break;
+      }
+      const codexFields = await codexRecoveryHandoffForJob(gateway, failedJob, handoffOptions);
+      if (Object.keys(codexFields).length > 0) {
+        handoffExtra = codexFields;
+        break;
+      }
+    }
+  }
+
+  return {
+    done: summary.done,
+    mode,
+    completed: summary.completed,
+    failed: summary.failed,
+    pending: summary.pending,
+    jobs: jobs.map(job => toCompactWaitJob(gateway, job, now)),
+    ...handoffExtra,
+  };
+}
 
 export async function assetOperation(
   store: WorkspaceStore,
@@ -30,10 +281,22 @@ export async function assetOperation(
   mcpChannel: McpChannel = 'mcp_stdio',
   emitUpgradeLinkResult = true,
   entrySurfaceOverride?: MediaGenerationEntrySurface,
+  signal?: AbortSignal,
 ) {
   const library = new AssetLibrary(store), gateway = gatewayFor(store, tracking);
   if (args.action === 'list') return library.list(args);
   if (args.action === 'read') return readLibraryAsset(library, args);
+  if (args.action === 'wait_all') {
+    return waitForGenerationJobs(store, gateway, args, {
+      requireLibrary: true,
+      channel,
+      mcpChannel,
+      tracking,
+      host,
+      emitUpgradeLinkResult,
+      signal,
+    });
+  }
   if (args.action === 'get') {
     const asset = await library.get(args.assetId);
     return { asset, ...(args.versionId ? { version: (await library.resolve({ assetId: args.assetId, versionId: args.versionId }, true)).version } : {}) };

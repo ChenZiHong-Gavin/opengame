@@ -638,6 +638,32 @@ describe('LegacyQueryRedirect', () => {
     expect(workspaceHistoryIndex()).toBe(0);
   });
 
+  it.each([
+    ['/game?id=game-123', '/studios/game?game=game-123'],
+    ['/studios/game?id=game-123', '/studios/game?game=game-123'],
+    ['/?page=game&id=game-123', '/studios/game?game=game-123'],
+    ['/studios/game/?id=game-123', '/studios/game?game=game-123'],
+    ['/game?id=legacy&game=explicit&embed=1#preview', '/studios/game?embed=1&game=explicit#preview'],
+  ])('redirects legacy game link %s in place', async (initialHref, expectedHref) => {
+    let observed = '';
+    function Probe() {
+      const loc = useLocation();
+      observed = `${loc.pathname}${loc.search}${loc.hash}`;
+      return null;
+    }
+
+    await act(async () =>
+      root.render(
+        <StudioRouterProvider memory initialEntries={[initialHref]}>
+          <Probe />
+        </StudioRouterProvider>,
+      ),
+    );
+
+    expect(observed).toBe(expectedHref);
+    expect(workspaceHistoryIndex()).toBe(0);
+  });
+
   it('recognizes runtime-promoted live capability create routes in standalone gate and legacy redirects', async () => {
     const { resolveCapabilityCatalog } = await import('../../../shared/capability-registry');
     const { isStandaloneSpaPath } = await import('../../../shared/spa-routes');

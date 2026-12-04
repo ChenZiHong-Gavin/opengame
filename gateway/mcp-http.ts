@@ -2,7 +2,7 @@ import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypt
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import path from 'node:path';
 import { rpc, releaseRegistry, modernMcpServer, type McpRpcOptions } from '../mcp.ts';
-import { isKernelV2Enabled } from '../shared/opendesign-kernel-tools.ts';
+import { resolveDefaultV2KernelMode } from '../shared/opendesign-kernel-tools.ts';
 import { hasMcpEnvelope, loadModernMcpSdk, modernMcpVersion } from '../shared/mcp-modern.ts';
 import {
   MCP_HTTP_PATH,
@@ -17,7 +17,7 @@ import {
 } from '../shared/mcp-http.ts';
 import { createMcpClientState, type McpClientState } from '../shared/mcp-template-recommendations.ts';
 import type { HostContext } from '../tracking/host.ts';
-import { normalizeMcpCallerSurface } from '../tracking/tool-fields.ts';
+import { normalizeMcpCallerSurface, type McpCallerSurface } from '../tracking/tool-fields.ts';
 import type { WorkspaceStore } from '../workspace.ts';
 import { allowedHosts, deploymentMode, resolvePublicOrigin } from './agent-runtimes.ts';
 import { readSettings, writeSettings } from './settings-storage.ts';
@@ -58,6 +58,7 @@ export type McpPhase1Invoker = (payload: {
   trackingHost: HostContext;
   trackingContext?: string;
   channel?: 'mcp_stdio' | 'mcp_http';
+  callerSurface?: McpCallerSurface;
 }) => Promise<any>;
 
 function sha256Hex(value: string): string {
@@ -353,7 +354,7 @@ export class McpHttpGateway {
       return;
     }
 
-    const kernelMode: 'legacy' | 'v2' = isKernelV2Enabled(env) ? 'v2' : 'legacy';
+    const kernelMode: 'legacy' | 'v2' = resolveDefaultV2KernelMode(env);
     let auth: { scope: McpTokenScope; tokenId?: string };
     try {
       auth = await this.authenticate(req, options.editorToken, env);

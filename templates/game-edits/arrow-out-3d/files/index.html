@@ -1,0 +1,358 @@
+<!DOCTYPE html>
+<html>
+<head>
+<script>
+(function(){
+  function ok(n){try{var s=window[n];if(!s)return false;var k='__og_t__';s.setItem(k,'1');s.removeItem(k);return true;}catch(e){return false;}}
+  function mk(){var d=Object.create(null);return{getItem:function(k){k=String(k);return Object.prototype.hasOwnProperty.call(d,k)?d[k]:null;},setItem:function(k,v){d[String(k)]=String(v);},removeItem:function(k){delete d[String(k)];},clear:function(){d=Object.create(null);},key:function(i){return Object.keys(d)[i]||null;},get length(){return Object.keys(d).length;}};}
+  ['localStorage','sessionStorage'].forEach(function(n){if(!ok(n)){try{Object.defineProperty(window,n,{configurable:true,value:mk()});}catch(e){}}});
+})();
+</script>
+<script>
+(function(){
+  var MAP={"assets/internal/import/0b/0b2bbb7a0.json":["0b2bbb7a0.json.part0","0b2bbb7a0.json.part1"]};
+  function matchKey(u){
+    if(typeof u!=='string') return null;
+    var clean=u.split('?')[0].split('#')[0];
+    for(var k in MAP){
+      if(clean===k||clean==='./'+k||clean.endsWith('/'+k)) return k;
+    }
+    return null;
+  }
+  function loadBuf(u,k){
+    var clean=u.split('?')[0].split('#')[0];
+    var idx=clean.lastIndexOf(k);
+    var pre=idx>=0?clean.slice(0,idx):'';
+    var dir=k.lastIndexOf('/')>=0?k.slice(0,k.lastIndexOf('/')+1):'';
+    return Promise.all(MAP[k].map(function(p){
+      return origFetch(pre+dir+p).then(function(r){if(!r.ok)throw new Error('HTTP '+r.status);return r.arrayBuffer();});
+    })).then(function(bufs){
+      var total=0; for(var i=0;i<bufs.length;i++) total+=bufs[i].byteLength;
+      var out=new Uint8Array(total), off=0;
+      for(var j=0;j<bufs.length;j++){out.set(new Uint8Array(bufs[j]),off);off+=bufs[j].byteLength;}
+      return out.buffer;
+    });
+  }
+  var origFetch=window.fetch.bind(window);
+  window.fetch=function(input,init){
+    var u=typeof input==='string'?input:(input&&input.url)||'';
+    var k=matchKey(u);
+    if(!k) return origFetch(input,init);
+    return loadBuf(u,k).then(function(buf){
+      var ct=k.endsWith('.json')?'application/json':k.endsWith('.svg')?'image/svg+xml':k.endsWith('.mp3')?'audio/mpeg':k.endsWith('.wav')?'audio/wav':'application/octet-stream';
+      return new Response(buf,{status:200,headers:{'Content-Type':ct}});
+    });
+  };
+  var X=window.XMLHttpRequest, origOpen=X.prototype.open, origSend=X.prototype.send;
+  X.prototype.open=function(m,u){this.__ckUrl=u;this.__ckKey=matchKey(u);return origOpen.apply(this,arguments);};
+  X.prototype.send=function(){
+    var self=this;
+    if(!self.__ckKey) return origSend.apply(self,arguments);
+    loadBuf(self.__ckUrl,self.__ckKey).then(function(buf){
+      var rt=self.responseType||'', val=buf;
+      if(rt===''||rt==='text'){val=new TextDecoder('utf-8').decode(buf);}
+      else if(rt==='json'){val=JSON.parse(new TextDecoder('utf-8').decode(buf));}
+      else if(rt==='blob'){val=new Blob([buf]);}
+      Object.defineProperty(self,'readyState',{configurable:true,value:4});
+      Object.defineProperty(self,'status',{configurable:true,value:200});
+      Object.defineProperty(self,'response',{configurable:true,value:val});
+      if(rt===''||rt==='text'){Object.defineProperty(self,'responseText',{configurable:true,value:val});}
+      if(typeof self.onprogress==='function') self.onprogress({lengthComputable:true,loaded:buf.byteLength,total:buf.byteLength});
+      self.dispatchEvent(new Event('readystatechange'));
+      self.dispatchEvent(new Event('load'));
+    }).catch(function(){self.dispatchEvent(new Event('error'));});
+  };
+  var origAppend=Node.prototype.appendChild;
+  Node.prototype.appendChild=function(el){
+    if(el&&el.tagName==='STYLE'&&el.textContent&&el.textContent.indexOf('@font-face')>=0){
+      var txt=el.textContent;
+      for(var fk in MAP){
+        if((fk.endsWith('.ttf')||fk.endsWith('.otf')||fk.endsWith('.woff2'))&&txt.indexOf(fk)>=0){
+          var fm=txt.match(/font-family\s*:\s*['"]?([^;'"]+)['"]?/i);
+          var fam=fm?fm[1].trim():'custom-font';
+          el.textContent='';
+          loadBuf(fk,fk).then(function(buf){
+            if(typeof FontFace!=='undefined'){
+              var ff=new FontFace(fam,buf);
+              return ff.load().then(function(loaded){document.fonts.add(loaded);});
+            }
+          }).catch(function(){});
+          break;
+        }
+      }
+    }
+    return origAppend.call(this,el);
+  };
+})();
+</script>
+  <meta charset="utf-8">
+
+  <title>3D 箭头消消乐</title>
+
+  
+  <meta name="viewport"
+        content="width=device-width,user-scalable=no,initial-scale=1,minimum-scale=1,maximum-scale=1,minimal-ui=true"/>
+
+  
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="format-detection" content="telephone=no">
+
+  <!-- force webkit on 360 -->
+  <meta name="renderer" content="webkit"/>
+  <meta name="force-rendering" content="webkit"/>
+  <!-- force edge on IE -->
+  <meta http-equiv="X-UA-Compatible" content="IE=edge,chrome=1"/>
+  <meta name="msapplication-tap-highlight" content="no">
+
+  <!-- force full screen on some browser -->
+  <meta name="full-screen" content="yes"/>
+  <meta name="x5-fullscreen" content="true"/>
+  <meta name="360-fullscreen" content="true"/>
+
+  <!--fix fireball/issues/3568 -->
+  <!--<meta name="browsermode" content="application">-->
+  <meta name="x5-page-mode" content="app">
+
+  <!--<link rel="apple-touch-icon" href=".png" />-->
+  <!--<link rel="apple-touch-icon-precomposed" href=".png" />-->
+
+  <link rel="stylesheet" type="text/css" href="style.css"/>
+<script>
+(function(){
+  var SKINS = {
+    'meme-doodle': {
+      mode: 1,
+      spec: [0.15, 16, 1.0],
+      palette: [[255,232,102],[255,148,96],[142,222,108],[122,208,255],[255,248,225],[255,168,205]],
+      arrowHex: [22, 20, 26],
+      overlay: 'radial-gradient(ellipse at 50% 45%, rgba(255,255,255,0.06) 0%, rgba(20,40,12,0.18) 100%)',
+      fallbackBg: 'linear-gradient(180deg, #b8e8ff 0%, #c8f09c 60%, #96d666 100%)'
+    },
+    'tactile-toy': {
+      mode: 2,
+      spec: [0.95, 84, 1.0],
+      palette: [[255,152,138],[126,226,198],[126,196,255],[255,220,116],[255,164,214],[182,162,255]],
+      arrowHex: [255, 255, 255],
+      overlay: 'radial-gradient(ellipse at 50% 42%, rgba(255,250,242,0.16) 0%, rgba(92,52,24,0.22) 100%)',
+      fallbackBg: 'linear-gradient(180deg, #ffe9d6 0%, #f7ccb0 100%)'
+    },
+    'hyper-cartoon': {
+      mode: 3,
+      spec: [0.65, 42, 1.0],
+      palette: [[56,162,255],[255,196,38],[255,98,92],[66,214,122],[184,108,255],[255,134,42]],
+      arrowHex: [255, 255, 255],
+      overlay: 'radial-gradient(ellipse at 50% 44%, rgba(255,255,255,0.10) 0%, rgba(20,45,95,0.24) 100%)',
+      fallbackBg: 'linear-gradient(180deg, #74cbff 0%, #d8f0ff 55%, #ffe5a3 100%)'
+    },
+    'cozy-handpainted': {
+      mode: 4,
+      spec: [0.12, 14, 1.0],
+      palette: [[154,188,142],[236,192,126],[224,148,118],[242,230,202],[136,178,184],[214,166,144]],
+      arrowHex: [78, 52, 34],
+      overlay: 'radial-gradient(ellipse at 50% 45%, rgba(255,248,230,0.10) 0%, rgba(44,32,16,0.28) 100%)',
+      fallbackBg: 'linear-gradient(180deg, #f3e8cf 0%, #c8d9b8 100%)'
+    },
+    'guochao-ink': {
+      mode: 5,
+      spec: [0.80, 68, 1.0],
+      palette: [[118,178,158],[240,231,206],[204,72,62],[64,104,132],[214,168,86],[148,188,176]],
+      arrowHex: [252, 214, 108],
+      lightArrowHex: [176, 44, 36],
+      overlay: 'radial-gradient(ellipse at 50% 46%, rgba(250,245,230,0.12) 0%, rgba(22,38,44,0.26) 100%)',
+      fallbackBg: 'linear-gradient(180deg, #e7e2d1 0%, #99b8af 65%, #4a6b6e 100%)'
+    },
+    'spooky-toon': {
+      mode: 6,
+      spec: [0.45, 32, 1.0],
+      palette: [[44,38,76],[58,42,88],[36,56,74],[66,40,70],[42,46,84],[54,36,68]],
+      arrowHex: [108, 248, 226],
+      arrowPalette: [[108,248,226],[255,186,72],[218,144,255],[154,255,112]],
+      overlay: 'radial-gradient(ellipse at 50% 45%, rgba(132,90,255,0.14) 0%, rgba(8,6,20,0.52) 100%)',
+      fallbackBg: 'linear-gradient(180deg, #1b1534 0%, #100d22 100%)'
+    },
+    'wasteland-comic': {
+      mode: 7,
+      spec: [0.50, 36, 1.0],
+      palette: [[96,112,78],[216,158,46],[168,78,48],[78,90,104],[178,148,104],[136,86,62]],
+      arrowHex: [24, 20, 16],
+      overlay: 'radial-gradient(ellipse at 50% 45%, rgba(255,180,90,0.08) 0%, rgba(18,12,8,0.44) 100%)',
+      fallbackBg: 'linear-gradient(180deg, #6e462a 0%, #2e241d 100%)'
+    },
+    'retro-pixel': {
+      mode: 8,
+      spec: [0.25, 16, 1.0],
+      palette: [[224,68,78],[248,196,44],[68,196,102],[62,138,242],[168,88,236],[244,132,48]],
+      arrowHex: [255, 250, 212],
+      lightArrowHex: [26, 22, 42],
+      overlay: 'radial-gradient(ellipse at 50% 46%, rgba(88,108,240,0.10) 0%, rgba(8,10,28,0.46) 100%)',
+      fallbackBg: 'linear-gradient(180deg, #1a1e44 0%, #0e1026 100%)'
+    }
+  };
+  var qs = new URLSearchParams(window.location.search);
+  var sid = (qs.get('skin') || '').trim();
+  var cfg = SKINS[sid] || null;
+  window.__OG_ARROW3D_SKIN_ID = cfg ? sid : '';
+  window.__OG_ARROW3D_SKIN = cfg;
+
+  window.__OG_ARROW3D_ARROW_COLOR = function(r, g, b) {
+    if (!cfg) return [0, 0, 0];
+    if (cfg.arrowPalette && cfg.arrowPalette.length) {
+      var idx = ((r * 5 + g * 11 + b * 17) >>> 0) % cfg.arrowPalette.length;
+      return cfg.arrowPalette[idx];
+    }
+    var luma = 0.299 * r + 0.587 * g + 0.114 * b;
+    if (cfg.lightArrowHex && luma > 176) return cfg.lightArrowHex;
+    return cfg.arrowHex || [255, 255, 255];
+  };
+
+  // Deterministic palette mapper: keeps multi-color voxel sculptures recognizable while turning plain white Level 1 into rich artisan multi-tone cubes!
+  window.__OG_ARROW3D_MAP_COLOR = function(r, g, b, idx, total) {
+    if (!cfg) return { r: r, g: g, b: b };
+    var pal = cfg.palette;
+    var isPlainWhite = (r >= 228 && g >= 228 && b >= 228);
+    var p;
+    if (isPlainWhite && total <= 16) {
+      p = pal[idx % pal.length];
+    } else {
+      var hash = ((r * 3 + g * 7 + b * 13) >>> 0) % pal.length;
+      p = pal[hash];
+    }
+    return { r: p[0], g: p[1], b: p[2] };
+  };
+
+  window.__OG_ARROW3D_READY_SENT = false;
+  window.__OG_ARROW3D_CLEARED = false;
+  function postOgState(payload) {
+    try { window.parent && window.parent.postMessage(payload, '*'); } catch (_) {}
+  }
+  window.__OG_ARROW3D_EMIT = function(kind, level) {
+    var lv = typeof level === 'number' && isFinite(level) ? level : 1;
+    if (kind === 'spawn') {
+      window.__OG_ARROW3D_CLEARED = false;
+      if (!window.__OG_ARROW3D_READY_SENT) {
+        window.__OG_ARROW3D_READY_SENT = true;
+        postOgState({ type: 'og-state', event: 'ready', mode: 'play', level: lv });
+      }
+      postOgState({ type: 'og-state', event: 'level_start', mode: 'play', level: lv });
+    } else if (kind === 'clear') {
+      window.__OG_ARROW3D_CLEARED = true;
+      postOgState({ type: 'og-state', event: 'level_clear', mode: 'play', level: lv });
+    }
+  };
+  window.addEventListener('message', function(ev) {
+    var d = ev && ev.data;
+    if (!d || typeof d !== 'object') return;
+    if (d.type === 'og-start') {
+      var sp = window.__OG_ARROW3D_SPAWNER;
+      if (sp) {
+        if (window.__OG_ARROW3D_CLEARED && typeof sp.nextLevel === 'function') {
+          sp.nextLevel();
+        } else {
+          postOgState({ type: 'og-state', event: 'level_start', mode: 'play', level: sp.currentLevelIndex || 1 });
+        }
+      }
+    }
+  });
+
+  if (cfg) {
+    var arrowUrl = 'skins/' + sid + '/arrow.jpg';
+    var bgUrl = 'skins/' + sid + '/bg.jpg';
+
+    // Rewrite arrow texture URLs across fetch, XHR, and Image.prototype.src
+    function rewriteArrow(u) {
+      if (typeof u !== 'string') return u;
+      if (u.indexOf('e0839b68-1211-4b8d-bb04-797758f76837.jpg') >= 0 || u.indexOf('d4ed2610-6a94-4bba-8370-b330ae3e408d@a2364.jpg') >= 0) {
+        return arrowUrl;
+      }
+      return u;
+    }
+
+    var _origFetch = window.fetch;
+    window.fetch = function(input, init) {
+      if (typeof input === 'string') {
+        var r = rewriteArrow(input);
+        if (r !== input) return _origFetch.call(this, r, init);
+      } else if (input && typeof input.url === 'string') {
+        var r2 = rewriteArrow(input.url);
+        if (r2 !== input.url) return _origFetch.call(this, r2, init);
+      }
+      return _origFetch.call(this, input, init);
+    };
+
+    var _XOpen = XMLHttpRequest.prototype.open;
+    XMLHttpRequest.prototype.open = function(m, u) {
+      arguments[1] = rewriteArrow(u);
+      return _XOpen.apply(this, arguments);
+    };
+
+    var imgDesc = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, 'src');
+    if (imgDesc && imgDesc.set) {
+      Object.defineProperty(HTMLImageElement.prototype, 'src', {
+        configurable: true,
+        get: function() { return imgDesc.get.call(this); },
+        set: function(v) { return imgDesc.set.call(this, rewriteArrow(v)); }
+      });
+    }
+
+    // Inject full-bleed scenic backdrop behind transparent 3D WebGL canvas
+    var st = document.createElement('style');
+    st.textContent =
+      'html, body { background: ' + cfg.fallbackBg + ' !important; }' +
+      '#GameDiv { position: relative; background: ' + cfg.overlay + ', url("' + bgUrl + '") center center / cover no-repeat !important; }' +
+      '#Cocos3dGameContainer, #GameCanvas { background: transparent !important; }' +
+      (sid === 'retro-pixel' ? '#GameCanvas { image-rendering: pixelated; }' : '');
+    document.head.appendChild(st);
+  }
+})();
+</script>
+
+
+</head>
+<body>
+  <div id="GameDiv" cc_exact_fit_screen="true">
+      <div id="Cocos3dGameContainer">
+        <canvas id="GameCanvas" oncontextmenu="event.preventDefault()" tabindex="99"></canvas>
+      </div>
+    </div>
+  
+
+<!-- Polyfills bundle. -->
+
+<script src="src/polyfills.bundle.js" charset="utf-8"> </script>
+
+
+<!-- SystemJS support. -->
+<script src="src/system.bundle.js" charset="utf-8"> </script>
+
+<!-- Import map -->
+<script src="src/import-map.json" type="systemjs-importmap" charset="utf-8"> </script>
+
+<script>
+(function(){
+  var chunks={"cocos-js/_virtual_cc-02f5ed49.js":["_virtual_cc-02f5ed49.part0.js","_virtual_cc-02f5ed49.part1.js","_virtual_cc-02f5ed49.part2.js","_virtual_cc-02f5ed49.part3.js","_virtual_cc-02f5ed49.part4.js"],"cocos-js/bullet.release.asm-d6d2d304.js":["bullet.release.asm-d6d2d304.part0.js","bullet.release.asm-d6d2d304.part1.js"]};
+  var proto=Object.getPrototypeOf(System),orig=proto.instantiate;
+  proto.instantiate=function(url,parent){
+    for(var key in chunks){
+      if(url.endsWith('/'+key)){
+        var base=url.slice(0,url.lastIndexOf('/')+1);
+        return Promise.all(chunks[key].map(function(p){
+          return fetch(base+p).then(function(r){if(!r.ok)throw new Error('HTTP '+r.status);return r.text();});
+        })).then(function(parts){
+          var reg=null,prev=System.register;
+          System.register=function(d,f){reg=[d,f];};
+          try{(0,eval)(parts.join(''));}finally{System.register=prev;}
+          return reg;
+        });
+      }
+    }
+    return orig.call(this,url,parent);
+  };
+})();
+</script>
+<script>
+    System.import('./index.js').catch(function(err) { console.error(err); })
+</script>
+
+</body>
+</html>

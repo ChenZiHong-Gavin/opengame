@@ -61,6 +61,25 @@ it('auto-loads in the scrolling container, preserves cards on retry and discards
   } finally { await act(async () => root.unmount()); host.remove(); }
 });
 
+it.each(['2d', '3d'] as const)('sends the Studio locale for %s keyword searches', async dimension => {
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  const fetch = vi.fn().mockImplementation(() => page([], null));
+  vi.stubGlobal('fetch', fetch);
+  const render = (query: string) => act(async () => root.render(<I18nProvider initialLocale="zh-CN"><ModelCatalogView
+    query={query} dimension={dimension} onQuery={() => {}} onDimension={() => {}} acquire={async () => {}} reloadKey={0} /></I18nProvider>));
+  const dimensionParam = dimension === '2d' ? '&dimension=2d' : '';
+  try {
+    await render('');
+    await render('地牢');
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual([
+      `/motion-api/model-catalog/search?q=${dimensionParam}`,
+      `/motion-api/model-catalog/search?q=${encodeURIComponent('地牢')}${dimensionParam}&locale=zh-CN`,
+    ]);
+  } finally { await act(async () => root.unmount()); host.remove(); }
+});
+
 it.each(['paper', 'dark'])('replaces full-card skeletons in place through loading, failure and retry in %s', async theme => {
   vi.useFakeTimers();
   vi.stubGlobal('IntersectionObserver', undefined);

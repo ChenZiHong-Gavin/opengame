@@ -21,6 +21,51 @@
       "title": "熔金拔针",
       "description": "拔针让水与熔岩混合成石头，再把金币送给小人，挑战五关。",
       "controls": "点击拔针：先用水冷却熔岩，再放金币"
+    },
+    "ja": {
+      "title": "ピン抜き救出",
+      "description": "ピンを抜いて水と溶岩を混ぜ、5つのパズルで金を届けよう。",
+      "controls": "ピンをタップ。金を落とす前に溶岩を冷やします。"
+    },
+    "ko": {
+      "title": "핀 뽑기 구조",
+      "description": "핀을 뽑아 물과 용암을 섞고 다섯 퍼즐에서 금을 전달하세요.",
+      "controls": "핀을 탭하세요. 금을 풀기 전에 용암을 식힙니다."
+    },
+    "de": {
+      "title": "Rettung mit Stiften",
+      "description": "Ziehe Stifte, mische Wasser und Lava und liefere das Gold durch fünf Rätsel.",
+      "controls": "Stifte antippen. Lava abkühlen, bevor du Gold freigibst."
+    },
+    "fr": {
+      "title": "Sauvetage à goupilles",
+      "description": "Retirez les goupilles pour mélanger eau et lave, puis livrez l’or dans cinq puzzles.",
+      "controls": "Touchez les goupilles. Refroidissez la lave avant de libérer l’or."
+    },
+    "ru": {
+      "title": "Спасение со штифтами",
+      "description": "Вытаскивайте штифты, смешивайте воду с лавой и доставьте золото в пяти головоломках.",
+      "controls": "Нажимайте штифты. Остудите лаву перед выпуском золота."
+    },
+    "es": {
+      "title": "Rescate con pasadores",
+      "description": "Saca pasadores para mezclar agua y lava y entrega el oro en cinco puzles.",
+      "controls": "Toca los pasadores. Enfría la lava antes de liberar el oro."
+    },
+    "pt-br": {
+      "title": "Resgate com pinos",
+      "description": "Puxe pinos para misturar água e lava e entregue o ouro em cinco quebra-cabeças.",
+      "controls": "Toque nos pinos. Esfrie a lava antes de liberar o ouro."
+    },
+    "it": {
+      "title": "Salvataggio con perni",
+      "description": "Estrai perni per mescolare acqua e lava e consegna l’oro in cinque rompicapi.",
+      "controls": "Tocca i perni. Raffredda la lava prima di liberare l’oro."
+    },
+    "tr": {
+      "title": "Pim çekme kurtarması",
+      "description": "Pimleri çekip su ve lavı karıştırın, ardından beş bulmacada altını ulaştırın.",
+      "controls": "Pimlere dokunun. Altını bırakmadan lavı soğutun."
     }
   },
   "orientation": "portrait",
@@ -156,5 +201,16 @@
         }
       ]
     }
-  }
+  },
+  "genreId": "puzzle",
+  "tagIds": [
+    "platform-wechat",
+    "platform-douyin",
+    "genre-puzzle",
+    "mechanic-match-merge",
+    "mechanic-puzzle-casual",
+    "format-2d",
+    "format-portrait",
+    "format-reskinnable"
+  ]
 }

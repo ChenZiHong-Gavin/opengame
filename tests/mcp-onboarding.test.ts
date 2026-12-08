@@ -208,7 +208,7 @@ test('image feature handbook scenarios cover background removal, relight and ima
   assert.ok(relight.prompt.includes(imageFeaturePrompt('relight', 'Keep the logo sharp.', { direction: 'left', temperature: 'warm', mood: 'golden-hour' })));
   assert.match(relight.prompt, /seedream-5\.5/);
   assert.ok(blend.prompt.includes(imageFeaturePrompt('image-blend', 'Place the speaker from Image 1 onto the wooden table in Image 2, matching the warm daylight and natural shadows.')));
-  assert.match(blend.prompt, /exclude 1-reference models such as seedream-5\.5/);
+  assert.match(blend.prompt, /exclude 1-reference-only models/);
   for (const scenario of [removeBg, relight, blend]) {
     assert.match(scenario.prompt, /target=providers/);
     assert.match(scenario.prompt, /action=resume/);

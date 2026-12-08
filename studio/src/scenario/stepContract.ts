@@ -65,6 +65,7 @@ export type StepProps = {
 
 export type ScenarioWorkspaceProps = {
   scenarioId: ScenarioId;
+  designEntry?: boolean;
   runId: string | null;
   stepId: string | null;
   mode?: ScenarioWorkspaceMode | null;

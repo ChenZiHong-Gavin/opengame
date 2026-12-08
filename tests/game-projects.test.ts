@@ -2,13 +2,14 @@ import { AssetLibrary } from '../gateway/asset-library.ts';
 import { mcpRegistry } from '../mcp.ts';
 import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, mkdir, writeFile, readFile, symlink, cp } from 'node:fs/promises';
+import { mkdtemp, rm, mkdir, writeFile, readFile, readdir, symlink, cp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { createServer, request } from 'node:http';
 import { once } from 'node:events';
 import vm from 'node:vm';
-import { GameProjects, GameRuntime, gameHttp, attachGameRooms, gameProjectsFor, loadExternalPlayableFeed, loadMarketTrendsFeed, loadTrendBoardFeed, resolveRemoteFeedUrl, starterLogic, dispatchGameTool, startGameBrowserPage, injectCocosChunkGuardHtml, inspectPublishPortability } from '../game-projects.ts';
+import { GameProjects, GameRuntime, gameHttp, attachGameRooms, gameProjectsFor, loadExternalPlayableFeed, loadMarketTrendsFeed, loadTrendBoardFeed, resolveRemoteFeedUrl, starterLogic, dispatchGameTool, startGameBrowserPage, injectCocosChunkGuardHtml, inspectPublishPortability, TERMINAL_GAME_PHASES, isTerminalGameState } from '../game-projects.ts';
 import { readCachedWebPublishShareStats } from '../gateway/web-publish.ts';
 import { gameTools } from '../shared/game-tools.ts';
 import { normalizeToolInput, phase1Tools, validateInput } from '../shared/phase1-tools.ts';
@@ -128,7 +129,12 @@ test('a one-click remix copies the template project files and briefs an in-place
   assert.equal((await service.read(copy.game.id,'assets/goose.txt')).content,'honk');
   const handoff=await service.handoff(copy.game.id);
   assert.match(handoff.agentInstruction,/copied from a complete, playable built-in template/);
-  assert.match(handoff.agentInstruction,/keep it playable while you work: do NOT set its status to "building"/);
+  assert.match(handoff.agentInstruction,/keep it playable while you work\./);
+  assert.match(handoff.agentInstruction,/Do NOT set its status to "building"/);
+  assert.match(handoff.agentInstruction,/open your reply with one short sentence in the user's language telling them they can keep playing the copy/);
+  assert.match(handoff.agentInstruction,/if they were already playing, they can click Refresh above the preview to load it/);
+  assert.doesNotMatch(handoff.agentInstruction,/refreshes once the changes are done|change is live in the preview/);
+  assert.equal(handoff.agentInstruction.match(/Do NOT set its status to "building"/gi)?.length,1);
   assert.match(handoff.agentInstruction,/smallest in-place edits/);
   assert.match(handoff.agentInstruction,/Verify once: opendesign_verify\(studio="game", projectId="[^"]+", verifier="validate"\), then a single opendesign_verify\(studio="game", projectId="[^"]+", verifier="playtest"\)/);
   // A game built from a brief has no template files to copy and keeps the full build workflow.
@@ -1285,6 +1291,9 @@ test('HTML and SVG have one opaque-origin sandbox CSP with local asset and room 
     assert.match(csp,/(?:^|;)\s*form-action 'none'(?:;|$)/);
     assert.doesNotMatch(csp,/allow-same-origin/);assert.equal(csp.match(/sandbox/g).length,1);
     assert.match(csp,/blob: data:|data: blob:/);assert(csp.includes(`ws://localhost:4321${prefix}/${game.id}/rooms/`));
+    assert.match(csp,/script-src [^;]*data:[^;]*blob:/);
+    assert.match(csp,/style-src [^;]*data:[^;]*blob:/);
+    assert.match(csp,/worker-src 'none'/);
     assert.equal(headers['Access-Control-Allow-Origin'],'*');
   }
 }));
@@ -2342,6 +2351,135 @@ test('shareStats follows web-publish store selection/key rules and is stripped o
   assert.deepEqual(legacyStats, { status: 'published', plays: 0, uniquePlayers: 0 });
 }));
 
+test('startGameBrowserPage supports legacy __omGame.state() hooks cleanly', async () => {
+  let phase = 'ready';
+  const legacyHook = {
+    state: () => ({ phase, score: 12 }),
+    start: () => { phase = 'playing'; },
+  };
+  const fakeWindow = { __omGame: legacyHook };
+  const fakePage = {
+    $: async () => null,
+    evaluate: async (fn: any, ...args: any[]) => {
+      const prev = (globalThis as any).window;
+      (globalThis as any).window = fakeWindow;
+      try { return await fn(...args); }
+      finally { if (prev === undefined) delete (globalThis as any).window; else (globalThis as any).window = prev; }
+    },
+    waitForFunction: async (fn: any, _opts?: any, ...args: any[]) => {
+      const prev = (globalThis as any).window;
+      (globalThis as any).window = fakeWindow;
+      try {
+        const ok = await fn(...args);
+        if (!ok) throw new Error('waitForFunction predicate returned falsy');
+      } finally {
+        if (prev === undefined) delete (globalThis as any).window; else (globalThis as any).window = prev;
+      }
+    },
+    keyboard: { press: async () => {} },
+    mouse: { click: async () => {} },
+  };
+
+  const started = await startGameBrowserPage(fakePage as any, true);
+  assert.deepEqual(started, { autoStarted: true, autoStartTimedOut: false });
+  assert.equal(phase, 'playing');
+
+  for (const terminal of ['win', 'loss'] as const) {
+    const res = gamePlaytestAssertions({
+      before: { state: { selfId: 'player-1', players: { 'player-1': { connected: true, x: 0, z: 0 } }, phase: 'playing' } },
+      after: { state: { selfId: 'player-1', players: { 'player-1': { connected: true, x: 1, z: 0 } }, phase: terminal } },
+      clients: 1,
+      script: [],
+      movementThreshold: 0,
+      expectedPhase: terminal,
+      mobile: { width: 390, height: 844, scrollWidth: 390 },
+    });
+    assert.equal(res.find(a => a.name === 'phase')?.passed, true, `expected phase=${terminal} to pass`);
+  }
+});
+
+test('bundled templates exposing window.__omGame implement getState() alongside state()', async () => {
+  const templatesDir = fileURLToPath(new URL('../templates/games/', import.meta.url));
+  const entries = await readdir(templatesDir, { withFileTypes: true });
+  let checked = 0;
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue;
+    const indexPath = path.join(templatesDir, entry.name, 'index.html');
+    const html = await readFile(indexPath, 'utf8').catch(() => null);
+    // Only templates that define the hook inline; others merely read it from an auto-start shim.
+    if (!html || !/window\.__omGame\s*=\s*\{/.test(html)) continue;
+    checked += 1;
+    assert.match(html, /window\.__omGame\s*=\s*\{[^}]*\bgetState\b/, `${entry.name}/index.html must expose window.__omGame.getState`);
+    assert.match(html, /window\.__omGame\s*=\s*\{[^}]*\bstate\b/, `${entry.name}/index.html should keep window.__omGame.state alias`);
+  }
+  assert.ok(checked >= 10, `expected at least 10 bundled templates with window.__omGame, found ${checked}`);
+});
+
+test('TERMINAL_GAME_PHASES and isTerminalGameState recognize canonical and legacy won/lost phases', () => {
+  for (const phase of ['win', 'loss', 'over', 'won', 'lost']) {
+    assert.ok((TERMINAL_GAME_PHASES as readonly string[]).includes(phase), `missing ${phase}`);
+    assert.equal(isTerminalGameState({ phase }), true);
+  }
+  assert.equal(isTerminalGameState({ result: 'victory', phase: 'playing' }), true);
+  assert.equal(isTerminalGameState({ phase: 'playing' }), false);
+  assert.equal(isTerminalGameState(undefined), false);
+});
+
+test('headless playtest runs legacy state()-only hooks and updated portrait templates without getState TypeError or 5s stall', async t => fixture(async (service) => {
+  if (!await browserExecutable().catch(() => undefined)) { t.skip('Local Chrome is unavailable; no browser download attempted'); return; }
+  const { game } = await service.create({ ...brief, orientation: 'portrait' });
+  await service.write(game.id, [{
+    path: 'index.html',
+    content: `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>html,body{margin:0;overflow:hidden}canvas{display:block;width:100vw;height:100vh}</style></head><body><canvas id="c" width="360" height="640"></canvas><script>
+      const ctx = document.getElementById('c').getContext('2d');
+      let phase = 'ready', score = 0;
+      function draw() {
+        ctx.fillStyle = '#142038';
+        ctx.fillRect(0, 0, 360, 640);
+        ctx.fillStyle = phase === 'playing' ? '#38bdf8' : '#f59e0b';
+        ctx.fillRect(120, 260, 120, 120);
+      }
+      draw();
+      window.__omGame = {
+        state: () => ({ phase, score, selfId: 'player-1', players: { 'player-1': { connected: true, x: 10, z: 20 } } }),
+        start: () => { phase = 'playing'; score = 1; draw(); },
+        restart: () => { phase = 'ready'; score = 0; draw(); },
+      };
+    </script></body></html>`,
+  }]);
+  try {
+    const run = await service.playtest(game.id, { clients: 1, durationMs: 300, movementThreshold: 0, scripts: [[{ type: 'wait', ms: 150 }]] });
+    const client = run.clients[0];
+    assert.equal(client.consoleErrors.length, 0, JSON.stringify(client.consoleErrors));
+    assert.ok(!client.autoStartTimedOut);
+    assert.equal(client.authoritative?.state?.phase, 'playing');
+    assert.ok(client.assertions.every(a => a.passed), JSON.stringify(client.assertions));
+
+    // Also run real playtest on remixes of bundled portrait templates from both template families (castle-crush & sky-runner).
+    const bundledRoot = fileURLToPath(new URL('../templates/games/', import.meta.url));
+    const bundledService = new GameProjects(path.dirname(service.root), bundledRoot, legacyKits);
+    for (const templateId of ['castle-crush', 'sky-runner']) {
+      const remixed = await bundledService.remix(templateId);
+      const res = await bundledService.playtest(remixed.game.id, {
+        clients: 1,
+        durationMs: 400,
+        movementThreshold: 0,
+        scripts: [[{ type: 'wait', ms: 200 }]],
+      });
+      const c = res.clients[0];
+      assert.equal(c.consoleErrors.length, 0, `${templateId}: ${JSON.stringify(c.consoleErrors)}`);
+      assert.ok(!c.autoStartTimedOut, `${templateId} auto-start timed out`);
+      assert.ok(c.assertions.every(a => a.passed), `${templateId}: ${JSON.stringify(c.assertions)}`);
+    }
+  } catch (error) {
+    if (/EPERM|EACCES|Operation not permitted|Failed to launch|sandbox|MachPortRendezvous|bootstrap_check_in/i.test(String(error))) {
+      t.skip('Sandbox blocks local Chrome or loopback: ' + String(error).slice(0, 300));
+      return;
+    }
+    throw error;
+  }
+}));
+
 test('GET /api/games/external-feed and /motion-api/games/external-feed serve verified play-only external H5 games', () => fixture(async (_, workspace) => {
   for (const endpoint of ['/api/games/external-feed', '/motion-api/games/external-feed']) {
     let status = 0;
@@ -2723,10 +2861,12 @@ test('writing non-playable auxiliary files preserves ready/published status and 
   });
   await service.status(game.id, 'ready');
 
-  // Writing WeChat port and design/playtest auxiliary files on a ready game must not downgrade it to building.
+  // Writing WeChat/OpenPaaS port and design/playtest auxiliary files on a ready game must not downgrade it to building.
   await service.write(game.id, [
     { path: 'wechat-minigame/game.js', content: 'console.log("wx");' },
     { path: 'wechat-minigame/port-report.json', content: '{"smokeTest":"passed"}' },
+    { path: 'openpaas-minigame/main.js', content: 'require("./openpaas-ads-bridge.js"); sud.createCanvas();' },
+    { path: 'openpaas-minigame/port-report.json', content: '{"smokeTest":"passed"}' },
     { path: 'design/notes.md', content: '# Notes' },
     { path: 'assets/playtests/summary.json', content: '{"ok":true}' },
     { path: 'assets-raw/brief.txt', content: 'brief' },
@@ -2738,8 +2878,14 @@ test('writing non-playable auxiliary files preserves ready/published status and 
   assert.equal((await service.get(game.id)).status, 'published');
   await service.write(game.id, [
     { path: 'wechat-minigame/game.json', content: '{"deviceOrientation":"portrait"}' },
+    { path: 'openpaas-minigame/game-core.js', content: 'exports.boot = function () {};' },
   ]);
   assert.equal((await service.get(game.id)).status, 'published');
+
+  // Web/offline exportZip must exclude openpaas-minigame/ port files.
+  const exported = await service.exportZip(game.id);
+  assert.equal(exported.data.includes(Buffer.from('openpaas-minigame/main.js')), false);
+  assert.equal(exported.data.includes(Buffer.from('openpaas-minigame/game-core.js')), false);
 
   // Private local publish records under publish/ cannot be written via writeSourceFiles.
   await assert.rejects(

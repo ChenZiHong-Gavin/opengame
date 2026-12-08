@@ -26,6 +26,7 @@ import { productBrief, readProducts, studioUsesProduct, type StudioProduct } fro
 import { StudioProductPicker } from './StudioProductPicker';
 import {
   consumeAdsStudioSeed,
+  peekAdsStudioSeed,
   readRunVisualSeed,
   saveRunVisualSeed,
   type GameDeliverySlotId,
@@ -288,7 +289,7 @@ type DeliveryLightboxItem = {
   ratio: string;
   img: string;
   phase: 'sample' | 'waiting' | 'making' | 'ready';
-  kind: 'store' | 'social' | 'ingame';
+  kind: 'store' | 'social' | 'ingame' | 'design';
   platform?: 'x' | 'xiaohongshu' | 'tiktok';
   platformLabel?: string;
   handle?: string;
@@ -312,6 +313,7 @@ type DeliverableState = 'waiting' | 'making' | 'ready' | 'failed' | 'skipped';
 
 export type ScenarioStudioViewProps = {
   scenario: ScenarioDefinition;
+  designEntry?: boolean;
   run: ScenarioRun | null;
   api: ScenarioRunApi;
   toast: Pick<ReturnType<typeof useToast>, 'showToast'> & Partial<Pick<ReturnType<typeof useToast>, 'dismissToast'>>;
@@ -502,8 +504,15 @@ function DeliveryBlueprint({
   );
 }
 
+function isGameSeedValue(seed: PersistedVisualSeed | null): boolean {
+  return Boolean(seed?.isGameSeed
+    || seed?.sourceTemplateId?.startsWith('opengame:')
+    || seed?.sourceTemplateId?.startsWith('game-tpl-'));
+}
+
 export function ScenarioStudioView({
   scenario,
+  designEntry = false,
   run,
   api,
   toast,
@@ -522,7 +531,7 @@ export function ScenarioStudioView({
 }: ScenarioStudioViewProps) {
   const { t, locale } = useI18n();
   const isZh = locale.toLowerCase().startsWith('zh');
-  const gameStudioEnabled = true;
+  const gameStudioEnabled = !designEntry;
   const studio = scenarioStudio(scenario.id);
   const inputFields = useMemo(() => studioInputFields(scenario), [scenario]);
   const deliverables = useMemo(() => studioDeliverables(scenario), [scenario]);
@@ -549,12 +558,15 @@ export function ScenarioStudioView({
   const [selectedStyleId, setSelectedStyleId] = useState<string>(() => studio.styleOptions[0]?.id ?? '');
   const [quickUrl, setQuickUrl] = useState(() => briefText(run?.brief, 'pageUrl'));
 
+  const [initialSeed] = useState(() =>
+    designEntry ? null : (peekAdsStudioSeed(scenario.id) ?? readRunVisualSeed(scenario.id)),
+  );
+
   // Ads Studio State: Brand accent, Delivery View & Live Super Agent Preview
   const [brandAccent, setBrandAccent] = useState<string>(BRAND_PRESET_PALETTES[0].primary);
   const [selectedGameStyleId, setSelectedGameStyleId] = useState<GameVisualStyleId>(() => {
-    const seed = readRunVisualSeed(scenario.id);
     const matched = OPENGAME_QUICK_GAMES.find(
-      g => g.title.toLowerCase() === (seed?.brand ?? '').toLowerCase(),
+      g => g.title.toLowerCase() === (initialSeed?.brand ?? '').toLowerCase(),
     );
     return (matched && GAME_ID_TO_STYLE[matched.id]) || 'dark-epic';
   });
@@ -581,33 +593,22 @@ export function ScenarioStudioView({
     },
     [toast],
   );
-  const isGameSeedValue = (seed: PersistedVisualSeed | null) =>
-    Boolean(
-      seed?.isGameSeed ||
-      seed?.sourceTemplateId?.startsWith('opengame:') ||
-      seed?.sourceTemplateId?.startsWith('game-tpl-'),
-    );
-  const [visualSeed, setVisualSeed] = useState<PersistedVisualSeed | null>(() =>
-    readRunVisualSeed(scenario.id),
-  );
+  const [visualSeed, setVisualSeed] = useState<PersistedVisualSeed | null>(initialSeed);
   const [sourceMode, setSourceMode] = useState<'upload' | 'url' | 'game'>(() => {
-    const seed = readRunVisualSeed(scenario.id);
-    if (isGameSeedValue(seed)) {
-      return 'game';
-    }
+    if (isGameSeedValue(initialSeed)) return 'game';
+    if (initialSeed && 'url' in initialSeed && initialSeed.url) return 'url';
     return usesProduct ? 'upload' : 'url';
   });
   const [syncedGameCards, setSyncedGameCards] = useState<GameCard[]>([]);
   const [syncingOpenGames, setSyncingOpenGames] = useState(false);
   const [showAllOpenGames, setShowAllOpenGames] = useState(false);
   const [selectedGameId, setSelectedGameId] = useState<string | null>(() => {
-    const seed = readRunVisualSeed(scenario.id);
-    if (seed?.sourceTemplateId?.startsWith('opengame:')) {
-      return seed.sourceTemplateId.slice('opengame:'.length);
+    if (initialSeed?.sourceTemplateId?.startsWith('opengame:')) {
+      return initialSeed.sourceTemplateId.slice('opengame:'.length);
     }
-    if (!isGameSeedValue(seed)) return null;
+    if (!isGameSeedValue(initialSeed)) return null;
     const matched = OPENGAME_QUICK_GAMES.find(
-      g => g.title.toLowerCase() === (seed?.brand ?? '').toLowerCase(),
+      g => g.title.toLowerCase() === (initialSeed?.brand ?? '').toLowerCase(),
     );
     return matched?.id ?? OPENGAME_QUICK_GAMES[0].id;
   });
@@ -615,12 +616,12 @@ export function ScenarioStudioView({
   const [gameSetting, setGameSetting] = useState(() => (isZh ? OPENGAME_QUICK_GAMES[0].settingZh : OPENGAME_QUICK_GAMES[0].settingEn));
   const [gameMood, setGameMood] = useState(() => (isZh ? OPENGAME_QUICK_GAMES[0].moodZh : OPENGAME_QUICK_GAMES[0].moodEn));
   const [outputSizePack, setOutputSizePack] = useState<OutputSizePackId>(() =>
-    isGameSeedValue(readRunVisualSeed(scenario.id)) ? 'multi-store' : 'single',
+    isGameSeedValue(initialSeed) ? 'multi-store' : 'single',
   );
   const [selectedGameSpecId, setSelectedGameSpecId] = useState<GameSizeSpec['id']>(() => {
-    const seed = readRunVisualSeed(scenario.id);
-    if (seed?.preselectedSpecId && GAME_SIZE_SPECS.some(s => s.id === seed.preselectedSpecId)) {
-      return seed.preselectedSpecId as GameSizeSpec['id'];
+    const specId = initialSeed?.preselectedSpecId;
+    if (specId && GAME_SIZE_SPECS.some(s => s.id === specId)) {
+      return specId as GameSizeSpec['id'];
     }
     return 'bundle-popup';
   });
@@ -664,6 +665,7 @@ export function ScenarioStudioView({
   }, [scenario.id, run]);
 
   useEffect(() => {
+    if (designEntry) return;
     setBrandAccent(BRAND_PRESET_PALETTES[0].primary);
 
     const seed = consumeAdsStudioSeed(scenario.id);
@@ -674,7 +676,7 @@ export function ScenarioStudioView({
     }
 
     const patch: Record<string, string> = {};
-    if (seed.isGameSeed) {
+    if (isGameSeedValue(seed)) {
       setSourceMode('game');
       const matchedGame =
         OPENGAME_QUICK_GAMES.find(g => g.title.toLowerCase() === (seed.brand ?? '').toLowerCase()) ??
@@ -768,7 +770,7 @@ export function ScenarioStudioView({
     setVisualSeed(nextVisual);
     saveRunVisualSeed(scenario.id, nextVisual);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [scenario.id]);
+  }, [designEntry, scenario.id]);
 
   const runIdRef = useRef(run?.id ?? null);
   useEffect(() => {
@@ -2059,10 +2061,10 @@ export function ScenarioStudioView({
                 type="button"
                 className="om-ads-export-trigger"
                 disabled={exportingBundle}
-                onClick={openExportDialog}
+                onClick={designEntry ? () => void onExportBundle() : openExportDialog}
               >
                 <RemixIcon name={exportingBundle ? 'loader-4-line' : 'download-2-line'} size={13} className={exportingBundle ? 'om-studio-handoff-spin' : undefined} />
-                <span>{isZh ? '按渠道导出' : t('Export all')}</span>
+                <span>{isZh && !designEntry ? '按渠道导出' : t('Export all')}</span>
               </Button>
             </div>
           </div>
@@ -2287,15 +2289,51 @@ export function ScenarioStudioView({
                   </Fragment>
                 ))}
               </div>
-              <div className="om-ads-real-outputs-divider">
-                <span>{isZh ? '以下为平台投放实景预览' : 'Platform placement preview below'}</span>
-              </div>
+              {!designEntry && (
+                <div className="om-ads-real-outputs-divider">
+                  <span>{isZh ? '以下为平台投放实景预览' : 'Platform placement preview below'}</span>
+                </div>
+              )}
             </section>
           )}
 
           {/* DELIVERABLE-FIRST SHOWCASE (Game mode: 5 clean deliverable categories; Commerce mode: core visuals + social) */}
           <div className="om-ads-platform-stage">
-            {isGameMode ? (
+            {designEntry ? (
+              <section className="om-ads-platform-block" aria-label={t('Preview')}>
+                <div className="om-ads-store-assets-grid">
+                  {boardCards.map(card => (
+                    <article key={card.id} className="om-ads-store-asset-card">
+                      <Button
+                        variant="plain"
+                        type="button"
+                        className="om-ads-store-asset-media om-ads-clickable-preview h-auto"
+                        aria-label={card.headline}
+                        onClick={() => openDeliveryPreview({
+                          id: card.id,
+                          title: card.headline,
+                          subtitle: card.channelLabel,
+                          ratio: card.ratio,
+                          img: card.poster,
+                          phase: 'sample',
+                          kind: 'design',
+                          copyText: card.kind === 'social' ? card.subcopy : undefined,
+                          tags: card.hashtags?.join(' '),
+                        })}
+                      >
+                        <img src={card.poster} alt="" loading="lazy" />
+                        <span className="om-ads-sample-corner-tag" data-phase="sample">{cardBadgeLabel('sample')}</span>
+                        <span className="om-ads-plat-ratio-tag" lang="en">{card.ratio}</span>
+                      </Button>
+                      <div className="om-ads-store-asset-foot">
+                        <strong>{card.headline}</strong>
+                        <small>{card.channelLabel}</small>
+                      </div>
+                    </article>
+                  ))}
+                </div>
+              </section>
+            ) : isGameMode ? (
               <>
                 {/* 1. 封面与图标 */}
                 {isGameCategoryVisible('cover') && (
@@ -3061,15 +3099,17 @@ export function ScenarioStudioView({
             {/* 1. Source Picker (Full-Width Segmented Mode Switch + OpenGame / Photo / URL) */}
             <div className="om-ads-rail-block">
               <div className="om-ads-source-switch om-ads-source-switch--full" role="tablist" aria-label={isZh ? '素材导入方式' : 'Import mode'}>
-                <Button
-                  variant="plain"
-                  type="button"
-                  role="tab"
-                  aria-selected={sourceMode === 'game'}
-                  onClick={() => setSourceMode('game')}
-                >
-                  {isZh ? '我的游戏' : 'Games'}
-                </Button>
+                {gameStudioEnabled && (
+                  <Button
+                    variant="plain"
+                    type="button"
+                    role="tab"
+                    aria-selected={sourceMode === 'game'}
+                    onClick={() => setSourceMode('game')}
+                  >
+                    {isZh ? '我的游戏' : 'Games'}
+                  </Button>
+                )}
                 {usesProduct && (
                   <Button
                     variant="plain"
@@ -3841,7 +3881,7 @@ export function ScenarioStudioView({
               <div className="om-ads-delivery-lightbox-actions">
                 <a
                   href={previewDeliveryItem.img}
-                  download={`${activeGameSlug}-${previewDeliveryItem.id}.webp`}
+                  download={previewDeliveryItem.kind === 'design' ? '' : `${activeGameSlug}-${previewDeliveryItem.id}.webp`}
                   className="om-ads-lightbox-dl-link"
                 >
                   <RemixIcon name="download-2-line" size={13} />

@@ -21,9 +21,11 @@ test('presentation documents and game template content skip product regressions'
   assert.equal(classifyChanges(['README.md', 'docs/README.ja.md']).full, false);
   assert.equal(classifyChanges(['README.md']).maintainability, false);
   assert.deepEqual(classifyChanges(['templates/games/racer/game.js', 'README.md']), {
-    full: false, maintainability: false, documents: ['README.md'],
+    full: false, maintainability: false, documents: ['README.md'], gameRules: true,
   });
   assert.equal(classifyChanges(['templates/games/racer/game.js', 'game-projects.ts']).full, true);
+  assert.equal(classifyChanges(['templates/games/racer/cover.webp']).gameRules, false);
+  assert.equal(classifyChanges(['templates/games/racer/index.html']).gameRules, true);
   for (const file of [
     'skills/openmotion-video/SKILL.md', 'skills/openmotion-video/references/shared/native.md',
     'install.md', 'docs/install.md', 'docs/npm-installation.md', 'AGENTS.md', 'CLAUDE.md',

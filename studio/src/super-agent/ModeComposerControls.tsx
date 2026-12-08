@@ -19,7 +19,7 @@ import type { SuperAgentContextTag, SuperAgentResourceAttachment } from '../../.
 import { Popover } from '../components/ui/Popover';
 import { Tooltip } from '../components/ui/Tooltip';
 import { PlayableAdPreview } from './PlayableAdPreview';
-import { useI18n } from '../i18n/I18n';
+import { useI18n, type Translate } from '../i18n/I18n';
 import { RemixIcon } from '../icons/RemixIcons';
 import {
   genreFigures,
@@ -47,6 +47,7 @@ import {
 } from './modelParams';
 import { ModelParameterPills, type ModelParamMenuKey } from './ModelParameterPills';
 import type { SuperAgentCreationModeId, SuperAgentModeSpec } from './ModeResourceShowcase';
+import { DESIGN_DECK_SCENARIO_ORDER, DesignDeckArtwork } from './DesignModuleDeck';
 import type { ResourceCategoryTab } from './ResourcePickerDialog';
 
 export type DesignModeFormat = 'html' | 'image';
@@ -309,7 +310,7 @@ export const IMAGE_SCENE_CHOICES: readonly {
 }[] = [
   { id: 'text-to-image', label: 'Text to image', icon: 'image-line', description: 'Generate original posters, hero visuals & artwork' },
   { id: 'image-edit', label: 'Image edit', icon: 'edit-line', description: 'Modify, restyle, or refine an attached reference image' },
-  { id: 'remove-background', label: 'Remove background', icon: 'scissors-line', description: 'Isolate a crisp subject with transparent or clean backdrop' },
+  { id: 'remove-background', label: 'Remove background', icon: 'remove-background-line', description: 'Isolate a crisp subject with transparent or clean backdrop' },
   { id: 'relight', label: 'Relight', icon: 'flashlight-line', description: 'Change lighting mood, direction & atmosphere cleanly' },
   { id: 'image-blend', label: 'Image blend', icon: 'group-line', description: 'Blend subjects, props, and references into one cohesive scene' },
 ];
@@ -1001,7 +1002,7 @@ export function buildModeContextTags(
   mode: SuperAgentModeSpec,
   options: ModeComposerOptions,
   mediaModels: Model[],
-  t: (text: string) => string,
+  t: Translate,
   locale = 'en',
   extra?: MediaPromptExtra,
 ): SuperAgentContextTag[] {
@@ -1075,7 +1076,7 @@ export function buildModeContextTags(
     });
     if (options.gameTemplate) {
       const tplTitle = options.gameTemplate.i18n?.[locale]?.title || options.gameTemplate.title;
-      tags.push({ kind: 'param', label: `${t('Remix')} · ${tplTitle}` });
+      tags.push({ kind: 'param', label: `${t('Remix', undefined, 'game')} · ${tplTitle}` });
     }
     return tags;
   }
@@ -1231,6 +1232,7 @@ export function ModeComposerTopBar({
   attachments,
   disabled,
   showPlayableAdSwitch = true,
+  designSlot = 'all',
   onChange,
   onCatalogModelsChange,
   onCatalogChange,
@@ -1244,6 +1246,8 @@ export function ModeComposerTopBar({
   disabled?: boolean;
   /** False while the Game Studio hero, which owns the money-making game switch, is on screen. */
   showPlayableAdSwitch?: boolean;
+  /** Splits Design Studio controls into top-left inner header pill vs bottom toolbar controls. */
+  designSlot?: 'all' | 'header' | 'footer';
   onChange: (patch: Partial<ModeComposerOptions>) => void;
   onCatalogModelsChange?: (models: Model[]) => void;
   onCatalogChange?: (catalog: { models: Model[]; routes: GatewayStatus['routes']; providers?: GatewayStatus['providers'] }) => void;
@@ -1256,7 +1260,7 @@ export function ModeComposerTopBar({
     || modeId === 'media'
     || modeId === 'motion'
     || modeId === 'audio'
-    || (modeId === 'design' && options.designFormat === 'image')
+    || (modeId === 'design' && options.designFormat === 'image' && designSlot !== 'header')
   );
   const { catalog } = useMediaCatalog(needsMediaCatalog);
   const [openMenu, setOpenMenu] = useState<
@@ -1274,6 +1278,7 @@ export function ModeComposerTopBar({
     | 'design-style'
     | 'design-image-scene'
     | 'design-image-style'
+    | 'design-options'
     | 'research-format'
     | 'research-depth'
     | 'research-options'
@@ -1727,6 +1732,843 @@ export function ModeComposerTopBar({
       }
       return t(activeViewport.label);
     })();
+
+    const orderedDesignScenarios = DESIGN_DECK_SCENARIO_ORDER.map(
+      id => designScenarios.find(sc => sc.id === id)!,
+    );
+
+    const imageSceneMenu = (
+      <Popover
+        open={openMenu === 'design-image-scene'}
+        onOpenChange={next => setOpenMenu(next ? 'design-image-scene' : null)}
+        side="top"
+        align="start"
+        initialFocus={false}
+        aria-label={t('Image scene')}
+        className="om-sa-mode-popover om-sa-game-choice-popover"
+        trigger={
+          <Button
+            variant="plain"
+            type="button"
+            className="om-sa-composer-top-pill"
+            data-active={options.imageScene !== 'text-to-image' || openMenu === 'design-image-scene' || undefined}
+            data-open={openMenu === 'design-image-scene' || undefined}
+            aria-haspopup="listbox"
+            aria-expanded={openMenu === 'design-image-scene'}
+            disabled={disabled}
+          >
+            <span key={activeImageScene.id} className="om-sa-pill-swap">
+              <RemixIcon name={activeImageScene.icon} size={13} />
+              <span className="om-sa-composer-top-pill-label">{t(activeImageScene.label)}</span>
+            </span>
+            <RemixIcon name="arrow-down-s-line" size={14} className="om-sa-pill-chevron" />
+          </Button>
+        }
+      >
+        <div className="om-sa-mode-menu">
+          <div className="om-sa-mode-menu-head">
+            <span className="om-sa-popover-label">{t('Image scene')}</span>
+          </div>
+          <div className="om-sa-game-choice-list" role="listbox" aria-label={t('Image scene')}>
+            {IMAGE_SCENE_CHOICES.map(sc => {
+              const selected = options.imageScene === sc.id;
+              return (
+                <Button
+                  key={sc.id}
+                  variant="plain"
+                  type="button"
+                  role="option"
+                  aria-selected={selected}
+                  data-active={selected || undefined}
+                  className="om-sa-game-choice-row"
+                  onClick={() => {
+                    const nextFilters = preferredImageModelFilters(sc.id, hasInputImage);
+                    const nextAuto = resolveEffectiveMediaModel(
+                      getModelsFor('image', nextFilters),
+                      catalog?.status.routes,
+                      'image',
+                      'auto',
+                      nextFilters,
+                      providers,
+                    );
+                    const primaryNextFilter = nextFilters[0];
+                    const incompatibleExplicit = options.imageModelId !== 'auto'
+                      && Boolean(primaryNextFilter && effectiveImageModel && !primaryNextFilter(effectiveImageModel))
+                      && Boolean(nextAuto);
+                    const nextModelId = incompatibleExplicit ? 'auto' : options.imageModelId;
+                    const nextModel = nextModelId === 'auto' ? nextAuto : effectiveImageModel;
+                    if (nextModel?.id !== effectiveImageModel?.id || nextModelId !== options.imageModelId) {
+                      onChange({
+                        imageScene: sc.id,
+                        ...(nextModelId !== options.imageModelId ? { imageModelId: nextModelId } : {}),
+                        imageParams: migrateModelParameters(
+                          effectiveImageModel,
+                          nextModel,
+                          options.imageParams,
+                          'image',
+                          hasInputImage,
+                        ),
+                      });
+                    } else {
+                      onChange({ imageScene: sc.id });
+                    }
+                    setOpenMenu(null);
+                  }}
+                >
+                  <span className="om-sa-game-choice-visual" aria-hidden="true">
+                    <RemixIcon name={sc.icon} size={15} />
+                  </span>
+                  <span className="om-sa-game-choice-copy">
+                    <span className="om-sa-game-choice-title">
+                      <strong>{t(sc.label)}</strong>
+                    </span>
+                    <span>{t(sc.description)}</span>
+                  </span>
+                  <span className="om-sa-game-choice-check" aria-hidden="true">
+                    {selected && <RemixIcon name="check-line" size={15} />}
+                  </span>
+                </Button>
+              );
+            })}
+          </div>
+        </div>
+      </Popover>
+    );
+
+    const htmlModuleMenu = (
+      <Popover
+        open={openMenu === 'design-module'}
+        onOpenChange={next => setOpenMenu(next ? 'design-module' : null)}
+        side={designSlot === 'header' ? 'bottom' : 'top'}
+        align="start"
+        initialFocus={false}
+        aria-label={t('Design module')}
+        className="om-sa-mode-popover om-sa-game-choice-popover"
+        trigger={
+          <Button
+            variant="plain"
+            type="button"
+            className={designSlot === 'header' ? 'om-sa-design-inner-pill' : 'om-sa-composer-top-pill'}
+            data-active={designSlot === 'header' ? (openMenu === 'design-module' || undefined) : true}
+            data-open={openMenu === 'design-module' || undefined}
+            aria-haspopup="listbox"
+            aria-expanded={openMenu === 'design-module'}
+            disabled={disabled}
+          >
+            <span key={isHtml ? activeScenario.id : 'image'} className="om-sa-pill-swap">
+              {designSlot !== 'header' && <RemixIcon name={isHtml ? activeScenario.icon : 'image-line'} size={13} />}
+              <span className="om-sa-composer-top-pill-label">{t(isHtml ? activeScenario.label : 'Image design')}</span>
+            </span>
+            <RemixIcon name="arrow-down-s-line" size={14} className="om-sa-pill-chevron" />
+          </Button>
+        }
+      >
+        <div className="om-sa-mode-menu">
+          <div className="om-sa-mode-menu-head">
+            <span className="om-sa-popover-label">{t('Design module')}</span>
+          </div>
+          <div className="om-sa-game-choice-list" role="listbox" aria-label={t('Design module')}>
+            {designSlot === 'header' && (
+              <Button
+                variant="plain"
+                type="button"
+                role="option"
+                aria-selected={!isHtml}
+                data-active={!isHtml || undefined}
+                className="om-sa-game-choice-row"
+                onClick={() => {
+                  onChange({ designFormat: 'image' });
+                  setOpenMenu(null);
+                }}
+              >
+                <span className="om-sa-game-choice-visual om-sa-design-choice-art" aria-hidden="true">
+                  <DesignDeckArtwork id="image" />
+                </span>
+                <span className="om-sa-game-choice-copy">
+                  <span className="om-sa-game-choice-title">
+                    <strong>{t('Image design')}</strong>
+                  </span>
+                  <span>{t('Posters, illustrations, product visuals & edits')}</span>
+                </span>
+                <span className="om-sa-game-choice-check" aria-hidden="true">
+                  {!isHtml && <RemixIcon name="check-line" size={15} />}
+                </span>
+              </Button>
+            )}
+            {orderedDesignScenarios.map(sc => {
+              const selected = isHtml && activeScenario.id === sc.id;
+              return (
+                <Button
+                  key={sc.id}
+                  variant="plain"
+                  type="button"
+                  role="option"
+                  aria-selected={selected}
+                  data-active={selected || undefined}
+                  className="om-sa-game-choice-row"
+                  onClick={() => {
+                    onChange(designScenarioOptionsPatch(sc.id));
+                    setOpenMenu(null);
+                  }}
+                >
+                  <span className="om-sa-game-choice-visual om-sa-design-choice-art" aria-hidden="true">
+                    <DesignDeckArtwork id={sc.id} />
+                  </span>
+                  <span className="om-sa-game-choice-copy">
+                    <span className="om-sa-game-choice-title">
+                      <strong>{t(sc.label)}</strong>
+                    </span>
+                    <span>{t(sc.hint)}</span>
+                  </span>
+                  <span className="om-sa-game-choice-check" aria-hidden="true">
+                    {selected && <RemixIcon name="check-line" size={15} />}
+                  </span>
+                </Button>
+              );
+            })}
+          </div>
+        </div>
+      </Popover>
+    );
+
+    if (designSlot === 'header') {
+      return (
+        <div className="om-sa-composer-top-bar om-sa-design-inner-head" role="group" aria-label={t('Design options')}>
+          {htmlModuleMenu}
+        </div>
+      );
+    }
+
+    if (designSlot === 'footer') {
+      const imageOptionsActive = imageMoodParts.length > 0 || hasInputImage || attachedBrandKits.length > 0;
+      const htmlOptionsActive = attachedBrandKits.length > 0 || (activeScenario.id !== 'web-clone' && hasUrl);
+
+      if (!isHtml) {
+        return (
+          <div className="om-sa-design-footer-controls" role="group" aria-label={t('Design options')}>
+            {renderFloatingModelPill({
+              menuKey: 'image-model',
+              modality: 'image',
+              selectedId: options.imageModelId,
+              modelsActive: true,
+              preferredFilter: imageFilter,
+              fallbackLabel: t('Image model'),
+              title: t('Image model'),
+              onSelect: (id, nextModel) => {
+                const resolvedNext = nextModel ?? resolveEffectiveMediaModel(
+                  imageModelsList,
+                  catalog?.status.routes,
+                  'image',
+                  id,
+                  imageFilter,
+                  providers,
+                );
+                onChange({
+                  imageModelId: id,
+                  imageParams: migrateModelParameters(
+                    effectiveImageModel,
+                    resolvedNext,
+                    options.imageParams,
+                    'image',
+                    hasInputImage,
+                  ),
+                });
+              },
+            })}
+
+            {imageSceneMenu}
+
+            <ModelParameterPills
+              modality="image"
+              model={effectiveImageModel}
+              values={options.imageParams}
+              hasInputImage={hasInputImage}
+              openMenu={openMenu}
+              disabled={disabled}
+              onOpenMenuChange={next => setOpenMenu(next)}
+              onChange={nextParams => onChange({ imageParams: nextParams })}
+            />
+
+            <Popover
+              open={openMenu === 'design-options'}
+              onOpenChange={next => setOpenMenu(next ? 'design-options' : null)}
+              side="top"
+              align="start"
+              initialFocus={false}
+              aria-label={t('Options')}
+              className="om-sa-mode-popover"
+              trigger={
+                <Button
+                  variant="plain"
+                  type="button"
+                  className="om-sa-composer-top-pill"
+                  data-active={imageOptionsActive || openMenu === 'design-options' || undefined}
+                  data-open={openMenu === 'design-options' || undefined}
+                  disabled={disabled}
+                >
+                  <RemixIcon name="equalizer-line" size={13} />
+                  <span className="om-sa-composer-top-pill-label">{t('Options')}</span>
+                  {imageOptionsActive && <span className="om-sa-design-option-dot" aria-hidden="true" />}
+                </Button>
+              }
+            >
+              <div className="om-sa-mode-menu">
+                <div className="om-sa-mode-field">
+                  <span className="om-sa-popover-label">{t('Visual style')}</span>
+                  <div className="om-sa-popover-pills">
+                    {(['auto', 'photorealistic', 'editorial', '3d-render', 'illustration', 'poster', 'minimalist'] as const).map(style => (
+                      <Button
+                        key={style}
+                        variant="plain"
+                        type="button"
+                        className="om-sa-popover-pill"
+                        aria-pressed={options.imageStyle === style}
+                        data-active={options.imageStyle === style || undefined}
+                        onClick={() => onChange({ imageStyle: style })}
+                      >
+                        {t(IMAGE_STYLE_LABELS[style])}
+                      </Button>
+                    ))}
+                  </div>
+                </div>
+                <div className="om-sa-mode-field">
+                  <span className="om-sa-popover-label">{t('Lighting')}</span>
+                  <div className="om-sa-popover-pills">
+                    {(['auto', 'studio', 'natural', 'dramatic', 'neon', 'warm'] as const).map(light => (
+                      <Button
+                        key={light}
+                        variant="plain"
+                        type="button"
+                        className="om-sa-popover-pill"
+                        aria-pressed={options.imageLighting === light}
+                        data-active={options.imageLighting === light || undefined}
+                        onClick={() => onChange({ imageLighting: light })}
+                      >
+                        {t(IMAGE_LIGHTING_LABELS[light])}
+                      </Button>
+                    ))}
+                  </div>
+                </div>
+                {!hasNativeImageBackground && (
+                  <div className="om-sa-mode-field">
+                    <span className="om-sa-popover-label">{t('Background')}</span>
+                    <div className="om-sa-popover-pills">
+                      {(['auto', 'transparent', 'solid'] as const).map(bg => (
+                        <Button
+                          key={bg}
+                          variant="plain"
+                          type="button"
+                          className="om-sa-popover-pill"
+                          aria-pressed={options.imageBackground === bg}
+                          data-active={options.imageBackground === bg || undefined}
+                          onClick={() => onChange({ imageBackground: bg })}
+                        >
+                          {t(IMAGE_BACKGROUND_LABELS[bg])}
+                        </Button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+                <div className="om-sa-model-menu-foot">
+                  <Button
+                    variant="plain"
+                    type="button"
+                    className="om-sa-popover-link-row"
+                    onClick={() => {
+                      setOpenMenu(null);
+                      onOpenResourcePicker('asset');
+                    }}
+                  >
+                    <RemixIcon name="image-line" size={15} />
+                    <span>{refImageLabel}</span>
+                    <RemixIcon name="arrow-right-up-line" size={14} />
+                  </Button>
+                  <Button
+                    variant="plain"
+                    type="button"
+                    className="om-sa-popover-link-row"
+                    onClick={() => {
+                      setOpenMenu(null);
+                      onOpenResourcePicker('brand-kit');
+                    }}
+                  >
+                    <RemixIcon name="palette-line" size={15} />
+                    <span>{brandKitLabel}</span>
+                    <RemixIcon name="arrow-right-up-line" size={14} />
+                  </Button>
+                </div>
+              </div>
+            </Popover>
+          </div>
+        );
+      }
+
+      return (
+        <div className="om-sa-design-footer-controls" role="group" aria-label={t('Design options')}>
+          {activeScenario.id === 'web-clone' && renderDesignReferenceUrlPill(true)}
+
+          {activeScenario.id === 'deck' || activeScenario.id === 'document' ? (
+            <Popover
+              open={openMenu === 'design-deck'}
+              onOpenChange={next => setOpenMenu(next ? 'design-deck' : null)}
+              side="top"
+              align="start"
+              initialFocus={false}
+              aria-label={t(activeScenario.id === 'deck' ? 'Slides' : 'Document')}
+              className="om-sa-mode-popover"
+              trigger={
+                <Button
+                  variant="plain"
+                  type="button"
+                  className="om-sa-composer-top-pill"
+                  data-active={openMenu === 'design-deck' || undefined}
+                  data-open={openMenu === 'design-deck' || undefined}
+                  disabled={disabled}
+                >
+                  <RemixIcon name={activeScenario.id === 'deck' ? 'slideshow-line' : 'file-text-line'} size={13} />
+                  <span className="om-sa-composer-top-pill-label">
+                    {activeScenario.id === 'deck'
+                      ? `${t('Slides')} · ${slidesLabel}`
+                      : `${t(docFormatLabel)} · ${t(DECK_DENSITY_LABELS[options.deckDensity])}`}
+                  </span>
+                  <RemixIcon name="arrow-down-s-line" size={14} className="om-sa-pill-chevron" />
+                </Button>
+              }
+            >
+              <div className="om-sa-mode-menu">
+                {activeScenario.id === 'deck' ? (
+                  <>
+                    <div className="om-sa-mode-field">
+                      <span className="om-sa-popover-label">{t('Length')}</span>
+                      <div className="om-sa-popover-pills">
+                        {(['5-7', '8-12', '12-16', 'auto'] as const).map(len => (
+                          <Button
+                            key={len}
+                            variant="plain"
+                            type="button"
+                            className="om-sa-popover-pill"
+                            aria-pressed={options.deckSlides === len}
+                            data-active={options.deckSlides === len || undefined}
+                            onClick={() => onChange({ deckSlides: len })}
+                          >
+                            {len === 'auto' ? t('Auto') : len}
+                          </Button>
+                        ))}
+                      </div>
+                    </div>
+                    <div className="om-sa-mode-field">
+                      <span className="om-sa-popover-label">{t('Speaker notes')}</span>
+                      <div className="om-sa-popover-pills">
+                        {([true, false] as const).map(include => (
+                          <Button
+                            key={String(include)}
+                            variant="plain"
+                            type="button"
+                            className="om-sa-popover-pill"
+                            aria-pressed={options.deckSpeakerNotes === include}
+                            data-active={options.deckSpeakerNotes === include || undefined}
+                            onClick={() => onChange({ deckSpeakerNotes: include })}
+                          >
+                            {t(include ? 'Included' : 'Off')}
+                          </Button>
+                        ))}
+                      </div>
+                    </div>
+                  </>
+                ) : (
+                  <div className="om-sa-mode-field">
+                    <span className="om-sa-popover-label">{t('Page format')}</span>
+                    <div className="om-sa-popover-pills">
+                      {(['a4', 'letter', 'report'] as const).map(paper => (
+                        <Button
+                          key={paper}
+                          variant="plain"
+                          type="button"
+                          className="om-sa-popover-pill"
+                          aria-pressed={options.docPaper === paper}
+                          data-active={options.docPaper === paper || undefined}
+                          onClick={() => onChange({ docPaper: paper, deckFormat: paper === 'report' ? 'report' : 'document' })}
+                        >
+                          {t(DOC_PAPER_LABELS[paper])}
+                        </Button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+                <div className="om-sa-mode-field">
+                  <span className="om-sa-popover-label">{t('Density')}</span>
+                  <div className="om-sa-popover-pills">
+                    {(['visual', 'balanced', 'detailed'] as const).map(density => (
+                      <Button
+                        key={density}
+                        variant="plain"
+                        type="button"
+                        className="om-sa-popover-pill"
+                        aria-pressed={options.deckDensity === density}
+                        data-active={options.deckDensity === density || undefined}
+                        onClick={() => onChange({ deckDensity: density })}
+                      >
+                        {t(DECK_DENSITY_LABELS[density])}
+                      </Button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            </Popover>
+          ) : (
+            <Popover
+              open={openMenu === 'design-viewport'}
+              onOpenChange={next => setOpenMenu(next ? 'design-viewport' : null)}
+              side="top"
+              align="start"
+              initialFocus={false}
+              aria-label={t('Viewport & layout')}
+              className="om-sa-mode-popover"
+              trigger={
+                <Button
+                  variant="plain"
+                  type="button"
+                  className="om-sa-composer-top-pill"
+                  data-active={
+                    options.designViewport !== 'responsive'
+                    || activeScenario.id === 'webgl'
+                    || openMenu === 'design-viewport'
+                    || undefined
+                  }
+                  data-open={openMenu === 'design-viewport' || undefined}
+                  disabled={disabled}
+                >
+                  <span key={`${activeScenario.id}-${activeViewport.id}`} className="om-sa-pill-swap">
+                    <RemixIcon name={activeScenario.id === 'webgl' ? 'sparkling-line' : activeViewport.icon} size={13} />
+                    <span className="om-sa-composer-top-pill-label">{htmlModuleOptionsSummary}</span>
+                  </span>
+                  <RemixIcon name="arrow-down-s-line" size={14} className="om-sa-pill-chevron" />
+                </Button>
+              }
+            >
+              <div className="om-sa-mode-menu">
+                {activeScenario.id === 'webgl' && (
+                  <>
+                    <div className="om-sa-mode-field">
+                      <span className="om-sa-popover-label">{t('3D scene')}</span>
+                      <div className="om-sa-popover-pills">
+                        {(['particles', 'product-3d', 'shader', 'hero'] as const).map(scene => (
+                          <Button
+                            key={scene}
+                            variant="plain"
+                            type="button"
+                            className="om-sa-popover-pill"
+                            aria-pressed={options.webglScene === scene}
+                            data-active={options.webglScene === scene || undefined}
+                            onClick={() => onChange({ webglScene: scene })}
+                          >
+                            {t(WEBGL_SCENE_LABELS[scene])}
+                          </Button>
+                        ))}
+                      </div>
+                    </div>
+                    <div className="om-sa-mode-field">
+                      <span className="om-sa-popover-label">{t('Interaction')}</span>
+                      <div className="om-sa-popover-pills">
+                        {(['pointer', 'orbit', 'scroll'] as const).map(ctrl => (
+                          <Button
+                            key={ctrl}
+                            variant="plain"
+                            type="button"
+                            className="om-sa-popover-pill"
+                            aria-pressed={options.webglInteraction === ctrl}
+                            data-active={options.webglInteraction === ctrl || undefined}
+                            onClick={() => onChange({ webglInteraction: ctrl })}
+                          >
+                            {t(WEBGL_INTERACTION_LABELS[ctrl])}
+                          </Button>
+                        ))}
+                      </div>
+                    </div>
+                  </>
+                )}
+                {activeScenario.id === 'web-clone' && (
+                  <div className="om-sa-mode-field">
+                    <span className="om-sa-popover-label">{t('Rebuild mode')}</span>
+                    <div className="om-sa-popover-pills">
+                      {(['faithful', 'brand-remix', 'responsive-refresh'] as const).map(mode => (
+                        <Button
+                          key={mode}
+                          variant="plain"
+                          type="button"
+                          className="om-sa-popover-pill"
+                          aria-pressed={options.cloneFidelity === mode}
+                          data-active={options.cloneFidelity === mode || undefined}
+                          onClick={() => onChange({ cloneFidelity: mode })}
+                        >
+                          {t(CLONE_FIDELITY_LABELS[mode])}
+                        </Button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+                {activeScenario.id === 'live-artifact' && (
+                  <div className="om-sa-mode-field">
+                    <span className="om-sa-popover-label">{t('Data layout')}</span>
+                    <div className="om-sa-popover-pills">
+                      {(['kpi', 'charts', 'table'] as const).map(view => (
+                        <Button
+                          key={view}
+                          variant="plain"
+                          type="button"
+                          className="om-sa-popover-pill"
+                          aria-pressed={options.liveDataView === view}
+                          data-active={options.liveDataView === view || undefined}
+                          onClick={() => onChange({ liveDataView: view })}
+                        >
+                          {t(LIVE_DATA_VIEW_LABELS[view])}
+                        </Button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+                <div className="om-sa-mode-field">
+                  <span className="om-sa-popover-label">{t('Viewport')}</span>
+                  <div className="om-sa-popover-pills">
+                    {DESIGN_VIEWPORT_CHOICES.map(item => (
+                      <Button
+                        key={item.id}
+                        variant="plain"
+                        type="button"
+                        className="om-sa-popover-pill"
+                        aria-pressed={options.designViewport === item.id}
+                        data-active={options.designViewport === item.id || undefined}
+                        onClick={() => onChange({ designViewport: item.id })}
+                      >
+                        {t(item.label)}
+                      </Button>
+                    ))}
+                  </div>
+                </div>
+                {(activeScenario.id === 'prototype' || activeScenario.id === 'mobile-app') && (
+                  <>
+                    <div className="om-sa-mode-field">
+                      <span className="om-sa-popover-label">{t('Scope')}</span>
+                      <div className="om-sa-popover-pills">
+                        {(['single', 'multi-screen', 'interactive'] as const).map(scope => (
+                          <Button
+                            key={scope}
+                            variant="plain"
+                            type="button"
+                            className="om-sa-popover-pill"
+                            aria-pressed={options.designInteraction === scope}
+                            data-active={options.designInteraction === scope || undefined}
+                            onClick={() => onChange({ designInteraction: scope })}
+                          >
+                            {t(HTML_DESIGN_INTERACTION_LABELS[scope])}
+                          </Button>
+                        ))}
+                      </div>
+                    </div>
+                    <div className="om-sa-mode-field">
+                      <span className="om-sa-popover-label">{t('Motion')}</span>
+                      <div className="om-sa-popover-pills">
+                        {(['subtle', 'expressive'] as const).map(motion => (
+                          <Button
+                            key={motion}
+                            variant="plain"
+                            type="button"
+                            className="om-sa-popover-pill"
+                            aria-pressed={options.designMotion === motion}
+                            data-active={options.designMotion === motion || undefined}
+                            onClick={() => onChange({ designMotion: motion })}
+                          >
+                            {t(HTML_DESIGN_MOTION_LABELS[motion])}
+                          </Button>
+                        ))}
+                      </div>
+                    </div>
+                  </>
+                )}
+              </div>
+            </Popover>
+          )}
+
+          <Popover
+            open={openMenu === 'design-style'}
+            onOpenChange={next => setOpenMenu(next ? 'design-style' : null)}
+            side="top"
+            align="start"
+            initialFocus={false}
+            aria-label={t('Style & Theme')}
+            className="om-sa-mode-popover"
+            trigger={
+              <Button
+                variant="plain"
+                type="button"
+                className="om-sa-composer-top-pill"
+                data-active={htmlStyleParts.length > 0 || openMenu === 'design-style' || undefined}
+                data-open={openMenu === 'design-style' || undefined}
+                disabled={disabled}
+              >
+                <RemixIcon name="brush-line" size={13} />
+                <span className="om-sa-composer-top-pill-label">{htmlStyleSummary}</span>
+                <RemixIcon name="arrow-down-s-line" size={14} className="om-sa-pill-chevron" />
+              </Button>
+            }
+          >
+            <div className="om-sa-mode-menu">
+              <div className="om-sa-mode-field">
+                <span className="om-sa-popover-label">{t('Visual style')}</span>
+                <div className="om-sa-popover-pills">
+                  {(['auto', 'minimal', 'editorial', 'saas', 'bento', 'brutalist'] as const).map(style => (
+                    <Button
+                      key={style}
+                      variant="plain"
+                      type="button"
+                      className="om-sa-popover-pill"
+                      aria-pressed={options.designStyle === style}
+                      data-active={options.designStyle === style || undefined}
+                      onClick={() => onChange({ designStyle: style })}
+                    >
+                      {t(HTML_DESIGN_STYLE_LABELS[style])}
+                    </Button>
+                  ))}
+                </div>
+              </div>
+              <div className="om-sa-mode-field">
+                <span className="om-sa-popover-label">{t('Theme')}</span>
+                <div className="om-sa-popover-pills">
+                  {(['auto', 'light', 'dark', 'both'] as const).map(theme => (
+                    <Button
+                      key={theme}
+                      variant="plain"
+                      type="button"
+                      className="om-sa-popover-pill"
+                      aria-pressed={options.designTheme === theme}
+                      data-active={options.designTheme === theme || undefined}
+                      onClick={() => onChange({ designTheme: theme })}
+                    >
+                      {t(HTML_DESIGN_THEME_LABELS[theme])}
+                    </Button>
+                  ))}
+                </div>
+              </div>
+            </div>
+          </Popover>
+
+          <Popover
+            open={openMenu === 'design-options'}
+            onOpenChange={next => setOpenMenu(next ? 'design-options' : null)}
+            side="top"
+            align="start"
+            initialFocus={false}
+            aria-label={t('Options')}
+            className="om-sa-mode-popover"
+            trigger={
+              <Button
+                variant="plain"
+                type="button"
+                className="om-sa-composer-top-pill"
+                data-active={htmlOptionsActive || openMenu === 'design-options' || undefined}
+                data-open={openMenu === 'design-options' || undefined}
+                disabled={disabled}
+              >
+                <RemixIcon name="equalizer-line" size={13} />
+                <span className="om-sa-composer-top-pill-label">{t('Options')}</span>
+                {htmlOptionsActive && <span className="om-sa-design-option-dot" aria-hidden="true" />}
+              </Button>
+            }
+          >
+            <div className="om-sa-mode-menu">
+              {activeScenario.id !== 'web-clone' && (
+                <div className="om-sa-mode-field">
+                  <span className="om-sa-popover-label">{t('Reference website URL')}</span>
+                  <div className="om-sa-mode-url-row">
+                    <input
+                      type="url"
+                      className="om-sa-mode-url-input"
+                      value={urlDraft}
+                      placeholder="https://example.com"
+                      onChange={event => setUrlDraft(event.target.value)}
+                      onKeyDown={event => {
+                        if (event.key === 'Enter') {
+                          event.preventDefault();
+                          onChange({ webReferenceUrl: urlDraft.trim() });
+                          setOpenMenu(null);
+                        }
+                      }}
+                    />
+                    <Button
+                      variant="plain"
+                      type="button"
+                      className="om-sa-popover-pill"
+                      data-active
+                      onClick={() => {
+                        onChange({ webReferenceUrl: urlDraft.trim() });
+                        setOpenMenu(null);
+                      }}
+                    >
+                      {t('Apply')}
+                    </Button>
+                    {hasUrl && (
+                      <Button
+                        variant="plain"
+                        type="button"
+                        className="om-sa-popover-pill"
+                        onClick={() => {
+                          setUrlDraft('');
+                          onChange({ webReferenceUrl: '' });
+                          setOpenMenu(null);
+                        }}
+                      >
+                        {t('Clear')}
+                      </Button>
+                    )}
+                  </div>
+                </div>
+              )}
+              <div className="om-sa-model-menu-foot">
+                <Button
+                  variant="plain"
+                  type="button"
+                  className="om-sa-popover-link-row"
+                  onClick={() => {
+                    setOpenMenu(null);
+                    onOpenResourcePicker('brand-kit');
+                  }}
+                >
+                  <RemixIcon name="palette-line" size={15} />
+                  <span>{brandKitLabel}</span>
+                  <RemixIcon name="arrow-right-up-line" size={14} />
+                </Button>
+                <Button
+                  variant="plain"
+                  type="button"
+                  className="om-sa-popover-link-row"
+                  onClick={() => {
+                    setOpenMenu(null);
+                    onOpenResourcePicker('design-template');
+                  }}
+                >
+                  <RemixIcon name="layout-line" size={15} />
+                  <span>{t('Attach Design Template')}</span>
+                  <RemixIcon name="arrow-right-up-line" size={14} />
+                </Button>
+                <Button
+                  variant="plain"
+                  type="button"
+                  className="om-sa-popover-link-row"
+                  onClick={() => {
+                    setOpenMenu(null);
+                    onOpenResourcePicker('skills');
+                  }}
+                >
+                  <RemixIcon name="book-open-line" size={15} />
+                  <span>{t('Attach Design Skill')}</span>
+                  <RemixIcon name="arrow-right-up-line" size={14} />
+                </Button>
+              </div>
+            </div>
+          </Popover>
+        </div>
+      );
+    }
 
     return (
       <div className="om-sa-composer-top-bar" role="group" aria-label={t('Design options')}>

@@ -11,7 +11,18 @@ export interface DockableComposerHandle {
   focus: () => void;
 }
 
-export function DockableModeComposer({ ref, scrollRef, mountEditor, focusEditor, preview, action, templateRevision }: {
+export function DockableModeComposer({
+  ref,
+  scrollRef,
+  mountEditor,
+  focusEditor,
+  preview,
+  action,
+  templateRevision,
+  remixGlow = false,
+  onDismissRemixGlow,
+  onComposerFocusCapture,
+}: {
   ref: Ref<DockableComposerHandle>;
   scrollRef: RefObject<HTMLDivElement | null>;
   mountEditor: (node: HTMLDivElement | null) => void;
@@ -19,6 +30,9 @@ export function DockableModeComposer({ ref, scrollRef, mountEditor, focusEditor,
   templateRevision: number;
   preview: string;
   action: ReactNode;
+  remixGlow?: boolean;
+  onDismissRemixGlow?: () => void;
+  onComposerFocusCapture?: () => void;
 }) {
   const { t } = useI18n();
   const editorId = useId();
@@ -141,7 +155,16 @@ export function DockableModeComposer({ ref, scrollRef, mountEditor, focusEditor,
 
   return (
     <div className="om-sa-dock-slot" ref={slotRef} data-position={position}>
-      <div className="om-sa-dock-frame" ref={frameRef}>
+      <div
+        className="om-sa-dock-frame"
+        ref={frameRef}
+        data-remix-glow={remixGlow ? 'true' : undefined}
+        onPointerEnter={remixGlow ? onDismissRemixGlow : undefined}
+        onMouseEnter={remixGlow ? onDismissRemixGlow : undefined}
+        onPointerDownCapture={remixGlow ? onDismissRemixGlow : undefined}
+        onKeyDownCapture={remixGlow ? onDismissRemixGlow : undefined}
+        onFocusCapture={remixGlow ? onComposerFocusCapture : undefined}
+      >
         <div id={editorId} className="om-sa-dock-editor" inert={position === 'compact'} ref={mountEditor} />
         <Button variant="plain" type="button" className="om-sa-dock-summary" ref={summaryRef} inert={position !== 'compact'}
           aria-label={t('Expand') + ' · ' + t('Message Super Agent')} aria-expanded={false} aria-controls={editorId}
@@ -150,6 +173,7 @@ export function DockableModeComposer({ ref, scrollRef, mountEditor, focusEditor,
         </Button>
         {position === 'compact' && action}
         {templateRevision > 0 && <span key={templateRevision} className="om-sa-template-sweep" aria-hidden="true" />}
+        {remixGlow && <span className="om-sa-remix-glow" data-testid="composer-remix-glow" aria-hidden="true" />}
         {position === 'expanded' && (
           <IconButton variant="plain" type="button" className="om-sa-dock-fold" aria-label={t('Collapse')} title={t('Collapse')}
             aria-expanded={true} aria-controls={editorId} onClick={collapse}

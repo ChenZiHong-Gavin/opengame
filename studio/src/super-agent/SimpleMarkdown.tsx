@@ -1,4 +1,5 @@
-import { Fragment, useMemo, type ReactNode } from 'react';
+import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react';
+import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
 import { detectGameAssetPreview } from '../../../shared/game-asset-preview';
 import { useI18n } from '../i18n/I18n';
@@ -402,15 +403,183 @@ function renderInline(text: string, opts: InlineRenderOptions): ReactNode[] {
   return tokens;
 }
 
+const CODE_BLOCK_COLLAPSE_LINE_THRESHOLD = 18;
+const CODE_COPY_FEEDBACK_MS = 1600;
+
+function countCodeLines(code: string): number {
+  if (!code) return 0;
+  const normalized = code.endsWith('\n') ? code.slice(0, -1) : code;
+  return normalized ? normalized.split('\n').length : 1;
+}
+
+function MarkdownCodeBlock({
+  lang,
+  code,
+  collapsible,
+  onCopyCode,
+}: {
+  lang: string;
+  code: string;
+  collapsible: boolean;
+  onCopyCode?: (code: string) => void;
+}) {
+  const { t } = useI18n();
+  const codeId = useId();
+  const [expanded, setExpanded] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const copiedTimerRef = useRef<number | null>(null);
+  const pendingFocusRelayRef = useRef<'top' | 'foot' | null>(null);
+  const topToggleRef = useRef<HTMLButtonElement | null>(null);
+  const footToggleRef = useRef<HTMLButtonElement | null>(null);
+
+  useEffect(() => () => {
+    if (copiedTimerRef.current !== null) {
+      window.clearTimeout(copiedTimerRef.current);
+      copiedTimerRef.current = null;
+    }
+  }, []);
+
+  const lineCount = countCodeLines(code);
+  const isCollapsible = collapsible && lineCount > CODE_BLOCK_COLLAPSE_LINE_THRESHOLD;
+  const isCollapsed = isCollapsible && !expanded;
+  const isExpanded = isCollapsible && expanded;
+
+  useLayoutEffect(() => {
+    const targetRole = pendingFocusRelayRef.current;
+    if (!targetRole) return;
+    pendingFocusRelayRef.current = null;
+    const target = targetRole === 'top' ? topToggleRef.current : footToggleRef.current;
+    target?.focus({ preventScroll: true });
+  }, [expanded]);
+
+  const handleToggleExpanded = (event: MouseEvent<HTMLButtonElement>) => {
+    const nextExpanded = !expanded;
+    if (event.detail === 0) {
+      pendingFocusRelayRef.current = nextExpanded ? 'top' : 'foot';
+    }
+    setExpanded(nextExpanded);
+  };
+
+  const handleCopy = () => {
+    if (!onCopyCode) return;
+    const markCopied = () => {
+      setCopied(true);
+      if (copiedTimerRef.current !== null) {
+        window.clearTimeout(copiedTimerRef.current);
+      }
+      copiedTimerRef.current = window.setTimeout(() => {
+        copiedTimerRef.current = null;
+        setCopied(false);
+      }, CODE_COPY_FEEDBACK_MS);
+    };
+    try {
+      const result: unknown = onCopyCode(code);
+      if (result && typeof (result as PromiseLike<unknown>).then === 'function') {
+        void Promise.resolve(result).then(markCopied, () => {});
+      } else {
+        markCopied();
+      }
+    } catch {
+      // Keep the resting copy icon when the host copy handler throws synchronously.
+    }
+  };
+
+  const copyLabel = copied ? t('Copied') : t('Copy code');
+
+  return (
+    <div
+      className="om-sa-code-card"
+      data-collapsible={isCollapsible ? '' : undefined}
+      data-collapsed={isCollapsed ? '' : undefined}
+      data-expanded={isExpanded ? '' : undefined}
+    >
+      <div className="om-sa-code-head">
+        <div className="om-sa-code-card-meta">
+          <span className="om-sa-code-card-lang">{lang || 'text'}</span>
+          {isExpanded && (
+            <>
+              <span className="om-sa-code-card-sep" aria-hidden="true">·</span>
+              <span className="om-sa-code-card-count">{t('{count} lines', { count: lineCount })}</span>
+            </>
+          )}
+        </div>
+        {(isExpanded || onCopyCode) && (
+          <div className="om-sa-code-card-actions">
+            {isExpanded && (
+              <Button
+                ref={topToggleRef}
+                variant="plain"
+                type="button"
+                className="om-sa-code-card-toggle"
+                aria-expanded={true}
+                aria-controls={codeId}
+                onClick={handleToggleExpanded}
+              >
+                <span>{t('Collapse')}</span>
+                <span className="om-sa-code-card-chevron" data-open aria-hidden="true">
+                  <RemixIcon name="arrow-down-s-line" size={14} />
+                </span>
+              </Button>
+            )}
+            {onCopyCode && (
+              <IconButton
+                variant="plain"
+                size="sm"
+                type="button"
+                className="om-sa-code-card-copy"
+                data-copied={copied || undefined}
+                aria-label={copyLabel}
+                title={copyLabel}
+                onClick={handleCopy}
+                icon={<RemixIcon name={copied ? 'check-line' : 'file-copy-line'} size={14} />}
+              />
+            )}
+          </div>
+        )}
+      </div>
+      <div className="om-sa-code-card-body">
+        <pre
+          id={isCollapsible ? codeId : undefined}
+          className="om-sa-code-pre"
+          tabIndex={isExpanded ? 0 : undefined}
+        >
+          <code>{code}</code>
+        </pre>
+      </div>
+      {isCollapsed && (
+        <Button
+          ref={footToggleRef}
+          variant="plain"
+          type="button"
+          className="om-sa-code-card-foot"
+          aria-expanded={false}
+          aria-controls={codeId}
+          onClick={handleToggleExpanded}
+        >
+          <span className="om-sa-code-card-count">{t('{count} lines', { count: lineCount })}</span>
+          <span className="om-sa-code-card-cta">
+            <span>{t('Expand')}</span>
+            <span className="om-sa-code-card-chevron" aria-hidden="true">
+              <RemixIcon name="arrow-down-s-line" size={14} />
+            </span>
+          </span>
+        </Button>
+      )}
+    </div>
+  );
+}
+
 export function SimpleMarkdown({
   content,
   compact = false,
+  collapsibleCodeBlocks = false,
   onCopyCode,
   onOpenWebUrl,
   onOpenFilePath,
 }: {
   content: string;
   compact?: boolean;
+  collapsibleCodeBlocks?: boolean;
   onCopyCode?: (code: string) => void;
   onOpenWebUrl?: (url: string) => void;
   onOpenFilePath?: (filePath: string, label?: string) => void;
@@ -431,23 +600,13 @@ export function SimpleMarkdown({
       {blocks.map((block, index) => {
         if (block.type === 'code') {
           return (
-            <div key={index} className="om-sa-code-card">
-              <div className="om-sa-code-head">
-                <span>{block.lang || 'text'}</span>
-                {onCopyCode && (
-                  <IconButton
-                    variant="ghost"
-                    className="motion-icon-button"
-                    aria-label={t('Copy code')}
-                    onClick={() => onCopyCode(block.code)}
-                    icon={<RemixIcon name="file-copy-line" size={14} />}
-                  />
-                )}
-              </div>
-              <pre className="om-sa-code-pre">
-                <code>{block.code}</code>
-              </pre>
-            </div>
+            <MarkdownCodeBlock
+              key={index}
+              lang={block.lang}
+              code={block.code}
+              collapsible={collapsibleCodeBlocks}
+              onCopyCode={onCopyCode}
+            />
           );
         }
         if (block.type === 'hr') {

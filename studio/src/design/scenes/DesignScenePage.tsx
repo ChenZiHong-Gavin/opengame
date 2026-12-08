@@ -376,9 +376,6 @@ export function DesignScenePage({
       {!scenario ? (
         <>
           <header className="om-studio-bar">
-            <Button type="button" size="sm" variant="ghost" icon={<RemixIcon name="arrow-left-line" size={16} />} onClick={onExplore}>
-              {t('Explore')}
-            </Button>
             <h1 className="om-subtitle">{t('Design Studio')}</h1>
             <nav className="om-asset-tabs" aria-label={t('Scenes')}>
               <DesignSceneTabs activeTab={scene} onSelectDesignScene={onSelectDesignScene} />

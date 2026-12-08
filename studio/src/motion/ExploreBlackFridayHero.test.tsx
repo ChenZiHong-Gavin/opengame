@@ -38,6 +38,8 @@ let container: HTMLDivElement;
 let root: Root;
 
 beforeEach(() => {
+  // Home's shelves and news load catalogs; keep them offline (they fall back to their bundled data).
+  vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: 503 })));
   container = document.createElement('div');
   document.body.append(container);
   root = createRoot(container);
@@ -47,6 +49,7 @@ afterEach(() => {
   act(() => root.unmount());
   container.remove();
   vi.useRealTimers();
+  vi.unstubAllGlobals();
 });
 
 function renderExplore(onModelHub = vi.fn()) {
@@ -80,30 +83,46 @@ function renderExplore(onModelHub = vi.fn()) {
   return { onModelHub };
 }
 
-it('keeps the previous Explore layout before 2026-11-25 20:00 +08:00', () => {
+/** Home lazy-loads its landing; wait for it (real timeouts, only Date and intervals are faked). */
+async function waitForHome() {
+  for (let attempt = 0; attempt < 200 && !container.querySelector('.om-home-landing'); attempt++) {
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
+  }
+  expect(container.querySelector('.om-home-landing')).not.toBeNull();
+}
+const heroRow = () => container.querySelector<HTMLElement>('.om-home-row-hero')!;
+
+it('keeps home without the campaign hero before 2026-11-25 20:00 +08:00', async () => {
   vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
   vi.setSystemTime(BLACK_FRIDAY_HERO_STARTS_AT - 1000);
   renderExplore();
+  await waitForHome();
 
   expect(container.querySelector('[data-bf-hero]')).toBeNull();
-  expect(container.querySelector('[data-bf-spotlight]')).toBeNull();
-  expect(container.querySelector('h1.om-explore-title')).not.toBeNull();
+  expect(container.querySelector('.om-home-campaign')).toBeNull();
+  // The Agent card has the first row to itself.
+  expect(heroRow().hasAttribute('data-campaign')).toBe(false);
+  expect([...heroRow().children].map(node => node.className)).toEqual([expect.stringContaining('om-home-agent')]);
 });
 
-it('shows the Black Friday hero and spotlight cards during the campaign window and opens Seedance / GPT Image hubs', () => {
+it('shows the Black Friday hero on home during the campaign window and opens the Seedance / GPT Image hubs from the model cards', async () => {
   vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
   vi.setSystemTime(BLACK_FRIDAY_HERO_STARTS_AT);
   const { onModelHub } = renderExplore();
+  await waitForHome();
 
-  expect(container.querySelector('[data-bf-hero]')).not.toBeNull();
-  expect(container.querySelector('[data-bf-spotlight]')).not.toBeNull();
-  expect(container.querySelector('h1.om-explore-title')).toBeNull();
+  // The hero sits in the first row's left cell, beside the Agent card.
+  expect(heroRow().getAttribute('data-campaign')).toBe('true');
+  expect(heroRow().querySelector('.om-home-campaign [data-bf-hero]')).not.toBeNull();
+  expect(heroRow().querySelector('.om-home-agent')).not.toBeNull();
 
-  const seedanceCard = container.querySelector<HTMLButtonElement>('[data-scene="seedance-2-5"]')!;
-  const gptImageCard = container.querySelector<HTMLButtonElement>('[data-scene="gpt-image-2-6"]')!;
+  const seedanceCard = container.querySelector<HTMLButtonElement>('.om-home-model[data-hub="seedance-2-5"]')!;
+  const gptImageCard = container.querySelector<HTMLButtonElement>('.om-home-model[data-hub="gpt-image-2-6"]')!;
   expect(seedanceCard).not.toBeNull();
   expect(gptImageCard).not.toBeNull();
-  expect(gptImageCard.textContent).toContain('GPT Image 2.6');
+  // Home model cards carry the hub's own title (the old spotlight card had its own copy).
+  const { findModelHub } = await import('./modelHubs');
+  expect(gptImageCard.textContent).toContain(findModelHub('gpt-image-2-6')!.title);
 
   act(() => seedanceCard.click());
   act(() => gptImageCard.click());
@@ -111,21 +130,23 @@ it('shows the Black Friday hero and spotlight cards during the campaign window a
   expect(onModelHub).toHaveBeenNthCalledWith(2, 'gpt-image-2-6');
 });
 
-it('removes the Black Friday hero and restores the previous Explore layout right after 2026-12-04 23:59:59 +08:00', async () => {
+it('removes the Black Friday hero from home right after 2026-12-11 23:59:59 +08:00', async () => {
   vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
   vi.setSystemTime(BLACK_FRIDAY_HERO_ENDS_AT - 1000);
   renderExplore();
+  await waitForHome();
 
   expect(container.querySelector('[data-bf-hero]')).not.toBeNull();
-  expect(container.querySelector('[data-bf-spotlight]')).not.toBeNull();
+  expect(heroRow().getAttribute('data-campaign')).toBe('true');
 
   await act(async () => { vi.advanceTimersByTime(1000); });
   expect(container.querySelector('[data-bf-hero]')).toBeNull();
-  expect(container.querySelector('[data-bf-spotlight]')).toBeNull();
-  expect(container.querySelector('h1.om-explore-title')).not.toBeNull();
+  expect(container.querySelector('.om-home-campaign')).toBeNull();
+  expect(heroRow().hasAttribute('data-campaign')).toBe(false);
+  expect(heroRow().querySelector('.om-home-agent')).not.toBeNull();
 });
 
-it('keeps the Black Friday 3D corridor artwork deck bounded to owned WebP/AVIF hub covers and lazy-loads deeper rings', () => {
+it('keeps the Black Friday 3D corridor artwork deck bounded to owned WebP/AVIF hub covers and lazy-loads deeper rings', async () => {
   expect(BLACK_FRIDAY_CORRIDOR_ARTWORKS.length).toBeGreaterThanOrEqual(18);
   expect(BLACK_FRIDAY_CORRIDOR_ARTWORKS.length).toBeLessThanOrEqual(24);
   expect(new Set(BLACK_FRIDAY_CORRIDOR_ARTWORKS).size).toBe(BLACK_FRIDAY_CORRIDOR_ARTWORKS.length);
@@ -142,6 +163,7 @@ it('keeps the Black Friday 3D corridor artwork deck bounded to owned WebP/AVIF h
   vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
   vi.setSystemTime(BLACK_FRIDAY_HERO_STARTS_AT);
   renderExplore();
+  await waitForHome();
 
   const hero = container.querySelector<HTMLElement>('[data-bf-hero]');
   expect(hero?.getAttribute('data-playing')).toBe('true');

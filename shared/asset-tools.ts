@@ -1,3 +1,4 @@
+import { externalDestructiveActionAnnotations } from './mcp-tool-annotations.ts';
 import { brandKitToolArguments } from './brand-kit-tool.ts';
 import { transcriptToolArguments, transcriptToolDescription } from './transcript-tool.ts';
 import { scenarioToolArguments, scenarioToolDescription } from './scenario-runs.ts';
@@ -24,7 +25,7 @@ export const assetLibraryTool = {
     references: { type: 'array', items: reference, description: 'Pinned image versions in prompt order. The selected model limits the count: image edits up to its maxInputImages; video models with maxInputImages take one first frame.' }, conversationId: id,
     changes: object({ name: { type: 'string', minLength: 1, maxLength: 200 }, trashed: { type: 'boolean' }, currentVersionId: id }),
   }, ['action']),
-  annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+  annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
 };
 
 export const assetUseTool = {
@@ -53,7 +54,7 @@ export const assetUseTool = {
 export const workspaceAssetUseTool = {
   ...assetUseTool,
   description: assetUseTool.description + ' Use action=brand_kit with a brandKit command to browse, extract and manage style-only Brand Kits. Use get to read job status and expectedUpdatedAt for package or edits. Brand Kits never determine the film timeline.' + transcriptToolDescription + scenarioToolDescription + batchToolDescription + triggerToolDescription + webPublishToolDescription,
-  annotations: { ...assetUseTool.annotations, destructiveHint: true },
+  annotations: externalDestructiveActionAnnotations,
   inputSchema: {
     ...assetUseTool.inputSchema, properties: { ...assetUseTool.inputSchema.properties,
       action: { enum: [...assetUseTool.inputSchema.properties.action.enum, 'brand_kit', 'transcript', 'scenario', 'batch', 'trigger', 'web_publish'] }, brandKit: brandKitToolArguments, transcript: transcriptToolArguments, scenario: scenarioToolArguments, batch: batchToolArguments, trigger: triggerToolArguments, webPublish: webPublishToolArguments },

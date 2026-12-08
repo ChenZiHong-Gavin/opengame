@@ -24,6 +24,27 @@ export async function browserAutomation(runtimeRoot: string) {
   return (await import(pathToFileURL(require.resolve('puppeteer-core')).href)).default as typeof import('puppeteer-core').default;
 }
 
+/** Check Chromium's own Linux sandbox status before opening project content. */
+export async function requireLinuxChromiumSandbox(browser: Browser): Promise<void> {
+  try {
+    const page = await browser.newPage();
+    await page.goto('chrome://sandbox/', { waitUntil: 'domcontentloaded', timeout: 5000 });
+    const status = await page.waitForFunction(() => {
+      const rows = new Map(Array.from(document.querySelectorAll<HTMLTableRowElement>('tr'), ({ cells }) => [
+        cells[0]?.textContent?.trim(), cells[1]?.textContent?.trim(),
+      ] as const));
+      const required = ['PID namespaces', 'Network namespaces', 'Seccomp-BPF sandbox'];
+      if (!required.every(name => rows.has(name))) return null;
+      return { active: required.every(name => rows.get(name) === 'Yes') };
+    }, { timeout: 5000 });
+    if (!(await status.jsonValue()).active) throw new Error('Chromium reported an inactive sandbox layer.');
+    await page.close();
+  } catch (cause) {
+    await browser.close().catch(() => {});
+    throw new Error('Could not verify active Chromium PID and network namespaces and Seccomp-BPF sandboxing.', { cause });
+  }
+}
+
 export type BrowserExecutableOptions = {
   env?: Record<string, string | undefined>;
   platform?: NodeJS.Platform;

@@ -22,7 +22,7 @@ const runtimeFiles = ['package-lock.json', 'scripts/npm-runtime.mjs', 'scripts/r
   ...['shared', 'gateway'].flatMap(folder => readdirSync(path.join(root, folder)).filter(file => /\.(ts|mjs|pl|json)$/.test(file)).map(file => folder + '/' + file))].sort();
 export const editorBuild = createHash('sha256').update(runtimeFiles.map(file => file + '\n' + readFileSync(path.join(root, file))).join('\n')).update(JSON.stringify(templateConfig())).digest('hex');
 const service = 'opendesign-editor', protocol = 1;
-export type EditorRegistry = { service: string; protocol: number; version: string; build: string; instanceId: string; pid: number; dataDirectory: string; endpoint: string; token: string; mcp?: { protocol: number; tools: string[] } };
+export type EditorRegistry = { service: string; protocol: number; version: string; build: string; instanceId: string; pid: number; dataDirectory: string; endpoint: string; token: string; mcp?: { protocol: number; tools: string[]; webPublishApproval?: number } };
 export type Selection = { projectId?: string | null; sessionId?: string };
 const pause = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 

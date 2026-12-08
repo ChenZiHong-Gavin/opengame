@@ -844,11 +844,12 @@ export async function distributionFiles(profile: string, include: (file: string)
         if (/^studio\/(?:build|public)\//.test(file) && /\.(?:gif|mp4|webm|mov|m4v|mp3|m4a|wav|ogg|flac|aac)$/i.test(file) && !files.includes(file)) {
           throw new Error(`Unregistered Studio media: ${file}. Host optional previews and load them on demand. Add required offline media to scripts/distribution.ts with its runtime purpose.`);
         }
-        if (file.startsWith('templates/games/') || file.startsWith('templates/game-kits/') || extensions.test(entry.name)) files.push(file);
+        if (file.startsWith('templates/games/') || file.startsWith('templates/game-kits/') || file.startsWith('templates/mechanics/') || extensions.test(entry.name)) files.push(file);
       }
     }
   }
-  for (const directory of ['shared', 'gateway']) await walk(directory, /\.(?:ts|mjs|json)$/);
+  for (const directory of ['shared', 'gateway', 'packages/opengame-sdk/src']) await walk(directory, /\.(?:ts|mjs|json)$/);
+  files.push('packages/opengame-sdk/package.json');
   // Public, pinned design-system references; generated local kits stay outside the checkout.
   const brandRoot = 'library/brand-kits';
   files.push(...['catalog.json', 'websites.json', 'NOTICE.md', 'OPENDESIGN-LICENSE.txt', 'THIRD-PARTY-NOTICES.txt', 'assets/gsap.min.js'].map(file => brandRoot + '/' + file));
@@ -862,6 +863,8 @@ export async function distributionFiles(profile: string, include: (file: string)
   for (const directory of ['templates', 'template-library']) await walk(directory, /\.(?:html|js|json|css|svg|jpg|png|webp|md|txt|ttf|woff2?)$/);
   files.push('template-library/openmotion-welcome/assets/soundtrack.m4a');
   files.push('skills/openmotion-game/LICENSE-HIGGSFIELD');
+  files.push('skills/openmotion-game/cinematic-scene-rendering/assets/canister.glb',
+    'skills/openmotion-game/cinematic-scene-rendering/web/index.html');
   for (const skill of [...packagedSkills, ...opendesignKernelSkills]) await walk('skills/' + skill, /\.(?:md|mjs|ts|py|json|ya?ml)$/);
   await walk('studio/build', /\.(?:html|js|css|json|svg|png|jpg|webp|woff2?|ttf|txt)$|^(?:draco_decoder|basis_transcoder)-[\w-]+\.wasm$/);
   await walk('studio/public', /\.(?:html|js|css|json|svg|png|jpg|webp|woff2?|ttf|txt)$/);

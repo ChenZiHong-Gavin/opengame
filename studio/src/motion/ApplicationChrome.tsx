@@ -21,6 +21,8 @@ import { preloadWorkspacePage } from '../router/lazyPages';
 
 const avatarSegmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
 const themeLabels = { light: 'Light', dark: 'Dark', system: 'System' } as const;
+/** Plans with nothing above them: the account menu shows no upgrade for these. Legacy `go max` / `go_max` count as Max. */
+const TOP_PLANS = new Set(['max', 'ultra', 'team', 'enterprise']);
 
 export function WorkspaceUtilityActions({ openSettings }: { openSettings: (section: SettingsSection) => void }) {
   const { t } = useI18n();
@@ -74,10 +76,13 @@ export function ApplicationAccountMenu({
   const balance = signedIn && !account.billingUnavailable && account.balance != null ? account.balance : null;
   const quota = signedIn ? account.quota : undefined, share = quotaShare(quota);
   const planText = signedIn && account.plan && !account.billingUnavailable ? planLabel(account.plan, t) : null;
+  // A known plan below the top tier gets an Upgrade row in the account menu; unknown billing offers nothing.
+  const canUpgrade = planText !== null && !TOP_PLANS.has(account!.plan!.trim().toLowerCase().replace(/^go[ _]/, ''));
 
   const menuBody = (
     <>
       <MenuItem onClick={() => { if (trackingPage) send('ui_click', { page_name: trackingPage, area: 'header', element: 'open_account' }); openSettings('account'); }}><span className="om-menu-label"><RemixIcon name="user-3-line" size={16} /><span className={balanceStyles.identity}><strong>{userName}</strong>{planText && <span className={balanceStyles.plan}>{planText}</span>}</span></span></MenuItem>
+      {canUpgrade && <MenuItem className="om-account-upgrade" onClick={() => { if (trackingPage) send('ui_click', { page_name: trackingPage, area: 'header', element: 'open_upgrade' }); openSettings('subscription'); }}><span className="om-menu-label"><RemixIcon name="sparkling-line" size={16} />{t('Upgrade')}</span></MenuItem>}
       {(balance !== null || share !== null) && <BalanceMenuItem balance={balance} quota={quota} trackingPage={trackingPage} openUsage={() => openSettings('subscription')} />}
       <MenuSeparator />
       <MenuItem onClick={() => { if (trackingPage) send('ui_click', { page_name: trackingPage, area: 'header', element: 'open_subscription' }); openSettings('subscription'); }}><span className="om-menu-label"><RemixIcon name="bank-card-line" size={16} />{t('Subscription & usage')}</span></MenuItem>

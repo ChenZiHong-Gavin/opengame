@@ -124,6 +124,39 @@ export function formatElapsed(ms: number): string {
   return `${minutes}:${String(seconds).padStart(2, '0')}`;
 }
 
+export function formatJobTime(timestamp?: number): string | undefined {
+  if (!timestamp || !Number.isFinite(timestamp)) return undefined;
+  const date = new Date(timestamp);
+  if (Number.isNaN(date.getTime())) return undefined;
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const md = `${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+  const hm = `${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  return date.getFullYear() === new Date().getFullYear()
+    ? `${md} ${hm}`
+    : `${date.getFullYear()}-${md} ${hm}`;
+}
+
+export function formatJobParameterSpecs(parameters?: Record<string, unknown>): string[] {
+  if (!parameters) return [];
+  const specs: string[] = [];
+  const ratio = formatAspectTag(undefined, undefined, parameters);
+  if (ratio) specs.push(ratio);
+  const rawDuration = parameters.duration;
+  if (typeof rawDuration === 'number' && Number.isFinite(rawDuration) && rawDuration > 0) {
+    const dur = formatDurationShort(rawDuration);
+    if (dur) specs.push(dur);
+  } else if (typeof rawDuration === 'string' && rawDuration.trim()) {
+    const num = Number(rawDuration.replace(/s$/i, '').trim());
+    specs.push(Number.isFinite(num) && num > 0 ? `${Math.max(1, Math.round(num))}s` : rawDuration.trim());
+  }
+  const rawRes = parameters.resolution ?? parameters.quality;
+  if (typeof rawRes === 'string' && /^(480p|720p|1080p|1440p|2k|4k)$/i.test(rawRes.trim())) {
+    const val = rawRes.trim();
+    specs.push(/^[24]k$/i.test(val) ? val.toUpperCase() : val.toLowerCase());
+  }
+  return specs;
+}
+
 export function dayKey(timestamp: number): string {
   const date = new Date(timestamp);
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;

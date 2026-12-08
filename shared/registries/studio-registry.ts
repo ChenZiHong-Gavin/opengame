@@ -5,7 +5,13 @@
 import { designExportFormats, designScenarios } from '../design-project.ts';
 import { gameGenres, gameSettings, gameStyles } from '../game-contract.ts';
 import { canvasPresets } from '../composition-canvas.ts';
-import type { StudioOperationSpec, StudioSpec } from './types.ts';
+import type { StudioApprovalPolicy, StudioOperationSpec, StudioSpec } from './types.ts';
+import { webPublishReadOnlySubActions } from '../web-publish.ts';
+
+export const cloudWebPublishPolicy = {
+  approvalPolicy: 'external_action' satisfies StudioApprovalPolicy,
+  readOnlySubActions: webPublishReadOnlySubActions,
+} as const;
 
 const obj = (properties: Record<string, unknown>, required: string[] = [], additionalProperties = false) => ({
   type: 'object',
@@ -101,6 +107,7 @@ const gameStudioSpec: StudioSpec = {
         room: { type: 'string', maxLength: 100 },
         movementThreshold: { type: 'number', minimum: 0, maximum: 100 },
         expectedPhase: { type: 'string', maxLength: 64 },
+        requireSelfTests: { type: 'boolean', description: 'Fail playtest when runSelfTests() is missing, invalid or failing. Studio-authored source also requires a passing result before ready.' },
         waitForReadyMs: { type: 'integer', minimum: 0, maximum: 30000 },
         query: { anyOf: [{ type: 'string', maxLength: 500 }, { type: 'object', additionalProperties: true }] },
         containerAudit: { type: 'boolean' },
@@ -171,7 +178,7 @@ const gameStudioSpec: StudioSpec = {
       readOnly: false,
       schemaMode: 'on_demand',
       inputSchema: obj({
-        format: { enum: ['playable', 'douyin_minigame', 'taptap', 'zip'] },
+        format: { enum: ['playable', 'douyin_minigame', 'taptap', 'playgama', 'openpaas', 'zip'] },
         network: { enum: ['douyin_playable', 'tencent_playable', 'mraid', 'applovin', 'google', 'unity', 'meta', 'tiktok', 'mintegral', 'moloco', 'liftoff'] },
         ios: { type: 'string', maxLength: 500 },
         android: { type: 'string', maxLength: 500 },
@@ -180,18 +187,23 @@ const gameStudioSpec: StudioSpec = {
         ctaText: { type: 'string', maxLength: 80 },
         startLevel: { type: 'integer', minimum: 1, maximum: 50 },
         mode: { type: 'string', maxLength: 40 },
+        rewardedUnitId: { type: 'string', maxLength: 200 },
+        interstitialUnitId: { type: 'string', maxLength: 200 },
+        bannerUnitId: { type: 'string', maxLength: 200 },
         outputPath: { type: 'string', maxLength: 400 },
       }, ['format']),
       responseEnvelope: 'json',
     },
     tune: {
       id: 'tune',
-      summary: 'Inspect or live-tune tuning.json feel parameters without reloading preview (get, apply_draft, propose_presets, commit, reset).',
+      summary: 'Live-tune tuning.json or check Remix presets and replay guard results (mechanic, mechanic_verify).',
       readOnly: false,
       schemaMode: 'on_demand',
-      readOnlySubActions: ['get'],
+      readOnlySubActions: ['get', 'mechanic', 'mechanic_verify'],
       inputSchema: obj({
-        subAction: { enum: ['get', 'apply_draft', 'propose_presets', 'commit', 'reset'] },
+        subAction: { enum: ['get', 'apply_draft', 'propose_presets', 'commit', 'reset', 'mechanic', 'mechanic_verify'] },
+        params: { type: 'object', additionalProperties: { type: 'number' } },
+        simulateBroken: { type: 'boolean' },
         patch: { type: 'object', additionalProperties: true },
         focusIds: { type: 'array', maxItems: 8, items: { type: 'string', maxLength: 64 } },
         presets: { type: 'object', additionalProperties: true },

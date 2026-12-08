@@ -426,15 +426,17 @@
   text-underline-offset: 2px;
 }
 
-/* Viewer toolbar entry: tonal so it sits beside the solid Share button. */
 .om-sa-viewer .om-sa-share-trigger.om-sa-publish-trigger {
-  background: color-mix(in srgb, var(--motion-text) 9%, transparent);
-  color: var(--motion-text);
   margin-left: var(--motion-space-4);
 }
 
-.om-sa-viewer .om-sa-share-trigger.om-sa-publish-trigger:hover,
-.om-sa-viewer .om-sa-share-trigger.om-sa-publish-trigger[data-active] {
+/* Outside Game Studio the viewer keeps Share as its primary action. */
+.om-sa-viewer:not([data-studio-mode="game"]) .om-sa-share-trigger.om-sa-publish-trigger {
+  background: color-mix(in srgb, var(--motion-text) 9%, transparent);
+  color: var(--motion-text);
+}
+
+.om-sa-viewer:not([data-studio-mode="game"]) .om-sa-share-trigger.om-sa-publish-trigger:is(:hover, [data-active]) {
   background: color-mix(in srgb, var(--motion-text) 14%, transparent);
   color: var(--motion-text);
 }
@@ -747,6 +749,9 @@
 .om-gp-platform-group { display: grid; margin-top: var(--motion-space-12); }
 .om-gp-platform-group-title { margin: 0; font-size: var(--motion-text-xs); font-weight: var(--motion-weight-semibold); color: var(--motion-muted); }
 .om-gp-badge { font-weight: var(--motion-weight-semibold); }
+.om-gp-china-disclosure { margin-top: var(--motion-space-10); display: grid; justify-items: start; }
+.om-gp-china-toggle { padding: 2px 0; font-size: var(--motion-text-xs); color: var(--motion-muted); }
+.om-gp-china-toggle:hover { color: var(--motion-text); }
 
 /* WeChat key file and preview code, under the Agent's message in the conversation. */
 .om-gp-inline { display: grid; justify-items: start; gap: var(--motion-space-8); }

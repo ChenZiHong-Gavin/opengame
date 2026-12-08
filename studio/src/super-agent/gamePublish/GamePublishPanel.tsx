@@ -8,8 +8,9 @@ import { routeUpgradeClick } from '../../motion/upgradeRouting';
 import { readAccountPlan, useCheckoutReturnRefresh } from '../../motion/entitlementAttribution';
 import { reportEntitlementGateClick, reportEntitlementGateView } from '../../motion/pageTracking';
 import { gamePublishActions, useGamePublishSession, type GamePublishSession } from './gamePublishStore';
-import { ENABLED_PUBLISH_PLATFORMS, GAME_PUBLISH_PLATFORMS, sessionPublishPlatform, type GamePublishPlatformId } from './platforms';
+import { GAME_PUBLISH_PLATFORMS, sessionPublishPlatform, type GamePublishPlatformId } from './platforms';
 import { PLAYABLE_NETWORKS, type PlayableNetworkId } from './playableNetworks';
+import { chinaPublishPlatformIds, resolvePublishMarket, visiblePublishPlatformIds } from './publishAudience';
 import { ChoiceTiles } from '../../components/ui/ChoiceTiles';
 import { PlatformIcon } from '../../../../packages/design-system/react/PlatformIcon';
 import { CompactLink, WechatProgress } from './WechatProgress';
@@ -46,12 +47,13 @@ export function GamePublishPanel({
   onOpenShare?: () => void;
   onNotify?: Notify;
 }) {
-  const { t } = useI18n();
+  const { t, locale, localeExplicit } = useI18n();
   const { account, error: accountError } = useAccountSummary();
   const { startSignIn: startCardSignIn } = useOpenDesignPublishSignIn(artifactId, onNotify, 'game_publish_panel_signin', false);
   const session = useGamePublishSession(artifactId);
   const [localShareStatus, setLocalShareStatus] = useState<WebPublishStatusResponse | null>(null);
   const [coverFailed, setCoverFailed] = useState(false);
+  const [showChinaPlatforms, setShowChinaPlatforms] = useState(false);
 
   const effectiveShareStatus = shareStatus !== undefined ? shareStatus : localShareStatus;
   const onShareStatusChangeRef = useRef(onShareStatusChange);
@@ -141,11 +143,35 @@ export function GamePublishPanel({
     </section>
   );
 
-  const enabled = GAME_PUBLISH_PLATFORMS.filter(item => ENABLED_PUBLISH_PLATFORMS.includes(item.id));
+  const market = resolvePublishMarket(locale, { localeExplicit });
+  const visibleIds = new Set(visiblePublishPlatformIds(market));
+  const enabled = GAME_PUBLISH_PLATFORMS.filter(item => visibleIds.has(item.id));
+  const chinaIds = market === 'global' ? new Set(chinaPublishPlatformIds()) : null;
+  const hiddenChinaPlatforms = chinaIds ? GAME_PUBLISH_PLATFORMS.filter(item => chinaIds.has(item.id)) : [];
   const tiles = (
     <>
       {tileGroup(t('Game platforms'), enabled.map(item => ({ value: item.id, label: t(item.name), icon: tileIcon(item) })), value => choose(value as GamePublishPlatformId))}
       {tileGroup(t('Playable ad networks'), PLAYABLE_NETWORKS.map(network => ({ value: network.id, label: network.short ?? network.name, icon: tileIcon(network) })), value => choose('playable-ad', value as PlayableNetworkId))}
+      {hiddenChinaPlatforms.length > 0 && (
+        <div className="om-gp-china-disclosure">
+          <Button
+            variant="plain"
+            type="button"
+            className="om-gp-china-toggle"
+            aria-expanded={showChinaPlatforms}
+            onClick={() => setShowChinaPlatforms(prev => !prev)}
+          >
+            {showChinaPlatforms
+              ? t('Hide China platforms')
+              : t('Show China platforms ({count})', { count: hiddenChinaPlatforms.length })}
+          </Button>
+          {showChinaPlatforms && tileGroup(
+            t('China platforms'),
+            hiddenChinaPlatforms.map(item => ({ value: item.id, label: t(item.name), icon: tileIcon(item) })),
+            value => choose(value as GamePublishPlatformId),
+          )}
+        </div>
+      )}
     </>
   );
 

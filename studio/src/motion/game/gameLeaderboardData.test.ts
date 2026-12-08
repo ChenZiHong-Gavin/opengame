@@ -9,6 +9,7 @@ import {
   isExternalCoverOriginDegraded,
   isExternalEmbedRemixBlocked,
   parseExternalPlayableCatalog,
+  playgamaGameSubdomainOrigin,
   reportExternalCoverOriginFailure,
   reportExternalCoverOriginSuccess,
   resetExternalCoverOriginHealthForTest,
@@ -24,6 +25,8 @@ import {
   LEADERBOARD_SIZE,
   leaderboardAuthor,
   leaderboardIds,
+  MIN_STANDALONE_H5_BOARD_SIZE,
+  resolvePlayableBoardsForDisplay,
 } from './gameLeaderboardData';
 import {
   bundledMarketTrendsSnapshot,
@@ -463,4 +466,76 @@ it('admits scoped releases.open-design.ai feed covers and circuit-breaks dead co
   reportExternalCoverOriginFailure('https://static.playgama.com/p-img/404-c.webp', 'direct');
   expect(isExternalCoverOriginDegraded(u1, 'direct')).toBe(false);
   resetExternalCoverOriginHealthForTest();
+});
+
+it('derives Playgama per-game bundle subdomains and admits cloud.onlinegames.io embeds', () => {
+  expect(playgamaGameSubdomainOrigin('https://playgama.com/export/game/mahjong-classic')).toBe(
+    'https://mahjong-classic.games.playgama.com',
+  );
+  expect(playgamaGameSubdomainOrigin('https://playgama.com/game/mahjong-classic')).toBeNull();
+  expect(playgamaGameSubdomainOrigin('https://www.onlinegames.io/games/demo/index.html')).toBeNull();
+
+  const parsedCloud = parseExternalPlayableCatalog({
+    schemaVersion: 1,
+    generatedAt: '2026-12-03T00:00:00.000Z',
+    sourceMode: 'external-embed',
+    games: [
+      {
+        id: 'ext-og-stickman-parkour',
+        title: 'Stickman Parkour',
+        provider: 'onlinegames',
+        embedUrl: 'https://cloud.onlinegames.io/games/2024/construct/219/stickman-parkour/index-og.html',
+        sourceUrl: 'https://www.onlinegames.io/stickman-parkour/',
+        coverUrl: 'https://www.onlinegames.io/media/posts/100/responsive/stickman-xs.webp',
+        ipClean: true,
+        probe: {
+          passed: true,
+          frameLoaded: true,
+          nonBlackCanvas: true,
+          noLoginWall: true,
+          staysInFrame: true,
+          reason: 'ok',
+          probedAt: '2026-12-03T00:00:00.000Z',
+        },
+      },
+      {
+        id: 'ext-og-untrusted-subdomain',
+        title: 'Untrusted Subdomain',
+        provider: 'onlinegames',
+        embedUrl: 'https://evil.onlinegames.io/games/spoof/index.html',
+        sourceUrl: 'https://www.onlinegames.io/spoof/',
+        ipClean: true,
+        probe: {
+          passed: true,
+          frameLoaded: true,
+          nonBlackCanvas: true,
+          noLoginWall: true,
+          staysInFrame: true,
+          reason: 'ok',
+          probedAt: '2026-12-03T00:00:00.000Z',
+        },
+      },
+    ],
+  });
+  expect(parsedCloud?.games.map(g => g.id)).toEqual(['ext-og-stickman-parkour']);
+});
+
+it('folds sparse (<8) external H5 games into the social board and keeps >=8 standalone', () => {
+  const fullBoards = new Map(boardsFor().map(b => [b.id, b]));
+  const fullDisplay = resolvePlayableBoardsForDisplay(fullBoards);
+  expect(fullDisplay.h5MergedIntoSocial).toBe(false);
+  expect(fullDisplay.boardsById.get('h5_playable')?.entries.length).toBeGreaterThanOrEqual(MIN_STANDALONE_H5_BOARD_SIZE);
+
+  const sparseExternal = getExternalPlayableGamesSnapshot().slice(0, 3);
+  const sparseBoards = new Map(
+    buildGameLeaderboards(all, { externalGames: sparseExternal }).map(b => [b.id, b]),
+  );
+  const sparseSocialCount = sparseBoards.get('social')!.entries.length;
+  const merged = resolvePlayableBoardsForDisplay(sparseBoards);
+  expect(merged.h5MergedIntoSocial).toBe(true);
+  expect(merged.boardsById.get('h5_playable')?.entries).toEqual([]);
+  const mergedSocial = merged.boardsById.get('social')!;
+  expect(mergedSocial.entries.length).toBe(sparseSocialCount + 3);
+  expect(mergedSocial.entries.map(e => e.rank)).toEqual(mergedSocial.entries.map((_, i) => i + 1));
+  expect(mergedSocial.entries.slice(-3).map(e => e.game.id)).toEqual(sparseExternal.map(g => g.id));
 });

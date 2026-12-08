@@ -625,7 +625,22 @@ test('openmotion-game prioritizes multimodal discovery, 3-view->3D slot, and man
     assert.match(prompt, /without startsWith\('\/'\) guards/, `${label} must align with cloud-publish asset loading guard`);
     assert.match(prompt, /\$\{gameIntentPrecedenceInstructions\}/, `${label} must keep PR #246 intent precedence`);
     assert.match(prompt, /\$\{wechatPublishInstructions\}/, `${label} must keep PR #246 WeChat publish contract`);
+    assert.match(prompt, /\$\{gameSdkAndPlaygamaInstructions\}/, `${label} must route OpenDesignGameSDK and Playgama workflows`);
   }
+  assert.match(superAgentSource, /const gameSdkAndPlaygamaInstructions =[\s\S]*id="game\/sdk"[\s\S]*id="game\/playgama"/);
+
+  const gameSdk = await getWorkflow('sdk', 'game');
+  assert.match(gameSdk.content, /window\.OpenDesignGameSDK/);
+  for (const code of ['AD001', 'AD002', 'AD003', 'AD004']) {
+    assert.match(gameSdk.content, new RegExp(`\\b${code}\\b`), `game-sdk.md must document ${code}`);
+  }
+  assert.match(gameSdk.content, /window\.__OM_ADS_TEST__/);
+  assert.match(gameSdk.content, /"ads"\s*:\s*\{/);
+
+  const opendesignGameStart = await readFile(new URL('opendesign/references/game/start.md', skillRoot), 'utf8');
+  assert.match(opendesignGameStart, /opendesign:\/\/workflow\/game\/sdk/);
+  assert.match(opendesignGameStart, /opendesign:\/\/workflow\/game\/playgama/);
+  assert.match(opendesignGameStart, /"playgama"/);
 
   // Specialist reference docs stay decoupled (zero sibling links or sibling section refs).
   const findSiblingRefLinks = (body: string, relFile: string): string[] => {

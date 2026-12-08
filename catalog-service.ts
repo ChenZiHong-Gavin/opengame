@@ -1,13 +1,13 @@
 /**
  * Unified CatalogRegistry service powering opendesign_catalog.
- * Covers templates, skills, design_systems, models_2d, models_3d, and L2 workflow docs
+ * Covers templates, skills, design systems, game assets, community, and L2 workflow docs
  * (enabling workflow discovery even for MCP hosts without resources/read).
  */
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import type { WorkspaceStore } from './workspace.ts';
 import type { OmTracking } from './shared/tracking.ts';
-import type { CatalogKind } from './shared/registries/types.ts';
+import { gameAssetCatalogDimensions, isGameAssetCatalogKind, type CatalogKind } from './shared/registries/types.ts';
 import { ToolInputError } from './shared/tool-input-error.ts';
 import { templateCatalogFor } from './prism-templates.ts';
 import { designCatalog } from './shared/design-catalog.ts';
@@ -258,17 +258,15 @@ export async function dispatchCatalogQuery(
     };
   }
 
-  if (kind === 'models_2d' || kind === 'models_3d') {
-    const dimension = kind === 'models_2d' ? '2d' : '3d';
+  if (isGameAssetCatalogKind(kind)) {
     if (action === 'get') {
-      throw new ToolInputError('Use opendesign_asset_write(action="acquire_catalog") to adopt a catalog model', 'action', 'invalid_combination');
+      throw new ToolInputError('Use opendesign_asset_write(action="acquire_catalog") to adopt a downloadable catalog asset', 'action', 'invalid_combination');
     }
-    const manageAction = action === 'search' || query ? 'search_models' : 'browse_models';
     return assetManage(
       store,
       {
-        action: manageAction,
-        dimension,
+        action: 'search_models',
+        dimension: gameAssetCatalogDimensions[kind],
         ...(query ? { query } : {}),
         ...(cursor ? { cursor } : {}),
       },

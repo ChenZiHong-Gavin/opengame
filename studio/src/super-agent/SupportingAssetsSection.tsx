@@ -1381,7 +1381,6 @@ export function SupportingAssetsSection({
   onOpenInAssets,
 }: SupportingAssetsSectionProps) {
   const { t } = useI18n();
-  const [lightboxAssetId, setLightboxAssetId] = useState<string | null>(null);
   const [measuredDims, setMeasuredDims] = useState<Record<string, { width: number; height: number }>>({});
 
   const {
@@ -1419,24 +1418,6 @@ export function SupportingAssetsSection({
       return { ...prev, [id]: { width, height } };
     });
   }, []);
-
-  const handlePreviewVisual = useCallback((artifact: SuperAgentArtifact) => {
-    if (artifact.url) {
-      setLightboxAssetId(artifact.id);
-      return;
-    }
-    onOpenArtifactId(artifact.id);
-  }, [onOpenArtifactId]);
-
-  const lightboxAsset = useMemo(
-    () => (lightboxAssetId ? assets.find(item => item.id === lightboxAssetId) ?? null : null),
-    [assets, lightboxAssetId],
-  );
-
-  const lightboxSiblings = useMemo(() => {
-    if (!lightboxAsset) return [];
-    return assets.filter(item => item.kind === lightboxAsset.kind && Boolean(item.url));
-  }, [assets, lightboxAsset]);
 
   const dimsLayoutKey = useMemo(
     () => `${activeFilter}:${visibleVisual.length}:${Object.keys(measuredDims).length}`,
@@ -1477,7 +1458,7 @@ export function SupportingAssetsSection({
                 mediaHeight={mediaHeight}
                 measuredDim={measuredDims[asset.id]}
                 onMeasureDim={handleMeasureDim}
-                onPreview={handlePreviewVisual}
+                onPreview={asset => onOpenArtifactId(asset.id)}
                 onNotify={onNotify}
                 onOpenInAssets={onOpenInAssets}
               />
@@ -1512,17 +1493,6 @@ export function SupportingAssetsSection({
           </div>
         )}
       </div>
-
-      <SupportingAssetLightbox
-        artifact={lightboxAsset}
-        siblings={lightboxSiblings}
-        measuredDims={measuredDims}
-        onSelectSibling={setLightboxAssetId}
-        onClose={() => setLightboxAssetId(null)}
-        onOpenArtifactId={onOpenArtifactId}
-        onNotify={onNotify}
-        onOpenInAssets={onOpenInAssets}
-      />
     </div>
   );
 }

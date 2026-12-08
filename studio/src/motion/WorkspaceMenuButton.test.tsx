@@ -38,15 +38,16 @@ const sidebarToggle = () => container.querySelector<HTMLButtonElement>('#om-proj
 it('keeps a state-aware tooltip on the project-list toggle in both states', async () => {
   await act(async () => root.render(<I18nProvider initialLocale="en"><WorkspaceFrame waitForSaves={async () => {}}><WorkspaceMenuButton /></WorkspaceFrame></I18nProvider>));
   // Collapsing the docked navigation is a toggle, so it keeps its label and tooltip.
-  expect(menu().getAttribute('aria-label')).toBe('Collapse project list');
-  await expectHint(menu(), 'Collapse project list');
-  await act(async () => menu().click());
   expect(menu().getAttribute('aria-label')).toBe('Open project list');
   await expectHint(menu(), 'Open project list');
+  await act(async () => menu().click());
+  expect(menu().getAttribute('aria-label')).toBe('Collapse project list');
+  await expectHint(menu(), 'Collapse project list');
 });
 
 it('keeps the state-aware tooltip on the docked sidebar toggle', async () => {
   await act(async () => root.render(<I18nProvider initialLocale="en"><WorkspaceFrame waitForSaves={async () => {}}><WorkspaceMenuButton /></WorkspaceFrame></I18nProvider>));
+  await act(async () => menu().click());
   // The docked layout's collapse control is the same toggle, so it keeps its tooltip.
   expect(sidebarToggle().getAttribute('aria-label')).toBe('Close project list');
   await expectHint(sidebarToggle(), 'Close project list');

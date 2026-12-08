@@ -19,6 +19,7 @@ export function AgentMcpTokensCard({
 }) {
   const { t } = useI18n();
   const [status, setStatus] = useState<McpHttpStatus | null>(null);
+  const [managementRestricted, setManagementRestricted] = useState(false);
   const [label, setLabel] = useState('');
   const [scope, setScope] = useState<McpTokenScope>('write');
   const [creating, setCreating] = useState(false);
@@ -28,10 +29,12 @@ export function AgentMcpTokensCard({
   const loadStatus = useCallback(async () => {
     try {
       const response = await fetch(MCP_STATUS_API);
+      if (response.status === 403) setManagementRestricted(true);
       if (!response.ok) return;
       const data = (await response.json()) as Partial<McpHttpStatus>;
       if (data && typeof data.publicEndpoint === 'string' && Array.isArray(data.tokens)) {
         setStatus(data as McpHttpStatus);
+        setManagementRestricted(false);
       }
     } catch {
       // Optional status card stays quiet when offline or unmocked.
@@ -62,6 +65,7 @@ export function AgentMcpTokensCard({
           scope,
         }),
       });
+      if (response.status === 403) setManagementRestricted(true);
       if (!response.ok) {
         const err = await response.json().catch(() => ({}));
         throw new Error(err?.error || 'Could not create MCP token');
@@ -84,6 +88,7 @@ export function AgentMcpTokensCard({
       const response = await fetch(`${MCP_TOKENS_API}/${encodeURIComponent(id)}`, {
         method: 'DELETE',
       });
+      if (response.status === 403) setManagementRestricted(true);
       if (!response.ok) {
         throw new Error('Could not revoke MCP token');
       }
@@ -97,6 +102,24 @@ export function AgentMcpTokensCard({
     } finally {
       setRevokingId(null);
     }
+  }
+
+  if (managementRestricted) {
+    return (
+      <section className="om-card om-runtime-card">
+        <div className="om-runtime-card-head">
+          <h2 className="om-subtitle">{t('Remote MCP Server')}</h2>
+        </div>
+        <a
+          className="om-text-link"
+          href="https://github.com/nexu-io/opengame/blob/main/docs/mcp-phase1-tools.md#provision-tokens-for-an-authenticated-gateway"
+          target="_blank"
+          rel="noreferrer"
+        >
+          {t('Connection guide')}
+        </a>
+      </section>
+    );
   }
 
   const tokens = status?.tokens ?? [];
@@ -155,7 +178,7 @@ export function AgentMcpTokensCard({
           variant="ghost"
           className="om-button"
           data-primary
-          disabled={creating}
+          disabled={creating || !status}
           onClick={() => void handleCreateToken()}
         >
           <RemixIcon name="plug-line" size={14} />

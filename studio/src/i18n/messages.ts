@@ -289,6 +289,7 @@ const singular: Record<string, string> = {
   '{count} images': '{count} image',
   '{count} effects': '{count} effect', '{count} elements': '{count} element',
   '{count} errors': '{count} error', '{count} warnings': '{count} warning',
+  '{count} runtime errors': '{count} runtime error',
   ' and its {count} slides': ' and its {count} slide', '{count} lint findings': '{count} lint finding',
   '{description} ({count} effects)': '{description} ({count} effect)', '{count} files': '{count} file',
   '{count} tools': '{count} tool', '{count} elements selected': '{count} element selected',

@@ -40,7 +40,6 @@ import {
   reportEntitlementModalClick,
   reportEntitlementModalView,
 } from '../pageTracking';
-import { WorkspaceBack } from '../WorkspaceBack';
 import { useOptionalWorkspaceChrome } from '../WorkspaceChromeContext';
 import { MotionIcon } from '../icons';
 import { projectHref } from '../workspaceRouting';
@@ -661,7 +660,6 @@ export function GameStudio({
     <div className="om-game-main">
     <div ref={root} className="om-game-scroll">
     <div className="om-game-page">
-      <WorkspaceBack fallback={onExplore} />
       <section className="om-game-showcase" aria-label={t('Game Studio')}>
         {/* The five most popular games fan out above the headline; each opens its detail page. */}
         <div className="om-game-fan">{fanned.map((game, index) => <Button key={game.id} variant="plain" className="om-game-fan-card" data-slot={index} aria-label={t('Play {title}', { title: game.title })} onClick={() => open(game, 'game_market', index)}>
@@ -720,7 +718,7 @@ export function GameStudio({
               <option value="relevance">{t('Relevance')}</option><option value="plays">{t('Most played')}</option><option value="newest">{t('Newest')}</option></select></label>
             <Button variant="plain" type="button" className="om-game-surprise-btn" onClick={openSurpriseGame}>
               <RemixIcon name="sparkling-fill" size={14} />
-              <span>{t('Surprise me')}</span>
+              <span>{t('Surprise me', undefined, 'game')}</span>
             </Button>
           </span>
         </div>
@@ -814,7 +812,7 @@ const localized = (game: GameCard, field: 'description' | 'controls', locale: st
 export function useGameTitle() {
   const { t, locale } = useI18n();
   return (game: GameCard) => game.i18n?.[locale]?.title ? game.i18n[locale]!.title!
-    : game.source === 'mine' && /^Make an original game in the spirit of "([^"]+)"/.test(game.title) ? t('Remix') + ' · ' + /"([^"]+)"/.exec(game.title)![1]
+    : game.source === 'mine' && /^Make an original game in the spirit of "([^"]+)"/.test(game.title) ? t('Remix', undefined, 'game') + ' · ' + /"([^"]+)"/.exec(game.title)![1]
     : game.source === 'mine' && /\b(style|setting)\b|with multiplayer/.test(game.title)
     ? [game.setting && t(settingLabels[game.setting]), game.style && t(styleLabels[game.style]), t(genreLabels[game.genre]), game.multiplayer && t('Multiplayer')].filter(Boolean).join(' · ')
     : game.title;
@@ -1129,7 +1127,7 @@ function GameProject({
         {/* While the Agent works, the panel shows only status and facts; the instruction stays out of the way. */}
       </div>
       {game.external && <footer className="om-game-actions">
-        {!game.multiplayer && !isExternalEmbedRemixBlocked(game.id) && <Button variant="ghost" className="om-button h-auto" data-primary onClick={() => onRemix()}><RemixIcon name="add-line" size={16} />{t('Remix')}</Button>}
+        {!game.multiplayer && !isExternalEmbedRemixBlocked(game.id) && <Button variant="ghost" className="om-button h-auto" data-primary onClick={() => onRemix()}><RemixIcon name="add-line" size={16} />{t('Remix', undefined, 'game')}</Button>}
         <a className="om-button h-auto" href={game.external.postUrl} target="_blank" rel="noopener noreferrer"><RemixIcon name="external-link-line" size={15} />{t('Made by {author} · {model}', { author: game.external.author, model: game.external.model })}</a></footer>}
       {canTrailer && <div className="om-game-trailer">
         {trailerBusy ? <Button variant="ghost" className="om-button h-auto om-game-trailer-cta" disabled><RemixIcon name="loader-4-line" size={16} />{t(trailerSteps[trailer!.status])}{typeof trailer!.progress === 'number' ? ` · ${Math.round(trailer!.progress * 100)}%` : ''}</Button>
@@ -1168,7 +1166,7 @@ function GameProject({
         </>}
       </div>}
       {playable && !game.external && !mine && <footer className="om-game-actions" role="toolbar" aria-label={t('Game actions')}>
-        {!game.multiplayer && <Button variant="ghost" className="om-button h-auto" data-primary onClick={() => onRemix()}><RemixIcon name="add-line" size={16} />{t('Remix')}</Button>}
+        {!game.multiplayer && <Button variant="ghost" className="om-button h-auto" data-primary onClick={() => onRemix()}><RemixIcon name="add-line" size={16} />{t('Remix', undefined, 'game')}</Button>}
         <IconButton variant="ghost" className="motion-icon-button" aria-pressed={game.favorite} aria-label={game.favorite ? t('Remove from favorites') : t('Add to favorites')} onClick={() => { reportGameClick('game_detail', 'favorite_game', game, { selected: !game.favorite }); act(game.favorite ? 'unfavorite' : 'favorite', () => gameApi.favorite(game.id, !game.favorite)); }} icon={<RemixIcon name={game.favorite ? 'bookmark-fill' : 'bookmark-line'} size={17} />} />
         <IconButton variant="ghost" className="motion-icon-button" aria-pressed={game.reaction === 1} aria-label={t('Like')} onClick={() => { reportGameClick('game_detail', 'like_game', game, { selected: game.reaction !== 1 }); act(game.reaction === 1 ? 'clear_reaction' : 'like', () => gameApi.react(game.id, game.reaction === 1 ? 0 : 1)); }} icon={<RemixIcon name={game.reaction === 1 ? 'thumb-up-fill' : 'thumb-up-line'} size={17} />} />
         <IconButton variant="ghost" className="motion-icon-button" aria-pressed={game.reaction === -1} aria-label={t('Dislike')} onClick={() => { reportGameClick('game_detail', 'dislike_game', game, { selected: game.reaction !== -1 }); act(game.reaction === -1 ? 'clear_reaction' : 'dislike', () => gameApi.react(game.id, game.reaction === -1 ? 0 : -1)); }} icon={<RemixIcon name={game.reaction === -1 ? 'thumb-down-fill' : 'thumb-down-line'} size={17} />} />

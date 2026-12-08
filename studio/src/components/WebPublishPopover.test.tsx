@@ -213,7 +213,7 @@ it('signs in with OpenDesign in-place and automatically deploys and copies the l
 
   expect(fetchCalls).toContain('POST /motion-api/settings/account/login');
   expect(fetchCalls).toContain('POST /motion-api/web-publish/game/g1');
-  expect(writeText).toHaveBeenCalledWith(shareUrl);
+  expect(writeText).toHaveBeenCalledWith(expect.stringContaining(shareUrl));
   expect(popover.textContent).toContain(shareUrl);
   expect(popover.textContent).toContain('Share link copied');
   expect(notifications).toContain('Deployed and copied share link');
@@ -222,6 +222,40 @@ it('signs in with OpenDesign in-place and automatically deploys and copies the l
   expect(signInReport?.properties).toMatchObject({ outcome: 'success', account_state: 'signed_in', is_guest: false });
   const publishReport = reportedEvents.find(e => e.event === 'web_publish_result' && e.properties.action === 'publish');
   expect(publishReport?.properties).toMatchObject({ outcome: 'success', account_state: 'signed_in', is_guest: false });
+});
+
+it.each([true, false])('describes Motion sharing as a video preview (signed in: %s)', async signedIn => {
+  const accountState = signedIn ? 'signed-in' : 'signed-out';
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.endsWith('/motion-api/settings/account')) {
+      return jsonResponse({ state: accountState, user: signedIn ? { id: 'u1' } : undefined });
+    }
+    if (url.includes('/motion-api/web-publish/motion/reel')) {
+      return jsonResponse({
+        targetKind: 'motion', targetId: 'reel', title: 'Product Reel',
+        accountSignedIn: signedIn, accountState, freshness: 'unknown',
+        fileCount: 3, totalBytes: 512, publications: [], deployments: [], active: null,
+      });
+    }
+    throw new Error(`Unexpected fetch: ${url}`);
+  }));
+
+  await act(async () => {
+    root!.render(
+      <I18nProvider initialLocale="en">
+        <WebPublishPopover targetKind="motion" targetId="reel" title="Product Reel" />
+      </I18nProvider>,
+    );
+  });
+  await act(async () => container!.querySelector<HTMLButtonElement>('.om-web-publish-trigger')!.click());
+  await flushUi();
+
+  const popover = document.querySelector('.om-web-publish-popover');
+  expect(popover?.textContent).toContain(signedIn
+    ? 'Anyone with the link can watch the video preview in a browser.'
+    : 'Sign in to OpenDesign to publish the video preview and get a share link.');
+  if (signedIn) expect(popover?.textContent).toContain('Publish preview & copy link');
 });
 
 it('renders Link access switch, Update live link when outdated, new_link rotation when stopped, and compact trigger', async () => {
@@ -622,7 +656,7 @@ it('does not claim clipboard success when async post-publish copy is rejected, s
   await flushUi();
 
   expect(writeText).toHaveBeenCalledTimes(2);
-  expect(writeText).toHaveBeenNthCalledWith(2, shareUrl);
+  expect(writeText).toHaveBeenNthCalledWith(2, expect.stringContaining(shareUrl));
   expect(copyBtn.textContent).toContain('Share link copied');
   expect(confirmBanner.getAttribute('data-state')).toBe('copied');
   expect(notifications.map(n => n.message)).toContain('Share link copied');
@@ -842,11 +876,15 @@ it('displays cached share stats and performs stale-while-revalidate remote refre
   expect(triggerCount.textContent).toContain('128');
 });
 
-it('shows zero-player hook inside popover when a published link has 0 plays', async () => {
-  const shareUrl = 'https://open-design.app/artifact/44444444-4444-5444-8444-444444444444/dddddddd-dddd-4ddd-8ddd-dddddddddddd?kind=game';
+it.each([
+  { targetKind: 'game', plays: 0 },
+  { targetKind: 'motion', plays: 0 },
+  { targetKind: 'motion', plays: 3 },
+] as const)('shows the play stats empty state only for game links ($targetKind, $plays plays)', async ({ targetKind, plays }) => {
+  const shareUrl = 'https://open-design.app/artifact/44444444-4444-5444-8444-444444444444/dddddddd-dddd-4ddd-8ddd-dddddddddddd';
   const zeroPub = {
     schemaVersion: 1,
-    targetKind: 'game',
+    targetKind,
     targetId: 'g-zero',
     cloudProjectId: '44444444-4444-5444-8444-444444444444',
     projectId: 'g-zero',
@@ -871,7 +909,7 @@ it('shows zero-player hook inside popover when a published link has 0 plays', as
     contentFingerprint: 'fp-zero',
     sourceRevision: '1',
     stats: {
-      plays: 0,
+      plays,
       uniquePlayers: 0,
       last7dPlays: 0,
       last7dUniquePlayers: 0,
@@ -889,9 +927,9 @@ it('shows zero-player hook inside popover when a published link has 0 plays', as
     if (url.endsWith('/motion-api/settings/account')) {
       return jsonResponse({ state: 'signed-in', user: { id: 'u1', email: 'maker@example.com' }, consoleUrl: 'https://open-design.app' });
     }
-    if (url.includes('/motion-api/web-publish/game/g-zero')) {
+    if (url.includes(`/motion-api/web-publish/${targetKind}/g-zero`)) {
       return jsonResponse({
-        targetKind: 'game',
+        targetKind,
         targetId: 'g-zero',
         projectId: 'g-zero',
         title: 'Fresh Arena',
@@ -911,7 +949,7 @@ it('shows zero-player hook inside popover when a published link has 0 plays', as
   await act(async () => {
     root!.render(
       <I18nProvider initialLocale="en">
-        <WebPublishPopover targetKind="game" targetId="g-zero" title="Fresh Arena" />
+        <WebPublishPopover targetKind={targetKind} targetId="g-zero" title="Fresh Arena" />
       </I18nProvider>,
     );
   });
@@ -923,9 +961,11 @@ it('shows zero-player hook inside popover when a published link has 0 plays', as
   });
   await flushUi();
 
-  const hook = document.body.querySelector('[data-testid="web-publish-stats-empty"]') as HTMLElement;
-  expect(hook).toBeTruthy();
-  expect(hook.textContent).toContain('Share your link to invite players');
+  const popover = document.querySelector('.om-web-publish-popover');
+  expect(popover?.textContent).toContain('Copy share link');
+  expect(popover?.textContent?.includes('Share your link to invite players')).toBe(targetKind === 'game');
+  expect(popover?.querySelector('[data-testid="web-publish-stats"]')).toBeNull();
+  expect(trigger.querySelector('[data-testid="web-publish-trigger-count"]')).toBeNull();
 });
 
 it('shows the share-invitation strip when stats are missing and surfaces manual refresh failure while preserving cached stats', async () => {

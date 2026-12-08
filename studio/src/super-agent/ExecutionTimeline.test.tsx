@@ -1274,6 +1274,50 @@ describe('ExecutionTimeline creator-first progressive disclosure', () => {
     expect(open.mock.calls).toEqual(assets.map(asset => [asset.id]));
   });
 
+  it('hides a duplicate Motion editor link only when the matching project card is shown', async () => {
+    const project: SuperAgentChat['artifacts'][number] = {
+      id: 'motion:reel', kind: 'motion-project', title: 'Product Reel', projectId: 'reel',
+      sessionId: 'reel-session', createdAt: 2, updatedAt: 2,
+    };
+    const exported: SuperAgentChat['artifacts'][number] = {
+      id: 'export:reel', kind: 'motion-export', title: 'Product Reel.mp4', projectId: 'reel',
+      createdAt: 2, updatedAt: 2,
+    };
+    const editorUrl = `${window.location.origin}/editor/reel?session=reel-session&embed=1#project/reel`;
+    const chat: SuperAgentChat = {
+      ...chatWithCards([]), intent: 'video', artifacts: [project, exported],
+      messages: [
+        { id: 'user', role: 'user', text: 'Make a product reel', createdAt: 1 },
+        { id: 'reply', role: 'assistant', phase: 'final_answer', createdAt: 2, text: [
+          'The reel is ready.',
+          `[Open the editable project](${editorUrl})`,
+          '[Review the second shot](/editor/reel#project/reel?t=2)',
+          '[Open another project](/editor/other)',
+          '[Review a different workspace](https://example.com/editor/reel)',
+        ].join('\n') },
+      ],
+    };
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    const render = (conversation: SuperAgentChat) => act(async () => root!.render(
+      <I18nProvider initialLocale="en">
+        <ExecutionTimeline chat={conversation} busy={false} sending={false} onOpenArtifactId={vi.fn()}
+          onPreviewAttachment={vi.fn()} onCopyText={vi.fn()} onApprove={vi.fn()} />
+      </I18nProvider>,
+    ));
+
+    await render(chat);
+    expect(container.querySelector('.om-sa-deliverable-card[data-kind="motion-project"]')).toBeTruthy();
+    expect(container.textContent).not.toContain('Open the editable project');
+    expect(container.textContent).toContain('Review the second shot');
+    expect(container.textContent).toContain('Open another project');
+    expect(container.textContent).toContain('Review a different workspace');
+
+    await render({ ...chat, artifacts: [exported] });
+    expect(container.textContent).toContain('Open the editable project');
+  });
+
   it('promotes the primary game deliverable as a Hero card above supporting media assets and demotes changed files on creative turns', async () => {
     const now = Date.now();
     const chat: SuperAgentChat = {

@@ -81,28 +81,32 @@ test('browserExecutable discovers Windows Edge and x86 Chrome fallbacks and repo
   );
 });
 
-test('launchGameBrowser retries Linux sandbox errors with --no-sandbox and maps permanent failures to GAME_BROWSER_LAUNCH_FAILED', async () => {
-  const calls: string[][] = [];
-  const fakeBrowser = { close: async () => {} } as any;
-  const browser = await launchGameBrowser(
-    {
-      async launch(options) {
-        calls.push(options.args as string[]);
-        if (calls.length === 1) throw new Error('Failed to launch the browser process! No usable sandbox!');
-        return fakeBrowser;
-      },
-    },
-    { executablePath: '/usr/bin/chromium', userDataDir: '/tmp/profile' },
-    'linux',
-  );
-  assert.equal(browser, fakeBrowser);
-  assert.equal(calls.length, 2);
-  assert.ok(calls[0].includes('--disable-dev-shm-usage'));
-  assert.ok(!calls[0].includes('--no-sandbox'));
-  assert.ok(calls[1].includes('--no-sandbox'));
-  assert.ok(calls[1].includes('--disable-setuid-sandbox'));
+test('launchGameBrowser fails closed on Linux and keeps the launch diagnostic', async () => {
+  for (const message of ['No usable sandbox!', 'Protocol error (Target.setDiscoverTargets): Target closed']) {
+    const calls: string[][] = [];
+    await assert.rejects(
+      launchGameBrowser(
+        {
+          async launch(options) {
+            calls.push(options.args as string[]);
+            throw new Error(message);
+          },
+        },
+        { executablePath: '/usr/bin/chromium', userDataDir: '/tmp/profile' },
+        'linux',
+      ),
+      (error: unknown) => error instanceof GameError
+        && error.code === 'GAME_BROWSER_LAUNCH_FAILED'
+        && error.applied === false
+        && error.message.includes(message)
+        && error.message.includes('Chromium requires a working Linux sandbox'),
+    );
+    assert.equal(calls.length, 1);
+    assert.ok(calls[0].includes('--disable-dev-shm-usage'));
+    assert.ok(!calls[0].includes('--no-sandbox'));
+    assert.ok(!calls[0].includes('--disable-setuid-sandbox'));
+  }
 
-  // Non-sandbox failure on macOS must NOT retry with --no-sandbox
   const macCalls: string[][] = [];
   await assert.rejects(
     launchGameBrowser(
@@ -123,6 +127,33 @@ test('launchGameBrowser retries Linux sandbox errors with --no-sandbox and maps 
     },
   );
   assert.equal(macCalls.length, 1);
+});
+
+test('launchGameBrowser closes Chromium when Linux sandbox verification fails', async () => {
+  let launches = 0;
+  let closed = false;
+  await assert.rejects(
+    launchGameBrowser({
+      async launch() {
+        launches++;
+        return {
+          async newPage() {
+            return {
+              async goto(url: string) { assert.equal(url, 'chrome://sandbox/'); },
+              async waitForFunction() { return { async jsonValue() { return { active: false }; } }; },
+            };
+          },
+          async close() { closed = true; },
+        } as any;
+      },
+    }, { executablePath: '/usr/bin/chromium', userDataDir: '/tmp/profile' }, 'linux'),
+    (error: unknown) => error instanceof GameError
+      && error.code === 'GAME_BROWSER_LAUNCH_FAILED'
+      && error.applied === false
+      && error.message.includes('Could not verify active Chromium PID and network namespaces and Seccomp-BPF sandboxing'),
+  );
+  assert.equal(launches, 1);
+  assert.equal(closed, true);
 });
 
 test('GameProjects browser slot queue serializes concurrent runs and rejects overflow/timeout with GAME_BROWSER_BUSY', async () => {
@@ -1134,8 +1165,9 @@ test('__omGame legacy .state() fallback works in readGameHookState, startGameBro
     async evaluate(fn: Function) {
       return runInNewContext(`(${fn.toString()})()`, { window: legacyWindow });
     },
-    async waitForFunction(fn: Function, _opts: unknown, tick: number | null) {
-      assert.equal(runInNewContext(`(${fn.toString()})(${JSON.stringify(tick)})`, { window: legacyWindow }), true);
+    async waitForFunction(fn: Function, _opts: unknown, ...args: unknown[]) {
+      const serialized = args.map(arg => JSON.stringify(arg)).join(', ');
+      assert.equal(runInNewContext(`(${fn.toString()})(${serialized})`, { window: legacyWindow }), true);
     },
     keyboard: { async press() {} },
     mouse: { async click() {} },

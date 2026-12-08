@@ -14,6 +14,7 @@ export const DEFAULT_OPENGAME_FEED_ORIGIN = 'https://releases.open-design.ai/ope
 export const DEFAULT_EXTERNAL_PLAYABLE_FEED_URL = `${DEFAULT_OPENGAME_FEED_ORIGIN}/external-playable-games.json`;
 export const DEFAULT_MARKET_TRENDS_FEED_URL = `${DEFAULT_OPENGAME_FEED_ORIGIN}/game-market-trends.json`;
 export const DEFAULT_TREND_BOARD_FEED_URL = `${DEFAULT_OPENGAME_FEED_ORIGIN}/game-trend-board.json`;
+export const DEFAULT_COMMUNITY_FEED_URL = `${DEFAULT_OPENGAME_FEED_ORIGIN}/game-community-feed.json`;
 
 export const TREND_BOARD_TIERS = ['S', 'A', 'B', 'C'] as const;
 export type ProductTrendBoardTier = (typeof TREND_BOARD_TIERS)[number];

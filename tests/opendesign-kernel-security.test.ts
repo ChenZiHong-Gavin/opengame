@@ -58,12 +58,13 @@ async function createHttpHarness(
     await rm(dir, { recursive: true, force: true });
   });
 
-  const postMcp = async (body: unknown, token?: string, sessionId?: string) => {
+  const { token: writeToken } = await gateway.tokenStore.create('Kernel test client', 'write', `${origin}${MCP_HTTP_PATH}`);
+  const postMcp = async (body: unknown, token = writeToken, sessionId?: string) => {
     const res = await fetch(`${origin}${MCP_HTTP_PATH}`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        Authorization: `Bearer ${token}`,
         ...(sessionId ? { 'Mcp-Session-Id': sessionId } : {}),
       },
       body: JSON.stringify(body),

@@ -141,7 +141,7 @@ export function GameBuildWaitStage({
         {takingLong
           ? t('Taking longer than usual. Still building.')
           : onPlayWhileWaiting
-            ? t('Takes a few minutes and keeps going if you leave. Play a few games meanwhile — we’ll call you back.')
+            ? t('We’ll let you know when your game is ready.')
             : t('The game will load here when it is ready.')}
       </p>
       {onPlayWhileWaiting && (

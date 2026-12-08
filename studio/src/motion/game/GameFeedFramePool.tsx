@@ -29,6 +29,7 @@ import {
 import type { FeedTransitionDirection } from './gameFeedEngine';
 
 const POSTER_PROGRESS_DELAY_MS = 220;
+const POSTER_FADE_OUT_MS = 180;
 const QUICK_SKIP_DELAY_MS = 3000;
 const EXTERNAL_REVEAL_TIMEOUT_MS = 800;
 const LOCAL_SLOW_HINT_MS = 5000;
@@ -305,6 +306,7 @@ function GameFeedWarmSlot({
   const [showProgressAttempt, setShowProgressAttempt] = useState<string | null>(null);
   const [dismissedSlowBarAttempt, setDismissedSlowBarAttempt] = useState<string | null>(null);
   const [interactedExternalAttempt, setInteractedExternalAttempt] = useState<string | null>(null);
+  const [posterUnmountedAttempt, setPosterUnmountedAttempt] = useState<string | null>(null);
   const [brokenPosterSrc, setBrokenPosterSrc] = useState<string | null>(null);
   const [loadStatusState, setLoadStatusState] = useState<{ attempt: string; data: GameLoadStatus } | null>(null);
   const [elapsedState, setElapsedState] = useState<{ attempt: string; ms: number }>({
@@ -317,6 +319,11 @@ function GameFeedWarmSlot({
     bytes: -1,
     at: 0,
   });
+  const loadedIdentityRef = useRef<string | null>(null);
+  loadedIdentityRef.current = loadedIdentity;
+  const frameIdentityRef = useRef<string>(frameIdentity);
+  frameIdentityRef.current = frameIdentity;
+  const downloadAdvancingRef = useRef(false);
 
   const activeLoadStatus = loadStatusState?.attempt === attemptIdentity ? loadStatusState.data : null;
   const elapsedMs = elapsedState.attempt === attemptIdentity ? elapsedState.ms : 0;
@@ -337,6 +344,7 @@ function GameFeedWarmSlot({
     activeLoadStatus?.phase === 'downloading'
     && byteProgressRef.current.attempt === attemptIdentity
     && (Date.now() - byteProgressRef.current.at) < DOWNLOAD_STALL_GAP_MS;
+  downloadAdvancingRef.current = downloadAdvancing;
   const effectiveStalled = stalled && !downloadAdvancing;
   const posterDismissed =
     frameLoaded
@@ -344,6 +352,9 @@ function GameFeedWarmSlot({
       ? revealTimedOut
       : (loadedIdentity === frameIdentity && effectiveStalled && !isFailed));
   const frameReady = posterDismissed && !isFailed;
+  const showPosterLayer =
+    isActive
+    && (isFailed || !posterDismissed || posterUnmountedAttempt !== attemptIdentity);
   const loadingIndicatorDismissed =
     dismissedSlowBarAttempt === attemptIdentity
     || interactedExternalAttempt === attemptIdentity;
@@ -358,6 +369,24 @@ function GameFeedWarmSlot({
     && !frameLoaded
     && !isFailed
     && activeLoadStatus?.phase === 'downloading';
+
+  // Keep the poster layer mounted briefly with data-hidden="true" so its 180ms opacity fade runs
+  // across every dismissal path (fast load, external reveal timeout, or late local stall).
+  useEffect(() => {
+    if (!isActive || !frameReady || posterUnmountedAttempt === attemptIdentity) return;
+    const reducedMotion =
+      typeof window !== 'undefined'
+      && typeof window.matchMedia === 'function'
+      && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (reducedMotion) {
+      setPosterUnmountedAttempt(attemptIdentity);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setPosterUnmountedAttempt(attemptIdentity);
+    }, POSTER_FADE_OUT_MS);
+    return () => window.clearTimeout(timer);
+  }, [attemptIdentity, frameReady, isActive, posterUnmountedAttempt]);
 
   useEffect(() => {
     if (!isActive || !game.external || !posterDismissed || frameLoaded || isFailed) return;
@@ -447,6 +476,14 @@ function GameFeedWarmSlot({
     const startedAt = Date.now();
     byteProgressRef.current = { attempt: attemptIdentity, serverAttempt: -1, bytes: -1, at: startedAt };
 
+    let interval: number | undefined;
+    const stopPolling = () => {
+      if (interval !== undefined) {
+        window.clearInterval(interval);
+        interval = undefined;
+      }
+    };
+
     const poll = () => {
       void fetchGameLoadStatus(game.id).then(status => {
         if (cancelled || !status) return;
@@ -464,16 +501,20 @@ function GameFeedWarmSlot({
           };
         }
         setLoadStatusState({ attempt: attemptIdentity, data: status });
+        // Once the template archive is on disk (or failed), stop polling /load-status while the engine boots.
+        if (status.phase === 'cached' || status.phase === 'ready' || status.phase === 'failed') {
+          stopPolling();
+        }
       });
     };
 
     const initialTimer = retrySeq > 0 ? window.setTimeout(poll, 80) : undefined;
     if (retrySeq === 0) poll();
-    const interval = window.setInterval(poll, LOAD_STATUS_POLL_MS);
+    interval = window.setInterval(poll, LOAD_STATUS_POLL_MS);
     return () => {
       cancelled = true;
       if (initialTimer !== undefined) window.clearTimeout(initialTimer);
-      window.clearInterval(interval);
+      stopPolling();
     };
   }, [attemptIdentity, frameLoaded, game.id, isActive, isFailed, isLocalServiceGame, retrySeq]);
 
@@ -487,6 +528,11 @@ function GameFeedWarmSlot({
     const skipTimer = window.setTimeout(() => {
       setQuickSkipAttempt(prev => (prev === attemptIdentity ? prev : attemptIdentity));
     }, QUICK_SKIP_DELAY_MS);
+    const reducedMotion =
+      typeof window !== 'undefined'
+      && typeof window.matchMedia === 'function'
+      && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const fadeOutMs = reducedMotion ? 0 : POSTER_FADE_OUT_MS;
     const phaseTimer = window.setTimeout(() => {
       if (game.external) {
         setRevealTimedOutAttempt(prev => (prev === attemptIdentity ? prev : attemptIdentity));
@@ -494,9 +540,21 @@ function GameFeedWarmSlot({
         setSlowHintAttempt(prev => (prev === attemptIdentity ? prev : attemptIdentity));
       }
     }, game.external ? EXTERNAL_REVEAL_TIMEOUT_MS : LOCAL_SLOW_HINT_MS);
+    const externalFadeEndTimer = game.external
+      ? window.setTimeout(() => {
+          setPosterUnmountedAttempt(prev => (prev === attemptIdentity ? prev : attemptIdentity));
+        }, EXTERNAL_REVEAL_TIMEOUT_MS + fadeOutMs)
+      : undefined;
     const stalledTimer = window.setTimeout(() => {
       setStalledAttempt(prev => (prev === attemptIdentity ? prev : attemptIdentity));
     }, STALLED_ESCALATION_MS);
+    const localStalledFadeEndTimer = !game.external
+      ? window.setTimeout(() => {
+          if (loadedIdentityRef.current === frameIdentityRef.current && !downloadAdvancingRef.current) {
+            setPosterUnmountedAttempt(prev => (prev === attemptIdentity ? prev : attemptIdentity));
+          }
+        }, STALLED_ESCALATION_MS + fadeOutMs)
+      : undefined;
     const ticker = window.setInterval(() => {
       setElapsedState({ attempt: attemptIdentity, ms: Math.max(0, Date.now() - startedAt) });
     }, PROGRESS_TICK_MS);
@@ -504,7 +562,9 @@ function GameFeedWarmSlot({
       window.clearTimeout(progressTimer);
       window.clearTimeout(skipTimer);
       window.clearTimeout(phaseTimer);
+      if (externalFadeEndTimer !== undefined) window.clearTimeout(externalFadeEndTimer);
       window.clearTimeout(stalledTimer);
+      if (localStalledFadeEndTimer !== undefined) window.clearTimeout(localStalledFadeEndTimer);
       window.clearInterval(ticker);
     };
   }, [attemptIdentity, frameLoaded, game.external, isActive, isFailed]);
@@ -690,12 +750,12 @@ function GameFeedWarmSlot({
           <div
             className="om-gf-poster-progress-bar"
             data-determinate="true"
-            style={{ width: `${loadingView.percent}%` }}
+            style={{ transform: `scaleX(${Math.max(0, Math.min(100, loadingView.percent)) / 100})` }}
           />
         </div>
       )}
 
-      {isActive && (!posterDismissed || isFailed) && (
+      {showPosterLayer && (
         <div
           className="om-gf-poster-layer"
           data-hidden={frameReady ? 'true' : undefined}
@@ -741,7 +801,7 @@ function GameFeedWarmSlot({
                 <div className="om-gf-loading-track" aria-hidden="true">
                   <div
                     className="om-gf-loading-fill"
-                    style={{ width: `${loadingView.percent}%` }}
+                    style={{ transform: `scaleX(${Math.max(0, Math.min(100, loadingView.percent)) / 100})` }}
                   />
                 </div>
                 {(loadingView.detailMeta || loadingView.expectationNote) && (
@@ -835,11 +895,14 @@ export function GameFeedFramePool({
     onActiveLoadedChange?.(false);
   }, [onActiveBackgroundLoadingChange, onActiveLoadedChange]);
 
-  // Preconnect upcoming external H5 hosts so swiping skips DNS + TLS handshake latency.
+  // Preconnect upcoming external H5 hosts (plus active/next1 game subdomain) so swiping skips DNS + TLS latency.
   useEffect(() => {
     const upcoming = [activeGame, nextGame, ...(nextGames ?? [])];
-    for (const candidate of upcoming) {
-      if (candidate?.external?.embeddable) warmExternalGameOrigins(candidate.external.url);
+    for (let idx = 0; idx < upcoming.length; idx += 1) {
+      const candidate = upcoming[idx];
+      if (candidate?.external?.embeddable) {
+        warmExternalGameOrigins(candidate.external.url, { includeGameSubdomain: idx <= 1 });
+      }
     }
   }, [activeGame, nextGame, nextGames]);
 

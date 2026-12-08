@@ -96,13 +96,13 @@ export type MotionBridgeParentCommand =
 
 export function getSuperAgentMotionEmbedConfig(
   search = typeof window !== 'undefined' ? window.location.search : '',
-): { enabled: true; token: string } | null {
+): { enabled: true; token: string; projectListInitiallyCollapsed: boolean } | null {
   if (typeof window === 'undefined' || window.parent === window) return null;
   const sp = new URLSearchParams(search);
   if (sp.get('superAgent') !== '1') return null;
   const token = sp.get('saBridge')?.trim() || '';
   if (!token) return null;
-  return { enabled: true, token };
+  return { enabled: true, token, projectListInitiallyCollapsed: sp.get('projectList') === 'collapsed' };
 }
 
 export function postMotionBridgeMessage(message: MotionBridgeIframeMessage): void {

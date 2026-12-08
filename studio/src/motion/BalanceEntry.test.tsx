@@ -26,6 +26,16 @@ it('formats the balance as dollars with two decimals', () => {
   expect(formatBalance('4.8')).toBe('$4.80');
   expect(formatBalance('12.3456')).toBe('$12.35');
   expect(formatBalance('0')).toBe('$0.00');
+  expect(formatBalance('75.0000')).toBe('$75.00');
+});
+
+it('formats large, negative, tiny and malformed balances the same way everywhere', () => {
+  expect(formatBalance('1234567.891')).toBe('$1,234,567.89');
+  expect(formatBalance('-1.5')).toBe('-$1.50');
+  expect(formatBalance('-0.004')).toBe('$0.00');
+  expect(formatBalance('0.004')).toBe('<$0.01');
+  expect(formatBalance('0.005')).toBe('$0.01');
+  expect(formatBalance('n/a')).toBe('$n/a');
 });
 
 it('reads the share of the plan quota left, and nothing when there is no quota', () => {

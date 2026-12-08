@@ -131,6 +131,146 @@
   outline-offset: 2px;
 }
 
+/* Boards view: every ranked board as its own column, side by side; four fit on a wide stream and
+   the rest scroll horizontally. Chips above jump to a column. */
+.om-game-boards-spread {
+  display: grid;
+  gap: var(--motion-space-12);
+  min-width: 0;
+  container: om-game-boards / inline-size;
+}
+
+.om-game-boards-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--motion-space-6);
+  min-width: 0;
+}
+
+.om-game-boards-scroll {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: max(340px, calc((100% - 2 * var(--motion-space-14)) / 3));
+  align-items: start;
+  gap: var(--motion-space-14);
+  min-width: 0;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scroll-snap-type: x proximity;
+  scrollbar-width: thin;
+  padding-block-end: var(--motion-space-4);
+}
+
+.om-game-boards-scroll > .om-game-board {
+  align-content: start;
+  padding: var(--motion-space-16) var(--motion-space-12);
+  scroll-snap-align: start;
+}
+
+/* Spread rows read like a store chart: large cover, big rank numerals, no ribbon; the actions appear
+   on hover or keyboard focus (always on touch screens and while the pointing-hand cue is shown). */
+.om-game-boards-scroll .om-game-board-row {
+  position: relative;
+  min-height: 88px;
+}
+
+.om-game-boards-scroll .om-game-board-main {
+  grid-template-columns: var(--motion-space-40) var(--motion-space-64) minmax(0, 1fr);
+  gap: var(--motion-space-12);
+}
+
+.om-game-boards-scroll .om-game-board-thumb {
+  width: var(--motion-space-64);
+  height: var(--motion-space-64);
+  border-radius: var(--motion-radius-xl);
+}
+
+.om-game-boards-scroll .om-game-board-rank,
+.om-game-boards-scroll .om-game-board-row[data-top] .om-game-board-rank {
+  width: auto;
+  height: auto;
+  padding: 0;
+  clip-path: none;
+  background: none;
+  color: var(--motion-dim);
+  font-size: var(--motion-text-step-22);
+  font-weight: var(--motion-weight-bold);
+}
+
+.om-game-boards-scroll .om-game-board-row[data-top] .om-game-board-rank {
+  color: var(--motion-strong);
+  font-size: var(--motion-text-step-30);
+}
+
+.om-game-boards-scroll .om-game-board-rank::before {
+  content: none;
+}
+
+.om-game-boards-scroll .om-game-board-action-wrap {
+  position: absolute;
+  inset-inline-end: var(--motion-space-10);
+  top: 50%;
+  transform: translateY(-50%);
+  padding-inline-start: var(--motion-space-16);
+  background: linear-gradient(to right, transparent, var(--motion-panel) var(--motion-space-16));
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--motion-duration-fast) var(--motion-ease-out);
+}
+
+.om-game-boards-scroll .om-game-board-row:hover .om-game-board-action-wrap,
+.om-game-boards-scroll .om-game-board-row:focus-within .om-game-board-action-wrap,
+.om-game-boards-scroll .om-game-board-row[data-guided-row] .om-game-board-action-wrap {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+@media (hover: none) {
+  .om-game-boards-scroll .om-game-board-action-wrap {
+    position: static;
+    transform: none;
+    padding-inline-start: 0;
+    background: none;
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+
+/* The market pulse keeps its own two-column list, so it spans two column widths at the end of the row. */
+.om-game-boards-pulse {
+  grid-column: span 2;
+  min-width: 0;
+  scroll-snap-align: start;
+}
+
+/* Too narrow for two columns side by side: the pulse takes one column, so its header can come
+   fully into view and report its impression. */
+@container om-game-boards (max-width: 760px) {
+  .om-game-boards-pulse {
+    grid-column: auto;
+  }
+}
+
+.om-game-boards-scroll .om-game-board-list {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+/* Narrow columns: the crowding badge drops under the title and the two opportunity actions stack. */
+.om-game-boards-scroll .om-game-opp-title-line {
+  flex-wrap: wrap;
+  row-gap: var(--motion-space-2);
+}
+
+.om-game-boards-scroll .om-game-opp-title-line > strong {
+  flex-basis: 100%;
+}
+
+.om-game-boards-scroll .om-game-board-action-wrap {
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--motion-space-4);
+}
+
 .om-game-board-list {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -488,4 +628,15 @@
   .om-game-board-guide-hand {
     animation: none;
   }
+}
+
+/* Spread columns: rank 1 is a plain gold numeral, like ranks 2–3, without the coin badge or shine. */
+.om-game-boards-scroll .om-game-board-row[data-top] .om-game-board-rank[data-rank='1'] {
+  background: none;
+  color: var(--motion-game-hero-coin);
+}
+
+.om-game-boards-scroll .om-game-board-rank[data-rank='1']::before {
+  content: none;
+  animation: none;
 }

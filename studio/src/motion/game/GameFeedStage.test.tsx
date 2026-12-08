@@ -8,6 +8,7 @@ import { I18nProvider } from '../../i18n/I18n';
 import { BLACK_FRIDAY_ENDS_AT, BLACK_FRIDAY_STARTS_AT } from '../campaignAttribution';
 import { setMotionSignedIn } from '../trackingContext';
 import { FEED_HIGH_INTENT_PLAY_MS, GameFeedStage } from './GameFeedStage';
+import { GameStageOverrideContext } from './gameStageOverride';
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -901,5 +902,57 @@ describe('GameFeedStage', () => {
     } finally {
       window.history.replaceState(null, '', previousUrl);
     }
+  });
+
+  it('places the 1-click reskin toggle directly below Remix, reflects active state, and keeps Remix consistent', async () => {
+    const iframeRef = createRef<HTMLIFrameElement>();
+    const onRemix = vi.fn();
+    let reskinOpen = true;
+    const onToggle = vi.fn(() => { reskinOpen = !reskinOpen; });
+    const renderStage = (withReskin: boolean) => act(async () => {
+      root.render(
+        <I18nProvider initialLocale="en">
+          <GameStageOverrideContext.Provider value={withReskin ? { stage: null, reskin: { open: reskinOpen, onToggle } } : null}>
+            <GameFeedStage
+              game={sampleGame()}
+              totalPoolCount={4}
+              transitionDirection={null}
+              iframeRef={iframeRef}
+              canRemix
+              onRemix={onRemix}
+              onShare={() => {}}
+              onNext={() => {}}
+              onPrevious={() => {}}
+              onReplay={() => {}}
+            >
+              <iframe ref={iframeRef} title="Feed Runner" src="about:blank" />
+            </GameFeedStage>
+          </GameStageOverrideContext.Provider>
+        </I18nProvider>,
+      );
+      await Promise.resolve();
+    });
+
+    await renderStage(false);
+    expect(container.querySelector('[data-testid="feed-rail-reskin"]')).toBeNull();
+
+    await renderStage(true);
+    const items = [...container.querySelectorAll<HTMLElement>('.om-gf-rail-item')].map(el => el.dataset.action);
+    expect(items.indexOf('reskin')).toBe(items.indexOf('remix') + 1);
+
+    const reskinBtn = container.querySelector<HTMLButtonElement>('[data-testid="feed-rail-reskin"]')!;
+    expect(reskinBtn.getAttribute('aria-pressed')).toBe('true');
+    expect(reskinBtn.dataset.active).toBe('true');
+
+    await act(async () => { reskinBtn.click(); });
+    expect(onToggle).toHaveBeenCalledTimes(1);
+    await renderStage(true);
+    expect(container.querySelector<HTMLButtonElement>('[data-testid="feed-rail-reskin"]')?.getAttribute('aria-pressed')).toBe('false');
+    expect(container.querySelector<HTMLButtonElement>('[data-testid="feed-rail-reskin"]')?.dataset.active).toBeUndefined();
+
+    // Remix button keeps invoking the standard feed onRemix callback instead of being hijacked.
+    const remixBtn = container.querySelector<HTMLButtonElement>('.om-gf-rail-item[data-action="remix"] button')!;
+    await act(async () => { remixBtn.click(); });
+    expect(onRemix).toHaveBeenCalledTimes(1);
   });
 });

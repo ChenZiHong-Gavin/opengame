@@ -344,7 +344,7 @@ export const defaultCapabilities: readonly CapabilityDefinition[] = [
     summary: 'Isolate the main subject from 1 reference image onto a clean transparent PNG background.',
     modality: 'image',
     category: 'atomic-edit',
-    icon: 'scissors-cut-line',
+    icon: 'remove-background-line',
     status: 'live',
     channels: { gui: true, mcp: true },
     costTier: 'low',

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import test from 'node:test';
 import { searchModels } from '../gateway/model-catalog.ts';
+import { GAME_ASSETS_RESOURCE_ID } from '../shared/prism-game-assets.ts';
 import { mcpHttpFor } from '../gateway/mcp-http.ts';
 import { handler } from '../server.ts';
 import { pluginRoot } from '../hyperframes.ts';
@@ -24,6 +25,7 @@ test('HTTP and MCP share replayable cursors covering clipped provider windows an
   let fail = false;
   t.mock.method(globalThis, 'fetch', async (input: string) => {
     const url = new URL(input);
+    if (url.pathname.includes(GAME_ASSETS_RESOURCE_ID)) return new Response(null, { status: 503 });
     const providers = url.searchParams.get('providers')!.split(',');
     const offset = Number(url.searchParams.get('offset'));
     const limit = Number(url.searchParams.get('limit'));
@@ -58,8 +60,9 @@ test('HTTP and MCP share replayable cursors covering clipped provider windows an
 test('mixed home keeps interleaved overflow, repeated providers and empty windows terminate', async t => {
   let calls = 0;
   t.mock.method(globalThis, 'fetch', async (input: string) => {
-    calls++;
     const url = new URL(input);
+    if (url.pathname.includes(GAME_ASSETS_RESOURCE_ID)) return new Response(null, { status: 503 });
+    calls++;
     const q = url.searchParams.get('q');
     const repeats = q === 'repeats';
     const empty = q === 'empty';
@@ -82,6 +85,7 @@ test('mixed 2D searches deduplicate UI and sprite IDs across topics and buffered
   const queried: string[] = [];
   t.mock.method(globalThis, 'fetch', async (input: string) => {
     const url = new URL(input), type = url.searchParams.get('type')!;
+    if (url.pathname.includes(GAME_ASSETS_RESOURCE_ID)) return new Response(null, { status: 503 });
     queried.push(type);
     const results = Array.from({ length: 20 }, (_, i) => {
       const slug = i === 0 ? 'same-pack' : `${type}-${i}`;

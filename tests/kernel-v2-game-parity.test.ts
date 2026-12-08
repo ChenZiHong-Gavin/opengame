@@ -122,6 +122,9 @@ async function runScriptedSuperAgentArm(
   } = {},
 ) {
   const { dir, store, phase1 } = await createIsolatedHarness(t);
+  t.mock.method(gameProjectsFor(dir) as any, 'runBrowser', async () => ({
+    clients: [{ assertions: [{ name: 'selfTest:boot', passed: true }] }],
+  }));
   const snapshots: StepSnapshot[] = [];
   let gameId = options.attachedGameId ?? '';
   let serviceRef!: SuperAgentConversations;
@@ -632,6 +635,11 @@ test('Anti-regression #2 (A/B Parity): Legacy 40-tool vs Kernel v2 15-tool game 
       arguments: ({ gameId }) => ({ id: gameId, title: 'Orbital Dash', description: 'Dodge orbital hazards', controls: 'Arrows to move' }),
     },
     {
+      step: 'playtest',
+      tool: 'openmotion_game_playtest',
+      arguments: ({ gameId }) => ({ id: gameId, requireSelfTests: true }),
+    },
+    {
       step: 'set_ready',
       tool: 'openmotion_game_set_status',
       arguments: ({ gameId }) => ({ id: gameId, status: 'ready' }),
@@ -727,6 +735,11 @@ test('Anti-regression #2 (A/B Parity): Legacy 40-tool vs Kernel v2 15-tool game 
       arguments: ({ gameId }) => ({ action: 'update_meta', studio: 'game', projectId: gameId, title: 'Orbital Dash', params: { description: 'Dodge orbital hazards', controls: 'Arrows to move' } }),
     },
     {
+      step: 'playtest',
+      tool: 'opendesign_verify',
+      arguments: ({ gameId }) => ({ studio: 'game', projectId: gameId, verifier: 'playtest', requireSelfTests: true }),
+    },
+    {
       step: 'set_ready',
       tool: 'opendesign_project_write',
       arguments: ({ gameId }) => ({ action: 'set_status', studio: 'game', projectId: gameId, status: 'ready' }),
@@ -790,8 +803,8 @@ test('Anti-regression #2 (A/B Parity): Legacy 40-tool vs Kernel v2 15-tool game 
   assert.equal(armKernelV2.finalChat.activeArtifactId, `game:${armKernelV2.gameId}`);
 });
 
-test('End-of-turn stop() auto-promotes building games and opens right-side preview card identically for Kernel v2 and Legacy', async t => {
-  // Neither arm calls set_status("ready") or present — stop() must auto-promote and present both games.
+test('End-of-turn stop() leaves unverified game revisions building for Kernel v2 and Legacy', async t => {
+  // Neither arm runs the required self-test playtest.
   const legacyCalls: ScriptedCall[] = [
     { step: 'create', tool: 'openmotion_game_create', arguments: { prompt: 'Auto promote parity' } },
     { step: 'building', tool: 'openmotion_game_set_status', arguments: ({ gameId }) => ({ id: gameId, status: 'building' }) },
@@ -810,17 +823,13 @@ test('End-of-turn stop() auto-promotes building games and opens right-side previ
 
   const legacyGame = await gameProjectsFor(armLegacy.dir).get(armLegacy.gameId);
   const kernelGame = await gameProjectsFor(armKernel.dir).get(armKernel.gameId);
-  assert.equal(legacyGame.status, 'ready');
-  assert.equal(kernelGame.status, 'ready');
+  assert.equal(legacyGame.status, 'building');
+  assert.equal(kernelGame.status, 'building');
 
   const legacyArt = armLegacy.finalChat.artifacts.find(a => a.id === `game:${armLegacy.gameId}`);
   const kernelArt = armKernel.finalChat.artifacts.find(a => a.id === `game:${armKernel.gameId}`);
-  assert.equal(legacyArt?.buildPhase, 'ready');
-  assert.equal(kernelArt?.buildPhase, 'ready');
-  assert.equal(armLegacy.finalChat.activeArtifactId, `game:${armLegacy.gameId}`);
-  assert.equal(armKernel.finalChat.activeArtifactId, `game:${armKernel.gameId}`);
-  assert.ok(legacyArt?.presentedAt !== undefined);
-  assert.ok(kernelArt?.presentedAt !== undefined);
+  assert.equal(legacyArt?.buildPhase, 'building');
+  assert.equal(kernelArt?.buildPhase, 'building');
 });
 
 test('Kernel v2 draft reuse, ACP-prefixed tool normalization, tuning card fallback, and provider action card parity', async t => {
@@ -1021,7 +1030,7 @@ test('Cloud share contract, external MCP default Kernel v2 (HTTP + stdio rpc), a
   });
   const port = (server.address() as { port: number }).port;
   const url = `http://127.0.0.1:${port}${MCP_HTTP_PATH}`;
-  const { token } = await gateway.tokenStore.create('default-v2-test', 'write', url);
+  const { token } = await gateway.tokenStore.create('default-v2-test', 'admin', url);
 
   const postMcp = async (payload: Record<string, unknown>, sessionId?: string) => {
     const res = await fetch(url, {

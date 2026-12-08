@@ -172,3 +172,13 @@ test('local-only maintainer material is recognised and never selected for distri
     for (const file of selected) assert.equal(isLocalOnlyPath(file), false, 'Local-only material selected: ' + file);
   }
 });
+
+test('design system verification audit ships in all distribution profiles', async () => {
+  const required = ['design-projects.ts', 'shared/design-system-audit.ts'];
+  for (const profile of ['phase1', 'legacy', 'opendesign']) {
+    assert.deepEqual(
+      await distributionFiles(profile, file => required.includes(file)),
+      [...required].sort(),
+    );
+  }
+});

@@ -233,6 +233,55 @@ test('VisualKit provides zero-addon PBR presets, rounded boxes, GLB orientation,
   assert.doesNotMatch(source, /pow\(clamp\(height, 0\.0,/, 'GLSL pow() bases in VisualKit must be guarded against zero');
 });
 
+test('VisualKit applySemanticPalette and prepareModel(palette) restyle semantic slots without mutating shared materials', async () => {
+  const THREE = await import('../templates/game-kits/vendor/three.module.min.js');
+  const { prepareModel, applySemanticPalette } = await import('../templates/game-kits/vendor/VisualKit.js');
+
+  const sharedPrimary = new THREE.MeshStandardMaterial({ name: 'primary', color: 0xffffff, roughness: 0.5, metalness: 0.1 });
+  const sharedEmissive = new THREE.MeshStandardMaterial({ name: 'emissive', color: 0x00ffff, roughness: 0.2 });
+  const untouched = new THREE.MeshStandardMaterial({ name: 'trim', color: 0xd4af37, metalness: 0.85 });
+
+  const makeProp = () => {
+    const group = new THREE.Group();
+    group.add(new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), sharedPrimary));
+    group.add(new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.4, 0.4), sharedEmissive));
+    group.add(new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.2, 0.2), untouched));
+    return group;
+  };
+
+  const propA = prepareModel(makeProp(), {
+    height: 2,
+    ground: true,
+    palette: {
+      primary: { color: 0x1e293b, roughness: 0.25, metalness: 0.7 },
+      emissive: 0xf43f5e,
+    },
+  });
+  const propB = applySemanticPalette(makeProp(), {
+    primary: 0x10b981,
+    emissive: { color: 0x38bdf8, emissiveIntensity: 1.8 },
+  });
+
+  const aPrimary = (propA.children[0] as any).material;
+  const aEmissive = (propA.children[1] as any).material;
+  const aTrim = (propA.children[2] as any).material;
+  const bPrimary = (propB.children[0] as any).material;
+  const bEmissive = (propB.children[1] as any).material;
+
+  assert.notEqual(aPrimary, sharedPrimary, 'Matched materials must be cloned');
+  assert.notEqual(aPrimary, bPrimary, 'Separate instances must not share cloned materials');
+  assert.equal(aTrim, untouched, 'Unmentioned slots keep their original material');
+  assert.equal(aPrimary.color.getHex(), 0x1e293b);
+  assert.equal(aPrimary.roughness, 0.25);
+  assert.equal(aPrimary.metalness, 0.7);
+  assert.equal(aEmissive.color.getHex(), 0xf43f5e);
+  assert.equal(aEmissive.emissive.getHex(), 0xf43f5e);
+  assert.equal(aEmissive.emissiveIntensity, 1.2);
+  assert.equal(bPrimary.color.getHex(), 0x10b981);
+  assert.equal(bEmissive.emissiveIntensity, 1.8);
+  assert.equal(sharedPrimary.color.getHex(), 0xffffff, 'Original shared material must remain unmutated');
+});
+
 test('style: "3d" game scaffolding copies all 3D vendor kits and validate accepts their imports', () =>
   withWorkspace(async (_workspace, service) => {
     const { game } = await service.create({

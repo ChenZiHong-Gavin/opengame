@@ -169,10 +169,8 @@ it('auto-sends a leaderboard Create-original pick exactly once while clearing pr
   await flush();
   await openLeaderboards();
 
-  const oppTab = container!.querySelector<HTMLButtonElement>('[data-view-tab="opportunities"]');
-  expect(oppTab).toBeTruthy();
-  await act(async () => { oppTab!.click(); });
-  await flush();
+  // Every board is on one level, so the blue-ocean column is already on the page.
+  expect(container!.querySelector('[data-board-chip="opportunities"]')).toBeTruthy();
 
   const createOriginal = boardAction('opportunities');
   expect(createOriginal?.getAttribute('title')).toMatch(/^Create a game: /);

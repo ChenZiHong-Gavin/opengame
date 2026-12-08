@@ -58,7 +58,8 @@
     "Platform": "平台",
     "Source · {name} · {date}": "来源 · {name} · {date}",
     "Public reports about the original game or the same gameplay. Not OpenGame earnings and not a promise of income.": "以上是原作或同类玩法的公开报道，不是 OpenGame 平台收益，也不代表收益承诺。",
-    "Remix this game": "做同款"
+    "Remix this game": "二创",
+    "Surprise me (game)": "随机试玩"
   },
   "ja": {
     "Previous game": "前のゲーム",
@@ -119,7 +120,8 @@
     "Platform": "プラットフォーム",
     "Source · {name} · {date}": "出典 · {name} · {date}",
     "Public reports about the original game or the same gameplay. Not OpenGame earnings and not a promise of income.": "オリジナルや同じ遊び方のゲームに関する公開報道です。OpenGame の収益ではなく、収入を保証するものでもありません。",
-    "Remix this game": "このゲームをリミックス"
+    "Remix this game": "このゲームをリミックス",
+    "Surprise me (game)": "ランダムに見る"
   },
   "ko": {
     "Previous game": "이전 게임",
@@ -180,7 +182,8 @@
     "Platform": "플랫폼",
     "Source · {name} · {date}": "출처 · {name} · {date}",
     "Public reports about the original game or the same gameplay. Not OpenGame earnings and not a promise of income.": "원작 또는 같은 방식 게임에 대한 공개 보도입니다. OpenGame 수익이 아니며 수입을 약속하지 않습니다.",
-    "Remix this game": "이 게임 리믹스"
+    "Remix this game": "이 게임 리믹스",
+    "Surprise me (game)": "무작위로 보기"
   },
   "de": {
     "Previous game": "Vorheriges Spiel",
@@ -241,7 +244,8 @@
     "Platform": "Plattform",
     "Source · {name} · {date}": "Quelle · {name} · {date}",
     "Public reports about the original game or the same gameplay. Not OpenGame earnings and not a promise of income.": "Öffentliche Berichte über das Originalspiel oder gleiches Gameplay. Keine OpenGame-Einnahmen und kein Einkommensversprechen.",
-    "Remix this game": "Dieses Spiel remixen"
+    "Remix this game": "Dieses Spiel remixen",
+    "Surprise me (game)": "Überrasch mich"
   },
   "fr": {
     "Previous game": "Jeu précédent",
@@ -302,7 +306,8 @@
     "Platform": "Plateforme",
     "Source · {name} · {date}": "Source · {name} · {date}",
     "Public reports about the original game or the same gameplay. Not OpenGame earnings and not a promise of income.": "Informations publiques sur le jeu original ou le même gameplay. Ce ne sont pas des revenus OpenGame ni une promesse de gains.",
-    "Remix this game": "Remixer ce jeu"
+    "Remix this game": "Remixer ce jeu",
+    "Surprise me (game)": "Surprenez-moi"
   },
   "ru": {
     "Previous game": "Предыдущая игра",
@@ -363,7 +368,8 @@
     "Platform": "Платформа",
     "Source · {name} · {date}": "Источник · {name} · {date}",
     "Public reports about the original game or the same gameplay. Not OpenGame earnings and not a promise of income.": "Публичные сведения об оригинальной игре или том же геймплее. Это не доходы OpenGame и не обещание заработка.",
-    "Remix this game": "Сделать ремикс"
+    "Remix this game": "Сделать ремикс",
+    "Surprise me (game)": "Удивите меня"
   },
   "es": {
     "Previous game": "Juego anterior",
@@ -424,7 +430,8 @@
     "Platform": "Plataforma",
     "Source · {name} · {date}": "Fuente · {name} · {date}",
     "Public reports about the original game or the same gameplay. Not OpenGame earnings and not a promise of income.": "Informes públicos sobre el juego original o la misma mecánica. No son ingresos de OpenGame ni una promesa de ganancias.",
-    "Remix this game": "Hacer un remix"
+    "Remix this game": "Hacer un remix",
+    "Surprise me (game)": "Sorpréndeme"
   },
   "pt-BR": {
     "Previous game": "Jogo anterior",
@@ -485,7 +492,8 @@
     "Platform": "Plataforma",
     "Source · {name} · {date}": "Fonte · {name} · {date}",
     "Public reports about the original game or the same gameplay. Not OpenGame earnings and not a promise of income.": "Relatos públicos sobre o jogo original ou a mesma jogabilidade. Não são ganhos da OpenGame nem promessa de renda.",
-    "Remix this game": "Fazer remix"
+    "Remix this game": "Fazer remix",
+    "Surprise me (game)": "Surpreenda-me"
   },
   "it": {
     "Previous game": "Gioco precedente",
@@ -546,7 +554,8 @@
     "Platform": "Piattaforma",
     "Source · {name} · {date}": "Fonte · {name} · {date}",
     "Public reports about the original game or the same gameplay. Not OpenGame earnings and not a promise of income.": "Notizie pubbliche sul gioco originale o sullo stesso gameplay. Non sono guadagni OpenGame né una promessa di reddito.",
-    "Remix this game": "Fai un remix"
+    "Remix this game": "Fai un remix",
+    "Surprise me (game)": "Sorprendimi"
   },
   "tr": {
     "Previous game": "Önceki oyun",
@@ -607,6 +616,7 @@
     "Platform": "Platform",
     "Source · {name} · {date}": "Kaynak · {name} · {date}",
     "Public reports about the original game or the same gameplay. Not OpenGame earnings and not a promise of income.": "Orijinal oyun veya aynı oynanış hakkında herkese açık haberler. OpenGame kazancı değildir ve gelir vaadi değildir.",
-    "Remix this game": "Bu oyunu remixle"
+    "Remix this game": "Bu oyunu remixle",
+    "Surprise me (game)": "Beni şaşırt"
   }
 }

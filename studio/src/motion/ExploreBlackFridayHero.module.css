@@ -3,7 +3,7 @@
   isolation: isolate;
   contain: layout style paint;
   width: 100%;
-  height: calc(100dvh - 46px);
+  height: calc(100dvh - 46px - var(--om-campaign-banner-height, 0px));
   min-height: 320px;
   display: grid;
   place-items: center;
@@ -16,7 +16,7 @@
 }
 
 .heroCollapsed {
-  height: var(--hero-collapsed-height, clamp(420px, calc((100dvh - 46px) * 0.65), 640px));
+  height: var(--hero-collapsed-height, clamp(420px, calc((100dvh - 46px - var(--om-campaign-banner-height, 0px)) * 0.65), 640px));
 }
 
 .hero[data-instant="true"],
@@ -51,7 +51,7 @@
   left: 0;
   right: 0;
   top: 50%;
-  height: calc(100dvh - 46px);
+  height: calc(100dvh - 46px - var(--om-campaign-banner-height, 0px));
   min-height: 580px;
   transform: translateY(-50%);
   z-index: 0;
@@ -833,7 +833,7 @@
 
 @container discovery (max-width: 720px) {
   .hero {
-    min-height: min(480px, calc(100dvh - 46px));
+    min-height: min(480px, calc(100dvh - 46px - var(--om-campaign-banner-height, 0px)));
     padding: 40px 16px 56px;
   }
   .heroCollapsed {
@@ -846,7 +846,7 @@
     transform: none;
   }
   .corridorStage {
-    min-height: min(480px, calc(100dvh - 46px));
+    min-height: min(480px, calc(100dvh - 46px - var(--om-campaign-banner-height, 0px)));
   }
   .serifDisplay {
     font-size: clamp(40px, 11.5cqi, 60px);

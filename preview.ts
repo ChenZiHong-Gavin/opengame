@@ -10,7 +10,7 @@ import { isProcessLockHeld, waitForProcessLockRelease, withProcessLock } from '.
 
 const pluginRoot = fileURLToPath(new URL('./', import.meta.url));
 export const VERSION: string = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')).version;
-export type Health = { service: string; protocol: number; version: string; dataDirectory: string; ffmpeg: boolean; ready: boolean; editorReady?: boolean; studioUrl?: string; hyperframesCli?: string; authoringGuide?: string; mcp?: { protocol: number; tools: string[] } };
+export type Health = { service: string; protocol: number; version: string; dataDirectory: string; ffmpeg: boolean; ready: boolean; editorReady?: boolean; studioUrl?: string; hyperframesCli?: string; authoringGuide?: string; mcp?: { protocol: number; tools: string[]; webPublishApproval?: number } };
 export type Probe = { kind: 'free' | 'busy'; health?: never } | { kind: 'motion'; health: Health };
 export type Started = { pid?: number; alive: () => boolean; error: () => string; stop: () => void };
 export type PreviewRuntime = {

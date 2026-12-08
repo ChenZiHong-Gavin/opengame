@@ -32,6 +32,8 @@ import {
 export const COMMUNITY_FEED_ENDPOINT = '/motion-api/games/community-feed';
 export const COMMUNITY_FOLLOWS_ENDPOINT = '/motion-api/games/community-follows';
 const MIGRATED_KEY = 'openmotion.game.community.migrated';
+const CLIENT_FEED_TTL_MS = 5 * 60 * 1000;
+const CLIENT_BUNDLED_RETRY_TTL_MS = 60 * 1000;
 
 type Totals = Record<string, { likes: number; reactions: Partial<Record<CommunityReactionId, number>> }>;
 
@@ -59,6 +61,7 @@ type Change =
 type State = { status: 'idle' | 'loading' | 'ready' | 'unavailable'; totals: Totals; version: number };
 
 let state: State = { status: 'idle', totals: {}, version: 0 };
+let freshUntil = 0;
 let inflight: Promise<void> | null = null;
 let loadGeneration = 0;
 let deferred: Change[] = [];
@@ -153,13 +156,21 @@ function adjustTotals(itemId: string, change: (entry: Totals[string]) => void) {
   publish({ totals: { ...state.totals, [itemId]: entry } });
 }
 
+class HttpStatusError extends Error {
+  status: number;
+  constructor(status: number) {
+    super(`HTTP ${status}`);
+    this.status = status;
+  }
+}
+
 async function put(url: string, body: unknown): Promise<any> {
   const response = await fetch(url, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
     body: JSON.stringify(body),
   });
-  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  if (!response.ok) throw new HttpStatusError(response.status);
   return response.json();
 }
 
@@ -179,7 +190,27 @@ async function send(change: Change): Promise<void> {
       // The whole list as this browser has it now, which already includes every earlier change.
       await put(COMMUNITY_FOLLOWS_ENDPOINT, { communities: [...readFollowedCommunities()], topics: [...readFollowedTopics()] });
     }
-  } catch { /* The mark stays in this browser until the next load brings the server's record back. */ }
+  } catch (error) {
+    if (generation === loadGeneration && error instanceof HttpStatusError && error.status >= 400 && error.status < 500) {
+      if (change.kind === 'like') {
+        applyLocally({ ...change, on: !change.on });
+        adjustTotals(change.itemId, entry => { entry.likes = Math.max(0, entry.likes + (change.on ? -1 : 1)); });
+      } else if (change.kind === 'reaction') {
+        applyLocally({ ...change, on: !change.on });
+        adjustTotals(change.itemId, entry => {
+          const next = Math.max(0, (entry.reactions[change.reaction] ?? 0) + (change.on ? -1 : 1));
+          if (next > 0) entry.reactions[change.reaction] = next;
+          else delete entry.reactions[change.reaction];
+        });
+      }
+      if (error.status === 404) {
+        freshUntil = 0;
+        // Reconcile once the queue finishes so retired posts leave the client cache.
+        void loadCommunityServer({ force: true });
+      }
+    }
+    /* Network / 5xx failures leave the mark in this browser until the next load brings the server's record back. */
+  }
 }
 
 function enqueue(change: Change): Promise<void> {
@@ -247,7 +278,7 @@ function adoptServerMarks(viewer: NonNullable<CommunityFeedResponse['viewer']>) 
  * sign-in changes who the reader is). A failure leaves the bundled list and this browser's marks.
  */
 export function loadCommunityServer({ force = false }: { force?: boolean } = {}): Promise<void> {
-  if (!force && (state.status === 'ready' || inflight)) return inflight ?? Promise.resolve();
+  if (!force && (inflight || (state.status === 'ready' && Date.now() < freshUntil))) return inflight ?? Promise.resolve();
   const generation = ++loadGeneration;
   publish({ status: 'loading' });
   const task = (async () => {
@@ -269,6 +300,7 @@ export function loadCommunityServer({ force = false }: { force?: boolean } = {})
       const replay = [...legacy, ...deferred];
       deferred = [];
       replay.forEach(applyLocally);
+      freshUntil = Date.now() + (data.source === 'bundled' ? CLIENT_BUNDLED_RETRY_TTL_MS : CLIENT_FEED_TTL_MS);
       state = { ...state, totals: parseTotals(data.recorded) };
       publish({ status: 'ready' });
       for (const change of replay) void record(change);
@@ -276,6 +308,7 @@ export function loadCommunityServer({ force = false }: { force?: boolean } = {})
       try { globalThis.dispatchEvent?.(new StorageEvent('storage', { key: COMMUNITY_FOLLOW_KEY })); } catch { /* No window outside the browser. */ }
     } catch {
       if (generation !== loadGeneration) return;
+      freshUntil = 0;
       deferred = [];
       publish({ status: 'unavailable' });
     }
@@ -292,6 +325,7 @@ export function communityServerSettled(): Promise<unknown> {
 /** Tests: forget what was loaded. */
 export function resetCommunityServerForTests(): void {
   state = { status: 'idle', totals: {}, version: state.version + 1 };
+  freshUntil = 0;
   inflight = null;
   deferred = [];
   queue = Promise.resolve();

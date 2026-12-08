@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Button } from 'open-design-ui/button';
 import { RemixIcon } from '../icons/RemixIcons';
 import { useI18n } from '../i18n/I18n';
-import { claimAgentEdit, clearAgentEdit, finishAgentEdit, startAgentEdit, useRemixState } from '../motion/game/gameSkins';
+import { buildRemixStateInput, claimAgentEdit, clearAgentEdit, finishAgentEdit, getRemixState, persistGameCopy, remixTemplateFor, startAgentEdit, useRemixState } from '../motion/game/gameSkins';
 import { reportGameRemixClick } from '../motion/game/gameTracking';
 import { AGENT_EDIT_MINUTES, clock, remixSuggestions } from './GameRemixPanel';
 import './gameRemixPanel.css';
@@ -64,7 +64,21 @@ export function GameRemixChatNote({ gameId, chatId, busy, failed, wasSent, wasQu
     if (queuedNow) return;
     // A turn that failed, was stopped, or never ran (a queued request that was removed) changed nothing:
     // give the panel back instead of a result card. Only a sent turn that did not fail is finished.
-    const settle = () => { if (failed || !sent) clearAgentEdit(gameId); else finishAgentEdit(gameId); };
+    const settle = () => {
+      if (failed || !sent) {
+        clearAgentEdit(gameId);
+      } else {
+        const wasSwap = edit.kind === 'swap';
+        finishAgentEdit(gameId);
+        if (wasSwap) {
+          const updatedCopy = getRemixState().copies[gameId];
+          const template = remixTemplateFor(updatedCopy?.templateId);
+          if (updatedCopy && template) {
+            void persistGameCopy(gameId, buildRemixStateInput(template, updatedCopy, { agentHero: updatedCopy.agentHero, copyId: gameId }));
+          }
+        }
+      }
+    };
     if (sawBusyRef.current) { settle(); return; }
     // Not seen running here (a reload, another conversation, or a very short turn). Right after a hand-off the
     // request may not have reached the conversation yet, so wait out a short grace period before settling.

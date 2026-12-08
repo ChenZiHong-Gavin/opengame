@@ -2,7 +2,8 @@
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover"><title>Castle Crush</title><style>
 /* Standalone authored game artwork; independent of Studio interface themes. */
 *{box-sizing:border-box}html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#101725;touch-action:none}body{display:grid;place-items:center;height:100dvh}canvas{display:block;width:min(100vw,56.25dvh);height:min(100dvh,177.7778vw);touch-action:none;user-select:none;-webkit-user-select:none}
-</style></head><body><canvas width="450" height="800" aria-label="Castle Crush"></canvas><script>
+</style></head><body><canvas width="450" height="800" aria-label="Castle Crush"></canvas><script type="module">
+import { destructionPoints, siegeReady, finalCastle, runSelfTests } from "./logic.js";
 'use strict';
 const canvas=document.querySelector('canvas'), ctx=canvas.getContext('2d');
 const W=450,H=800,zh=navigator.language.toLowerCase().startsWith('zh');
@@ -51,7 +52,9 @@ function release(e,cancel=false){if(pointer!==e.pointerId)return;pointer=null;if
 canvas.addEventListener('pointerup',e=>release(e));canvas.addEventListener('pointercancel',e=>release(e,true));
 window.addEventListener('blur',()=>{pointer=null;cancelInput();last=0;});
 document.addEventListener('visibilitychange',()=>{pointer=null;cancelInput();last=0;});
-window.__omGame={state:()=>({phase,score,elapsed,...details()}),start,restart};
+const omPhase=()=>phase==='won'?'win':phase==='lost'?'loss':phase;
+const omState=()=>{const d=details();const p=d.stone?{x:d.stone.x,z:d.stone.y}:{x:72,z:525};return{phase:omPhase(),running:phase==='playing',tick:Math.round(elapsed*60),score,elapsed,selfId:'player-1',players:{'player-1':{connected:true,x:p.x,z:p.z}},...d};};
+window.__omGame={getState:omState,state:omState,getStats:()=>({tick:Math.round(elapsed*60),score,phase:omPhase()}),start,restart,runSelfTests};
 
 let level=0,shots=3,bodies,stone=null,aim=null,settle=0,transition=0,destroyed=0,debris=[],trail=[];
 const sling={x:72,y:525},ground=684;
@@ -71,13 +74,13 @@ function down(p){if(stone||transition||shots<=0)return;if(Math.hypot(p.x-sling.x
 function move(p){if(aim){const dx=p.x-sling.x,dy=p.y-sling.y,len=Math.hypot(dx,dy),s=Math.min(1,85/(len||1));aim={x:sling.x+dx*s,y:sling.y+dy*s};}}
 function up(p){if(!aim)return;move(p);let vx=(sling.x-aim.x)*7,vy=(sling.y-aim.y)*7;if(Math.hypot(vx,vy)<65){aim=null;return;}stone={x:sling.x,y:sling.y,vx,vy,r:13,age:0,hit:new Set()};shots--;aim=null;settle=0;tone(200);}
 function cancelInput(){aim=null;}
-function damage(b,impulse){if(b.hp<=0)return;b.vx+=impulse.x;b.vy+=impulse.y;b.hit=true;b.flash=.18;b.hp--;if(b.hp<=0){score+=b.type==='guard'?150:25;if(b.type==='guard')destroyed++;debris.push({...b,vx:impulse.x*.7+rand(-50,50),vy:-180,life:1.1,angle:0});burst(b.x,b.y,b.type==='guard'?'#f5ac9c':'#e0bb8d',b.type==='guard'?'+150':'+25');}}
+function damage(b,impulse){if(b.hp<=0)return;b.vx+=impulse.x;b.vy+=impulse.y;b.hit=true;b.flash=.18;b.hp--;if(b.hp<=0){score+=destructionPoints(b.type==='guard');if(b.type==='guard')destroyed++;debris.push({...b,vx:impulse.x*.7+rand(-50,50),vy:-180,life:1.1,angle:0});burst(b.x,b.y,b.type==='guard'?'#f5ac9c':'#e0bb8d',`+${destructionPoints(b.type==='guard')}`);}}
 function physics(dt){for(const b of bodies){if(b.hp<=0)continue;b.vy+=650*dt;b.x+=b.vx*dt;b.y+=b.vy*dt;b.vx*=Math.exp(-dt*.7);if(b.y+b.h/2>=ground){b.y=ground-b.h/2;if(b.vy>145&&b.type==='guard'){damage(b,{x:0,y:0});continue;}b.vy=0;b.vx*=Math.exp(-dt*4);}if(b.x-b.w/2>450||b.x+b.w/2<0){damage(b,{x:0,y:0});continue;}}
  // AABB dynamic supports: upper bodies settle on lower bodies, never on deleted blocks.
  for(let pass=0;pass<3;pass++)for(let i=0;i<bodies.length;i++)for(let j=i+1;j<bodies.length;j++){const a=bodies[i],b=bodies[j];if(a.hp<=0||b.hp<=0)continue;const ox=(a.w+b.w)/2-Math.abs(a.x-b.x),oy=(a.h+b.h)/2-Math.abs(a.y-b.y);if(ox<=0||oy<=0)continue;if(oy<=ox){const top=a.y<b.y?a:b,bottom=top===a?b:a;const impact=Math.abs(top.vy-bottom.vy);top.y=bottom.y-bottom.h/2-top.h/2;top.vy=Math.min(top.vy,bottom.vy);if(impact>150){damage(top,{x:bottom.vx*.3,y:-30});damage(bottom,{x:top.vx*.25,y:0});}}else{const sign=Math.sign(a.x-b.x)||1;a.x+=sign*ox/2;b.x-=sign*ox/2;const impact=Math.abs(a.vx-b.vx);if(impact>90){damage(a,{x:-sign*50,y:-40});damage(b,{x:sign*90,y:-40});}else{a.vx*=.8;b.vx*=.8;}}}
  if(stone){const s=stone;s.age+=dt;s.vy+=650*dt;s.x+=s.vx*dt;s.y+=s.vy*dt;for(const b of bodies){if(b.hp<=0||s.hit.has(b))continue;const nx=clamp(s.x,b.x-b.w/2,b.x+b.w/2),ny=clamp(s.y,b.y-b.h/2,b.y+b.h/2);if(Math.hypot(s.x-nx,s.y-ny)<s.r){s.hit.add(b);damage(b,{x:s.vx*.42,y:Math.min(-45,s.vy*.25)});s.vx*=.74;s.vy*=.7;}}if(s.y>ground-13){s.y=ground-13;s.vy*=-.27;s.vx*=.75;}if(s.age>3.4||s.x>520||s.x< -80){stone=null;settle=.9;}}
 }
-function update(dt){for(const b of bodies)b.flash=Math.max(0,b.flash-dt);for(const d of debris){d.life-=dt;d.x+=d.vx*dt;d.y+=d.vy*dt;d.vy+=500*dt;d.angle+=dt*5;}debris=debris.filter(d=>d.life>0);trail.forEach(t=>t.life-=dt);trail=trail.filter(t=>t.life>0);if(stone)trail.push({x:stone.x,y:stone.y,life:.3});for(let i=0;i<4;i++)physics(dt/4);if(transition>0){transition-=dt;if(transition<=0){level++;build();}return;}if(bodies.filter(b=>b.type==='guard'&&b.hp>0).length===0){if(level===3)finish(true);else transition=.9;return;}if(!stone){settle=Math.max(0,settle-dt);if(shots===0&&settle===0)finish(false);}if(elapsed>=90)finish(false);}
+function update(dt){for(const b of bodies)b.flash=Math.max(0,b.flash-dt);for(const d of debris){d.life-=dt;d.x+=d.vx*dt;d.y+=d.vy*dt;d.vy+=500*dt;d.angle+=dt*5;}debris=debris.filter(d=>d.life>0);trail.forEach(t=>t.life-=dt);trail=trail.filter(t=>t.life>0);if(stone)trail.push({x:stone.x,y:stone.y,life:.3});for(let i=0;i<4;i++)physics(dt/4);if(transition>0){transition-=dt;if(siegeReady(transition)){level++;build();}return;}if(bodies.filter(b=>b.type==='guard'&&b.hp>0).length===0){if(finalCastle(level))finish(true);else transition=.9;return;}if(!stone){settle=Math.max(0,settle-dt);if(shots===0&&settle===0)finish(false);}if(elapsed>=90)finish(false);}
 function drawBody(b){if(b.type==='guard'){gradient(b.x-b.w/2,b.y-b.h/2,b.w,b.h,'#d8845e','#8e4c4d',7);circle(b.x,b.y-8,12,'#f8d4a3');gradient(b.x-16,b.y-23,32,17,'#d3e6e2','#72939d',5);box(b.x-3,b.y-28,6,13,'#bf6957',2);circle(b.x-4,b.y-7,2,'#453552');circle(b.x+4,b.y-7,2,'#453552');box(b.x-12,b.y+3,24,9,'#a3b9b7',3);circle(b.x-8,b.y+10,7,'#c6d2c6');}
  else {const x=b.x-b.w/2,y=b.y-b.h/2;box(x+3,y+4,b.w,b.h,'#4a5145',3);gradient(x,y,b.w,b.h,b.type==='wood'?'#e7bd7f':'#cad1bd',b.type==='wood'?'#a66e3f':'#84998e',3);
  if(b.type==='wood'){for(let i=5;i<b.w;i+=9)line(x+i,y+4,x+i+Math.sin(i)*3,y+b.h-4,'#ac7747',1);for(const dx of [4,b.w-4])for(const dy of [4,b.h-4])circle(x+dx,y+dy,1.7,'#735941');}else{line(x+3,y+3,x+b.w-3,y+3,'#ecedcf',2);for(let i=9;i<b.w;i+=19)line(x+i,y+7,x+i+4,y+11,'#9fae9d',1);if(b.hp<3){line(b.x-6,b.y-6,b.x+7,b.y+6,'#596b75',2);line(b.x+1,b.y,b.x+8,b.y-6,'#596b75',2);}}}}

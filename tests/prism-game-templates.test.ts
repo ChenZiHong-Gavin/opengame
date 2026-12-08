@@ -13,7 +13,7 @@ test('a Prism refresh pins internal source bytes and atomically replaces visible
   const root = await mkdtemp(path.join(tmpdir(), 'prism-games-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const bytes = zip([
-    { name: 'game.json', data: Buffer.from('{"id":"demo","title":"Original"}') },
+    { name: 'game.json', data: Buffer.from('{"id":"demo","title":"Original","genre":"casual"}') },
     { name: 'index.html', data: Buffer.from('<canvas></canvas>') },
   ]);
   const digest = mediaDigest(bytes);
@@ -24,7 +24,7 @@ test('a Prism refresh pins internal source bytes and atomically replaces visible
     else process.env.OPENGAME_PRISM_INTERNAL_ORIGIN = savedOrigin;
   });
   const card = { id: 'demo', name: 'Published title', controls: 'Click', summary: 'Demo game',
-    isVisible: true, source: 'https://files.example.test/files/' + digest };
+    isVisible: true, source: 'https://files.example.test/files/' + digest, genreId: 'puzzle' };
   const page = { pageId: 'templates.game', games: [card] };
   const pub = { resourceId: 'b298833a-6acd-4353-8244-1b9353648f67', environment: 'dev', channel: 'default',
     publicationId: '00000000-0000-4000-8000-000000000001', defaultLocale: 'fr', content: { fr: page } };
@@ -44,11 +44,17 @@ test('a Prism refresh pins internal source bytes and atomically replaces visible
   page.games.push({ ...card, id: 'broken', source: '' });
   corrupt = false;
   const first = await syncPrismGameTemplates('dev', root);
-  assert.equal(JSON.parse(await readFile(path.join(first.templates, 'demo/game.json'), 'utf8')).title, 'Published title');
+  const materialized = path.join(first.templates, 'demo/game.json');
+  const { genreId, ...legacyMetadata } = JSON.parse(await readFile(materialized, 'utf8'));
+  assert.equal(legacyMetadata.title, 'Published title');
+  assert.equal(legacyMetadata.genre, 'casual');
+  assert.equal(genreId, 'puzzle');
   assert.deepEqual(first.issues.map(issue => issue.id), ['broken']);
+  await writeFile(materialized, JSON.stringify(legacyMetadata));
   offline = true;
   const cached = await syncPrismGameTemplates('dev', root);
   assert.equal(cached.templates, first.templates);
+  assert.equal(JSON.parse(await readFile(materialized, 'utf8')).genreId, 'puzzle');
   assert.match(cached.issues[0].message, /offline/);
   offline = false;
   card.isVisible = false;

@@ -897,10 +897,20 @@ test('Codex adapter recovers nested images, inline image_generation_call payload
     await script(`const fs = require('node:fs'); const path = require('node:path'); process.stdin.resume(); process.stdin.on('end', () => { fs.mkdirSync('nested', { recursive: true }); fs.symlinkSync(${JSON.stringify(external)}, path.join('nested', 'image.png')); });`);
     await assert.rejects(generateCodexImage('Symlink sprite', work4, new AbortController().signal), /regular image file/);
 
-    // 5. Timeout cleanly terminates and reports timed out.
+    // 5. Timeout cleanly terminates and reports GENERATION_TIMED_OUT (never misclassified as auth even if prior text looked like auth).
     const work5 = path.join(store.directory, 'codex-timeout-work'); await mkdir(work5);
-    await script(`process.stdin.resume(); setInterval(() => {}, 1000);`);
-    await assert.rejects(generateCodexImage('Slow sprite', work5, new AbortController().signal, undefined, { timeoutMs: 120 }), /timed out/);
+    await script(`process.stdin.resume(); process.stdout.write(JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: 'personal engine key required' } }) + '\\n'); setInterval(() => {}, 1000);`);
+    await assert.rejects(
+      generateCodexImage('Slow sprite', work5, new AbortController().signal, undefined, { timeoutMs: 120 }),
+      (error: unknown) => {
+        const err = error as Error & { code?: string; upstreamCode?: string; retryable?: boolean };
+        assert.match(err.message, /Codex image generation timed out/i);
+        assert.equal(err.code, 'GENERATION_TIMED_OUT');
+        assert.equal(err.upstreamCode, 'timeout');
+        assert.equal(err.retryable, false);
+        return true;
+      },
+    );
 
     // 6. Chunked >128 KB inline image_generation_call lines are captured without rescanning, and the line marker resets on newline.
     const work6 = path.join(store.directory, 'codex-large-inline-work'); await mkdir(work6);

@@ -9,7 +9,7 @@ import { fixture } from './fixtures.ts';
 import { createTracker, validField } from '../tracking/core.ts';
 import { omEvents } from '../tracking/events.ts';
 import { mediaGenerationError, mediaGenerationErrorCategory } from '../tracking/tool-fields.ts';
-import { isTransientNetworkError, parseRetryAfterMs, ProviderError, retryIdempotentSubmit, retryRead, withErrorMeta } from '../gateway/network.ts';
+import { isPreConnectNetworkError, isTransientNetworkError, parseRetryAfterMs, ProviderError, retryIdempotentSubmit, retryRead, withErrorMeta } from '../gateway/network.ts';
 import { installProjectOutputFile, ModelGateway } from '../gateway/service.ts';
 import { OpenDesignAccount } from '../gateway/account.ts';
 import { clearLocalAgentResolveCache, generateCodexImage } from '../gateway/agents.ts';
@@ -282,7 +282,7 @@ test('gateway.close() during active polling records failure_phase=interrupted an
 
   const fetcher = (async (input: any, init: any = {}) => {
     const url = String(input), method = (init.method ?? 'GET').toUpperCase();
-    if (url.endsWith('/api/v1/media/models?include_audio=true&expand=schema')) {
+    if (url.endsWith('/api/v1/media/models?include_audio=true')) {
       return Response.json({ models: [{ model: 'gpt-image-2.6-flare', kind: 'image', enabled: true, capabilities: {} }] });
     }
     if (method === 'POST' && url.endsWith('/api/v1/media/images/generations')) {
@@ -404,7 +404,7 @@ test('pre-queue local checks reject >450-char SFX prompts and music voice params
   let postCount = 0;
   const fetcher = (async (input: any, init: any = {}) => {
     const url = String(input), method = (init.method ?? 'GET').toUpperCase();
-    if (url.endsWith('/api/v1/media/models?include_audio=true&expand=schema')) {
+    if (url.endsWith('/api/v1/media/models?include_audio=true')) {
       return Response.json({
         models: [
           { model: 'elevenlabs-sound-v3', kind: 'audio_sound_effects', enabled: true, capabilities: {} },
@@ -462,7 +462,7 @@ test('idempotent submitting POST retries once on pre-response network drop with 
   let accountPostAttempts = 0;
   const accountFetcher = (async (input: any, init: any = {}) => {
     const url = String(input), method = (init.method ?? 'GET').toUpperCase();
-    if (url.endsWith('/api/v1/media/models?include_audio=true&expand=schema')) {
+    if (url.endsWith('/api/v1/media/models?include_audio=true')) {
       return Response.json({ models: [{ model: 'gpt-image-2.6-flare', kind: 'image', enabled: true, capabilities: {} }] });
     }
     if (method === 'POST' && url.endsWith('/api/v1/media/images/generations')) {
@@ -517,7 +517,7 @@ test('idempotent submitting POST retries once on pre-response network drop with 
   let cloudPostAttempts = 0;
   const cloudFetcher = (async (input: any, init: any = {}) => {
     const url = String(input), method = (init.method ?? 'GET').toUpperCase();
-    if (url.endsWith('/api/v1/media/models?include_audio=true&expand=schema')) {
+    if (url.endsWith('/api/v1/media/models?include_audio=true')) {
       return Response.json({ models: [{ model: 'gpt-image-2.6-flare', kind: 'image', enabled: true, capabilities: {} }] });
     }
     if (method === 'POST' && url.endsWith('/api/v1/media/images/generations')) {
@@ -821,7 +821,7 @@ test('account postMedia retries mid-body terminated stream drop with same Idempo
   let postAttempts = 0;
   const fetcher = (async (input: any, init: any = {}) => {
     const url = String(input), method = (init.method ?? 'GET').toUpperCase();
-    if (url.endsWith('/api/v1/media/models?include_audio=true&expand=schema')) {
+    if (url.endsWith('/api/v1/media/models?include_audio=true')) {
       return Response.json({
         models: [
           { model: 'gpt-image-2.6-flare', kind: 'image', enabled: true, capabilities: {} },
@@ -902,7 +902,7 @@ test('account sign-out between queue and precheck attributes failure as AUTH_REJ
   const { tracking, events } = fakeTracker();
   const fetcher = (async (input: any) => {
     const url = String(input);
-    if (url.endsWith('/api/v1/media/models?include_audio=true&expand=schema')) {
+    if (url.endsWith('/api/v1/media/models?include_audio=true')) {
       return Response.json({ models: [{ model: 'gpt-image-2.6-flare', kind: 'image', enabled: true, capabilities: {} }] });
     }
     throw new Error(`Unexpected fetch ${url}`);
@@ -942,7 +942,7 @@ test('account HTTP 400 invalid_request distinguishes model_unavailable (evicting
   let mode: 'unavailable' | 'edits_unsupported' = 'unavailable';
   const fetcher = (async (input: any, init: any = {}) => {
     const url = String(input);
-    if (url.endsWith('/api/v1/media/models?include_audio=true&expand=schema')) {
+    if (url.endsWith('/api/v1/media/models?include_audio=true')) {
       return Response.json({
         models: [
           { model: 'magi-2', kind: 'video', enabled: true, capabilities: { durations: [4, 5], resolutions: ['1080p'] } },
@@ -2049,4 +2049,137 @@ test('classifyRejectionError covers residual asset-library, NOT_RESUMABLE, and b
     /no balance/,
   );
   assert.equal(billingAttempts, 1, 'non-busy 429 codes like insufficient_balance must never be retried');
+});
+
+test('uploadInputs retries pre-connect network errors on POST /uploads without retrying post-connect drops or HTTP errors', () => fixture(async store => {
+  const refPath = path.join(store.directory, 'preconnect-ref.png');
+  await writeFile(refPath, png1x1);
+  const controller = new AbortController();
+
+  const makeConnectTimeout = () => new TypeError('fetch failed', {
+    cause: Object.assign(new Error('Connect Timeout Error (attempted address: 104.18.1.1:443, timeout: 10000ms)'), {
+      name: 'ConnectTimeoutError',
+      code: 'UND_ERR_CONNECT_TIMEOUT',
+    }),
+  });
+
+  // 1. Pre-connect classification guards
+  assert.equal(isPreConnectNetworkError(makeConnectTimeout()), true);
+  assert.equal(isPreConnectNetworkError(new TypeError('fetch failed', { cause: Object.assign(new Error('dns'), { code: 'ENOTFOUND' }) })), true);
+  assert.equal(isPreConnectNetworkError(new TypeError('fetch failed', { cause: Object.assign(new Error('refused'), { code: 'ECONNREFUSED' }) })), true);
+  assert.equal(isPreConnectNetworkError(new TypeError('terminated')), false);
+  assert.equal(isPreConnectNetworkError(new TypeError('fetch failed', { cause: Object.assign(new Error('reset'), { code: 'ECONNRESET' }) })), false);
+  assert.equal(isPreConnectNetworkError(new TypeError('fetch failed', { cause: Object.assign(new Error('headers'), { code: 'UND_ERR_HEADERS_TIMEOUT' }) })), false);
+  assert.equal(isPreConnectNetworkError(new ProviderError('Provider HTTP 500', 500)), false);
+
+  // 2. POST /uploads retries UND_ERR_CONNECT_TIMEOUT up to 3 attempts with reconnecting -> uploading -> verifyBeforeRetry
+  let createAttempts = 0;
+  const timeline: string[] = [];
+  const connectRetryFetcher = (async (input: string | URL) => {
+    const url = String(input);
+    if (url === `${productionApi}/api/v1/media/uploads`) {
+      createAttempts++;
+      timeline.push(`create:${createAttempts}`);
+      if (createAttempts <= 2) throw makeConnectTimeout();
+      return Response.json({ asset_id: 'asset_preconnect_ok', upload_url: 'https://storage.example/put/pc' }, { status: 201 });
+    }
+    if (url === 'https://storage.example/put/pc') return new Response(null, { status: 200 });
+    if (url === `${productionApi}/api/v1/media/uploads/asset_preconnect_ok/commit`) return Response.json({ status: 'ready' });
+    throw new Error(`Unexpected URL: ${url}`);
+  }) as typeof fetch;
+
+  const ids = await uploadInputs(
+    connectRetryFetcher,
+    `${productionApi}/api/v1/media`,
+    { Authorization: 'Bearer prod-key', 'Content-Type': 'application/json' },
+    'job-preconnect-ok',
+    {
+      references: [{ file: refPath, mimeType: 'image/png', bytes: png1x1.length }],
+      progress: async phase => { timeline.push(`phase:${phase}`); },
+      signal: controller.signal,
+    },
+    {},
+    {
+      baseDelayMs: 1,
+      verifyBeforeRetry: async () => { timeline.push('verify'); },
+    },
+  );
+  assert.deepEqual(ids, ['asset_preconnect_ok']);
+  assert.equal(createAttempts, 3);
+  const rcIdx = timeline.indexOf('phase:reconnecting');
+  const upIdx = timeline.indexOf('phase:uploading', rcIdx + 1);
+  const vfIdx = timeline.indexOf('verify', upIdx + 1);
+  const c2Idx = timeline.indexOf('create:2', vfIdx + 1);
+  assert.ok(rcIdx > 0 && upIdx > rcIdx && vfIdx > upIdx && c2Idx > vfIdx, `Unexpected pre-connect retry sequence: ${timeline.join(' -> ')}`);
+
+  // 3. Post-connect ECONNRESET and HTTP 500 on POST /uploads must NOT retry
+  for (const [label, err] of [
+    ['ECONNRESET', new TypeError('fetch failed', { cause: Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' }) })],
+    ['HTTP 500', new ProviderError('Provider HTTP 500', 500)],
+  ] as const) {
+    let calls = 0;
+    const noRetryFetcher = (async () => {
+      calls++;
+      throw err;
+    }) as typeof fetch;
+    await assert.rejects(
+      uploadInputs(
+        noRetryFetcher,
+        `${productionApi}/api/v1/media`,
+        { Authorization: 'Bearer prod-key', 'Content-Type': 'application/json' },
+        `job-no-retry-${label}`,
+        {
+          references: [{ file: refPath, mimeType: 'image/png', bytes: png1x1.length }],
+          progress: async () => {},
+          signal: controller.signal,
+        },
+        {},
+        { baseDelayMs: 1 },
+      ),
+    );
+    assert.equal(calls, 1, `POST /uploads must never retry ${label}`);
+  }
+}));
+
+test('mediaGenerationError classifies connect timeouts and status-free download transport drops as NETWORK_ERROR without masking HTTP/server failures', () => {
+  const connectTimeout = new TypeError('fetch failed', {
+    cause: Object.assign(new Error('Connect Timeout Error (attempted address: 104.18.1.1:443, timeout: 10000ms)'), {
+      name: 'ConnectTimeoutError',
+      code: 'UND_ERR_CONNECT_TIMEOUT',
+    }),
+  });
+  assert.equal(mediaGenerationError(connectTimeout, 'uploading'), 'NETWORK_ERROR');
+  assert.equal(mediaGenerationError(connectTimeout, 'downloading'), 'NETWORK_ERROR');
+  assert.equal(mediaGenerationError(connectTimeout, 'submitting'), 'NETWORK_ERROR');
+
+  // Status-free transport drops during download -> NETWORK_ERROR
+  assert.equal(
+    mediaGenerationError(Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' }), 'downloading'),
+    'NETWORK_ERROR',
+  );
+  assert.equal(mediaGenerationError(new TypeError('terminated'), 'downloading'), 'NETWORK_ERROR');
+  assert.equal(mediaGenerationError(new Error('socket hang up'), 'downloading'), 'NETWORK_ERROR');
+  assert.equal(
+    mediaGenerationError(new TypeError('fetch failed', { cause: Object.assign(new Error('getaddrinfo ENOTFOUND'), { code: 'ENOTFOUND' }) }), 'downloading'),
+    'NETWORK_ERROR',
+  );
+
+  // HTTP download failures and non-network download errors stay DOWNLOAD_FAILED
+  assert.equal(mediaGenerationError(withErrorMeta(new Error('Media download HTTP 404'), { status: 404, errorSource: 'download' }), 'downloading'), 'DOWNLOAD_FAILED');
+  assert.equal(mediaGenerationError(withErrorMeta(new Error('Media download HTTP 502'), { status: 502, errorSource: 'download' }), 'downloading'), 'DOWNLOAD_FAILED');
+  assert.equal(mediaGenerationError(new Error('Generated media exceeds 256 MB'), 'downloading'), 'DOWNLOAD_FAILED');
+
+  // Explicit server/upstream timeout codes and HTTP 504 never get masked as NETWORK_ERROR
+  assert.equal(
+    mediaGenerationError(withErrorMeta(new Error('OpenDesign Cloud task expired'), { upstreamCode: 'media_operation_timeout' }), 'downloading'),
+    'TIMEOUT',
+  );
+  assert.equal(
+    mediaGenerationError(withErrorMeta(new Error('Connect timeout via upstream gateway'), { status: 504 }), 'submitting'),
+    'TIMEOUT',
+  );
+  assert.equal(
+    mediaGenerationError(withErrorMeta(new Error('Provider HTTP 504'), { status: 504 }), 'submitting'),
+    'UPSTREAM_5XX',
+  );
 });

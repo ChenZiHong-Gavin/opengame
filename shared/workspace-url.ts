@@ -14,7 +14,8 @@ export function workspacePageName(query: URLSearchParams, hash: string) {
   const page = query.get('page');
   if (page !== null && page !== 'api') return page;
   if (query.has('project') || query.has('session') || hash.startsWith('#project/') || query.get('templates') === '1' || query.get('hostChrome') === '1') return null;
-  return 'agent';
+  // A bare workspace URL opens Explore; the Agent lives at /agent (retired API links still open it).
+  return page === 'api' ? 'agent' : 'explore';
 }
 
 /** Independent workspace pages remain usable even when the retained project cannot start. */

@@ -1,3 +1,5 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { sha256Canonical } from '../shared/idempotency-key.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readdir, rm } from 'node:fs/promises';
@@ -60,17 +62,24 @@ type LegacyCloudShareFile = {
 };
 
 export interface WebPublishAccountClient {
+  readLocalSessionState?(): Promise<{ identity?: string; signedIn: boolean }>;
   isSignedIn(): Promise<boolean>;
-  listWorkspaces(): Promise<OpenDesignWorkspaceInfo[]>;
+  listWorkspaces(signal?: AbortSignal, expectedIdentity?: string): Promise<OpenDesignWorkspaceInfo[]>;
   runWithEnv(
     args: string[],
     extraEnv?: Record<string, string>,
-    options?: { signal?: AbortSignal; timeoutMs?: number; maxBuffer?: number },
+    options?: { signal?: AbortSignal; timeoutMs?: number; maxBuffer?: number; expectedIdentity?: string },
   ): Promise<string>;
   summary?: (refresh?: boolean) => Promise<AccountSummary>;
 }
 
+function publicationDigest(publication: WebPublicationRecord | undefined) {
+  return sha256Canonical(publication ? [publication.cloudProjectId, publication.workspaceId, publication.slug, publication.versionId, publication.status, publication.version] : null);
+}
+
+export type PublishAuthorization = { identity: string; publicationDigest: string; contentFingerprint?: string };
 type PublishOptions = {
+  authorization?: PublishAuthorization;
   filePath?: string;
   workspaceId?: string;
   mode?: WebPublishMode;
@@ -495,6 +504,7 @@ export class WebPublishService {
   readonly legacyCloudShareRoot: string;
   private _account: WebPublishAccountClient;
   private hasExplicitAccount: boolean;
+  private readonly approvedAccount = new AsyncLocalStorage<string>();
 
   constructor(dataDirectory: string, account?: WebPublishAccountClient) {
     this.dataDirectory = path.resolve(dataDirectory);
@@ -518,6 +528,15 @@ export class WebPublishService {
 
   private stateFile(kind: WebPublishTargetKind, targetId: string): string {
     return stateFilePath(this.dataDirectory, kind, targetId);
+  }
+
+  private shouldInjectWebSdk(
+    target: Pick<WebPublishTarget, 'kind'> & Partial<Pick<WebPublishTarget, 'sourcePath' | 'virtualEntryHtml'>>,
+  ): boolean {
+    if (target.kind !== 'game' || target.virtualEntryHtml !== undefined) return false;
+    if (!target.sourcePath) return false;
+    const wrapperRoot = `${path.join(this.dataDirectory, 'web-publish-cache', 'games')}${path.sep}`;
+    return !path.resolve(target.sourcePath).startsWith(wrapperRoot);
   }
 
   private lockFile(kind: WebPublishTargetKind, targetId: string): string {
@@ -551,17 +570,29 @@ export class WebPublishService {
     });
   }
 
+  private async verifyApprovedAccount() {
+    const expectedIdentity = this.approvedAccount.getStore();
+    if (expectedIdentity) {
+      const session = await this.account.readLocalSessionState?.();
+      if (!session?.signedIn || session.identity !== expectedIdentity) {
+        throw Object.assign(new Error('The approved OpenDesign account changed. Request a new approval.'), { code: 'PUBLISH_ACCOUNT_CHANGED', applied: false });
+      }
+    }
+    return expectedIdentity;
+  }
+
   private async runVelaJson(
     args: string[],
     workspaceId: string,
   ): Promise<Record<string, unknown>> {
+    const expectedIdentity = await this.verifyApprovedAccount();
     const stdout = await this.account.runWithEnv(
       args,
       {
         VELA_INVOCATION_SOURCE: 'open-design',
         ...(workspaceId ? { VELA_WORKSPACE_ID: workspaceId } : {}),
       },
-      { timeoutMs: 120_000 },
+      { timeoutMs: 120_000, expectedIdentity },
     );
     let parsed: unknown;
     try {
@@ -662,6 +693,7 @@ export class WebPublishService {
 
     let failure: unknown;
     try {
+      const expectedIdentity = await this.verifyApprovedAccount();
       await this.account.runWithEnv(
         [
           'team-projects',
@@ -676,7 +708,7 @@ export class WebPublishService {
           VELA_INVOCATION_SOURCE: 'open-design',
           VELA_WORKSPACE_ID: params.workspaceId,
         },
-        { timeoutMs: 60_000 },
+        { timeoutMs: 60_000, expectedIdentity },
       );
     } catch (error) {
       failure = error;
@@ -768,6 +800,7 @@ export class WebPublishService {
         targetId: target.id,
         sourcePath: target.sourcePath ?? '',
         entryPath: targetEntry,
+        injectWebSdk: this.shouldInjectWebSdk(target),
         ...(target.virtualEntryHtml !== undefined ? { virtualEntryHtml: target.virtualEntryHtml } : {}),
       }).catch(() => null);
     }
@@ -807,11 +840,28 @@ export class WebPublishService {
     };
   }
 
+  private publishBundle(target: WebPublishTarget, filePath: string) {
+    return buildPublishBundle({
+      dataDirectory: this.dataDirectory,
+      kind: target.kind,
+      targetId: target.id,
+      sourcePath: target.sourcePath,
+      entryPath: filePath,
+      injectWebSdk: this.shouldInjectWebSdk(target),
+      ...(target.virtualEntryHtml !== undefined ? { virtualEntryHtml: target.virtualEntryHtml } : {}),
+    });
+  }
+
+  async publishSelection(target: WebPublishTarget, filePath?: string) {
+    const selection = await this.publicationSelection(target, filePath);
+    const bundle = await this.publishBundle(target, selection.filePath);
+    return { ...selection, contentFingerprint: bundle.contentFingerprint };
+  }
+
   async publish(target: WebPublishTarget, options: PublishOptions = {}) {
     const filePath = normalizeEntryPath(options.filePath, target.entryPath || 'index.html');
-    return withProcessLock(this.operationLock(target, filePath), () =>
-      this.publishEntry(target, filePath, options),
-    );
+    const run = () => withProcessLock(this.operationLock(target, filePath), () => this.publishEntry(target, filePath, options));
+    return options.authorization ? this.approvedAccount.run(options.authorization.identity, run) : run();
   }
 
   private async publishEntry(target: WebPublishTarget, filePath: string, options: PublishOptions): Promise<{
@@ -821,15 +871,16 @@ export class WebPublishService {
     updated: boolean;
   }> {
     const mode: WebPublishMode = options.mode ?? 'publish';
+    if (!['publish', 'resume', 'new_link'].includes(mode)) throw new Error('INVALID_ARGUMENT: Unknown publish mode');
     const defaultBrandName = currentProductId() === 'opengame' ? 'OpenGame Web' : 'OpenMotion Web';
     const displayName = (options.name || target.title || filePath).trim().slice(0, 120) || defaultBrandName;
-
-    const workspaces = await this.account.listWorkspaces();
-    const workspace = selectTargetWorkspace(workspaces, options.workspaceId);
 
     const existingState = await this.readState(target.kind, target.id);
     const existingPublication = existingState.publications[filePath];
 
+    if (options.authorization && options.authorization.publicationDigest !== publicationDigest(existingPublication)) {
+      throw new Error('DEPLOY_CONFLICT: The public link changed. Request a new approval.');
+    }
     if (existingPublication?.status === 'stopped' && mode === 'publish') {
       throw new Error(
         'SHARE_STOPPED_RESUME_REQUIRED: Existing share link is stopped. Pass deployMode="resume" to reopen it or deployMode="new_link" to create a new link.',
@@ -837,14 +888,13 @@ export class WebPublishService {
     }
 
     const existingProjectId = existingPublication?.cloudProjectId || cloudProjectIdFor(target.kind, target.id);
-
-    const bundle = await buildPublishBundle({
-      dataDirectory: this.dataDirectory,
-      kind: target.kind,
-      targetId: target.id,
-      sourcePath: target.sourcePath,
-      entryPath: filePath,
-    });
+    const bundle = await this.publishBundle(target, filePath);
+    if (options.authorization && options.authorization.contentFingerprint !== bundle.contentFingerprint) {
+      throw new Error('DEPLOY_CONFLICT: The project content changed. Request a new approval.');
+    }
+    const expectedIdentity = await this.verifyApprovedAccount();
+    const workspaces = await this.account.listWorkspaces(undefined, expectedIdentity);
+    const workspace = selectTargetWorkspace(workspaces, options.workspaceId);
 
     const contentMatches =
       existingPublication?.contentFingerprint
@@ -1153,12 +1203,32 @@ export class WebPublishService {
     return chosen?.filePath || chosen?.entryPath;
   }
 
+  async publicationSelection(target: Pick<WebPublishTarget, 'kind' | 'id' | 'entryPath'>, filePath?: string) {
+    const entry = normalizeEntryPath(filePath, target.entryPath || 'index.html');
+    const publication = (await this.readState(target.kind, target.id)).publications[entry];
+    return {
+      filePath: entry,
+      publication: publication?.url ?? undefined,
+      digest: publicationDigest(publication),
+    };
+  }
+
   async unpublish(
     target: Pick<WebPublishTarget, 'kind' | 'id' | 'entryPath'>,
-    options: { filePath?: string } = {},
+    options: { filePath?: string; authorization?: PublishAuthorization } = {},
   ): Promise<{ publication: WebPublicationRecord; deployment: WebPublicationRecord }> {
     const filePath = normalizeEntryPath(options.filePath, target.entryPath || 'index.html');
-    return withProcessLock(this.operationLock(target, filePath), () => this.unpublishEntry(target, filePath));
+    const run = () => withProcessLock(this.operationLock(target, filePath), async () => {
+      if (options.authorization) {
+        const selection = await this.publicationSelection(target, filePath);
+        if (selection.digest !== options.authorization.publicationDigest) {
+          throw new Error('DEPLOY_CONFLICT: The public link changed. Request a new approval.');
+        }
+        await this.verifyApprovedAccount();
+      }
+      return this.unpublishEntry(target, filePath);
+    });
+    return options.authorization ? this.approvedAccount.run(options.authorization.identity, run) : run();
   }
 
   private async stopPublication(current: WebPublicationRecord, cloudProjectId: string) {

@@ -155,27 +155,24 @@ it('opens Super Agent creation modes and launches game creation from the navigat
   expect(trigger.getAttribute('aria-expanded')).toBe('false');
 });
 
-it('replaces the standalone Workflows item with OpenAds inside the Studios list', async () => {
-  const props = await renderNav();
-  expect(sidebarButton('Workflows')).toBeUndefined();
-  const adsBtn = sidebarButton('OpenAds');
-  expect(adsBtn).toBeTruthy();
-  expect(adsBtn.querySelector('[data-nav-badge="New"]')?.textContent).toBe('New');
-  expect(adsBtn.getAttribute('aria-current')).toBeNull();
+const SIDEBAR_STUDIOS_EN = ['Game Studio', 'Motion Studio', 'Cinema Studio', 'Shorts Studio', 'Marketing Studio', 'Explainer Studio'];
 
-  await act(async () => adsBtn.click());
-  expect(props.onChooseStudio).toHaveBeenCalledWith(expect.objectContaining({ id: 'ads', title: 'OpenAds' }));
+it('keeps Workflows, OpenAds and Design Studio out of the Studios list', async () => {
+  await renderNav();
+  expect(sidebarButton('Workflows')).toBeUndefined();
+  expect(sidebarButton('OpenAds')).toBeUndefined();
+  expect(sidebarButton('Design Studio')).toBeUndefined();
 });
 
-it('sets aria-current="page" on OpenAds for scenario hub and active scenario routes', async () => {
+it('does not list OpenAds in the sidebar even on scenario hub and active scenario routes', async () => {
   await renderNav({ currentPage: null, scenarioActive: 'hub' });
-  expect(sidebarButton('OpenAds').getAttribute('aria-current')).toBe('page');
+  expect(sidebarButton('OpenAds')).toBeUndefined();
 
   await renderNav({ currentPage: null, scenarioActive: 'ai-influencer' as ScenarioId });
-  expect(sidebarButton('OpenAds').getAttribute('aria-current')).toBe('page');
+  expect(sidebarButton('OpenAds')).toBeUndefined();
 });
 
-it('opens OpenAds from the collapsed Studios flyout without rendering a duplicate Workflows button', async () => {
+it('lists the six cloud studios in the collapsed Studios flyout without Workflows, OpenAds or Design Studio', async () => {
   localStorage.setItem('openmotion.app-sidebar.studios-expanded', '0');
   const props = await renderNav();
   const trigger = container.querySelector<HTMLButtonElement>('button[aria-label="Studios · More Studio"]')!;
@@ -183,11 +180,15 @@ it('opens OpenAds from the collapsed Studios flyout without rendering a duplicat
   const flyout = document.querySelector<HTMLElement>('.om-sidebar-studios-flyout')!;
   expect(flyout).not.toBeNull();
   const buttons = [...flyout.querySelectorAll<HTMLButtonElement>('button')];
-  expect(buttons.find(btn => btn.textContent?.includes('Workflows'))).toBeUndefined();
-  const flyoutAds = buttons.find(btn => btn.textContent?.includes('OpenAds'))!;
-  expect(flyoutAds).toBeTruthy();
-  await act(async () => flyoutAds.click());
-  expect(props.onChooseStudio).toHaveBeenCalledWith(expect.objectContaining({ id: 'ads', title: 'OpenAds' }));
+  for (const hidden of ['Workflows', 'OpenAds', 'Design Studio']) {
+    expect(buttons.find(btn => btn.textContent?.includes(hidden)), hidden).toBeUndefined();
+  }
+  for (const studio of SIDEBAR_STUDIOS_EN) {
+    expect(buttons.find(btn => btn.textContent?.includes(studio)), studio).toBeTruthy();
+  }
+  const flyoutMotion = buttons.find(btn => btn.textContent?.includes('Motion Studio'))!;
+  await act(async () => flyoutMotion.click());
+  expect(props.onChooseStudio).toHaveBeenCalledWith(expect.objectContaining({ id: 'motion' }));
 });
 
 it('deduplicates recent runs per sub-workflow and caps the mega-menu recent strip to 3 items with overflow count', () => {
@@ -218,29 +219,17 @@ it('deduplicates recent runs per sub-workflow and caps the mega-menu recent stri
   expect(hiddenCount).toBe(2);
 });
 
-it('leads the studio group with Game Studio then OpenAds and Motion Studio and keeps every other studio after them', async () => {
+it('lists exactly the cloud studios in order: Game, Motion, Cinema, Shorts, Marketing, Explainer', async () => {
   await renderNav();
   const labels = [...container.querySelectorAll<HTMLElement>('.om-app-sidebar-sublist .om-app-sidebar-item-label')].map(el => el.textContent?.trim());
-  expect(labels.slice(0, 4)).toEqual(['Game Studio', 'OpenAds', 'Motion Studio', 'Design Studio']);
-  expect(labels.filter(label => label === 'Game Studio' || label === 'OpenAds' || label === 'Motion Studio')).toHaveLength(3);
-  expect(labels).toContain('Cinema Studio');
+  expect(labels).toEqual(SIDEBAR_STUDIOS_EN);
+  expect(labels).not.toContain('OpenAds');
+  expect(labels).not.toContain('Design Studio');
 });
 
-it('localizes OpenAds right next to Game Studio across all 11 supported locales', async () => {
-  const locales = [
-    ['zh-CN', '宣发工作室'],
-    ['en', 'OpenAds'],
-    ['ja', 'OpenAds'],
-    ['ko', 'OpenAds'],
-    ['de', 'OpenAds'],
-    ['fr', 'OpenAds'],
-    ['ru', 'OpenAds'],
-    ['es', 'OpenAds'],
-    ['pt-BR', 'OpenAds'],
-    ['it', 'OpenAds'],
-    ['tr', 'OpenAds'],
-  ] as const;
-  for (const [locale, expectedLabel] of locales) {
+it('localizes the sidebar studios and never lists OpenAds or Design Studio across all 11 supported locales', async () => {
+  const locales = ['zh-CN', 'en', 'ja', 'ko', 'de', 'fr', 'ru', 'es', 'pt-BR', 'it', 'tr'] as const;
+  for (const locale of locales) {
     await act(async () => {
       root!.render(
         <I18nProvider key={locale} initialLocale={locale}>
@@ -252,7 +241,14 @@ it('localizes OpenAds right next to Game Studio across all 11 supported locales'
       await Promise.resolve();
     });
     const labels = [...container.querySelectorAll<HTMLElement>('.om-app-sidebar-sublist .om-app-sidebar-item-label')].map(el => el.textContent?.trim());
-    expect(labels[1], locale).toBe(expectedLabel);
+    expect(labels, locale).toHaveLength(6);
+    expect(labels, locale).not.toContain('OpenAds');
+    expect(labels, locale).not.toContain('宣发工作室');
+    expect(labels, locale).not.toContain('Design Studio');
+    if (locale === 'zh-CN') {
+      expect(labels).toEqual(['游戏工作室', 'Motion 工作室', '影视工作室', '短视频工作室', '营销工作室', '讲解视频工作室']);
+    }
+    if (locale === 'en') expect(labels).toEqual(SIDEBAR_STUDIOS_EN);
   }
 });
 

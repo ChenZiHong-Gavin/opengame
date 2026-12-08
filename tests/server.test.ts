@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { fixture } from './fixtures.ts';
 import { transport } from './http.ts';
 import { handler } from '../server.ts';
+import { mcpHttpFor } from '../gateway/mcp-http.ts';
 import { Readable, Writable } from 'node:stream';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { readdir } from 'node:fs/promises';
@@ -115,12 +116,14 @@ test('/api/integration, /connect/guide, and /mcp consistently serve Kernel v2 by
   const previousKernel = process.env.OPENDESIGN_MCP_KERNEL;
   const previousAutomation = process.env.OPENDESIGN_ENABLE_AUTOMATION;
   const request = transport(store);
-  const mcpRpc = async (body: Record<string, unknown>, sessionId?: string) => {
+  const { token } = await mcpHttpFor(store).tokenStore.create('Integration administrator', 'admin', 'http://localhost:4173/mcp');
+  const mcpRpc = async (body: Record<string, unknown>, sessionId?: string, authenticated = true) => {
     const response = await request('/mcp', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         ...(sessionId ? { 'Mcp-Session-Id': sessionId } : {}),
+        ...(authenticated ? { Authorization: `Bearer ${token}` } : {}),
       },
       body: JSON.stringify(body),
     });
@@ -173,6 +176,19 @@ test('/api/integration, /connect/guide, and /mcp consistently serve Kernel v2 by
       v2AutoList.payload.result.tools.map((tool: any) => tool.name),
       v2Auto.tools.map((tool: any) => tool.name),
     );
+    const localList = await mcpRpc({ jsonrpc: '2.0', id: 6, method: 'tools/list' }, undefined, false);
+    assert.deepEqual(localList.payload.result.tools.map((tool: any) => tool.name), [
+      'opendesign_discover',
+      'opendesign_catalog',
+      'opendesign_project_read',
+      'opendesign_file_read',
+      'opendesign_asset_read',
+      'opendesign_verify',
+      'opendesign_studio_action',
+      'opendesign_job_read',
+      'opendesign_publish',
+      'opendesign_present',
+    ]);
     delete process.env.OPENDESIGN_ENABLE_AUTOMATION;
 
     process.env.OPENDESIGN_MCP_KERNEL = 'legacy';

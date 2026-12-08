@@ -248,7 +248,7 @@ export class Phase1Service {
     }
   }
 
-  async call(name: string, args: any, host?: HostContext, options?: { attributeEntry?: boolean; channel?: 'gui' | 'mcp'; mcpChannel?: McpChannel; callerSurface?: McpCallerSurface; emitUpgradeLinkResult?: boolean; signal?: AbortSignal }) {
+  async call(name: string, args: any, host?: HostContext, options?: { attributeEntry?: boolean; requireGameSelfTests?: boolean; channel?: 'gui' | 'mcp'; mcpChannel?: McpChannel; callerSurface?: McpCallerSurface; emitUpgradeLinkResult?: boolean; signal?: AbortSignal }) {
     const requestedName = publicToolName(name);
     name = legacyToolName(name);
     try {
@@ -277,7 +277,7 @@ export class Phase1Service {
     }
   }
 
-  private async invoke(name: string, args: any, host?: HostContext, requestedName = publicToolName(name), options?: { attributeEntry?: boolean; channel?: 'gui' | 'mcp'; mcpChannel?: McpChannel; emitUpgradeLinkResult?: boolean; signal?: AbortSignal }) {
+  private async invoke(name: string, args: any, host?: HostContext, requestedName = publicToolName(name), options?: { attributeEntry?: boolean; requireGameSelfTests?: boolean; channel?: 'gui' | 'mcp'; mcpChannel?: McpChannel; emitUpgradeLinkResult?: boolean; signal?: AbortSignal }) {
     const definition = phase1Tools.find(tool => tool.name === requestedName);
     if (!definition) throw new Error('MCP_TOOL_NOT_EXPOSED: ' + name);
     args = normalizeToolInput(definition.inputSchema, args);
@@ -305,7 +305,7 @@ export class Phase1Service {
       return this.dispatch(name, args, host, options?.channel ?? 'mcp', options?.mcpChannel ?? 'mcp_stdio', options?.emitUpgradeLinkResult ?? true, options?.signal);
     }
     return this.runSerialized(async () => {
-      const result = await this.dispatch(name, args, host, options?.channel ?? 'mcp', options?.mcpChannel ?? 'mcp_stdio', options?.emitUpgradeLinkResult ?? true, options?.signal);
+      const result = await this.dispatch(name, args, host, options?.channel ?? 'mcp', options?.mcpChannel ?? 'mcp_stdio', options?.emitUpgradeLinkResult ?? true, options?.signal, options?.requireGameSelfTests);
       if (name === 'motion_edit_project' || name === 'motion_restore_version') {
         const owner = this.store.projectCatalog().sessions!.find(session => session.artifacts.some(artifact => artifact.projectId === args.projectId))!;
         result.previewHandoff = motionPreviewHandoff(this.context.origin(), {
@@ -441,8 +441,8 @@ export class Phase1Service {
   review(args: any, objectId?: string, host?: HostContext) { return this.motion.review(args, objectId, host); }
   importAssets(args: any, options?: { receiptName: string; reusePinnedContent: boolean }) { return this.motion.importAssets(args, options); }
 
-  async dispatch(name: string, args: any, host?: HostContext, channel: 'gui' | 'mcp' = 'mcp', mcpChannel: McpChannel = 'mcp_stdio', emitUpgradeLinkResult = true, signal?: AbortSignal): Promise<any> {
-    if (name.startsWith('motion_game_')) return dispatchGameTool(name, args, this.store.directory, this.runtimeRoot);
+  async dispatch(name: string, args: any, host?: HostContext, channel: 'gui' | 'mcp' = 'mcp', mcpChannel: McpChannel = 'mcp_stdio', emitUpgradeLinkResult = true, signal?: AbortSignal, requireGameSelfTests = false): Promise<any> {
+    if (name.startsWith('motion_game_')) return dispatchGameTool(name, args, this.store.directory, this.runtimeRoot, { requireSelfTests: requireGameSelfTests });
     if (name === 'motion_design_catalog' || name === 'motion_design_project' || name === 'motion_design_edit' || name === 'motion_design_comments' || name === 'motion_design_verify') {
       return dispatchDesignTool(name, args, this.store.directory, this.context.origin(), ref => new AssetLibrary(this.store).resolve(ref));
     }

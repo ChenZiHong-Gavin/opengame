@@ -20,6 +20,24 @@ async function createInput(store: WorkspaceStore): Promise<ReviewCommentsInput> 
     text: 'Make the heading larger', anchor: { scope: 'frame', compositionPath: 'index.html', time: 1.25 } };
 }
 
+test('comment reads isolate workspaces even when both use the default project ID', () => fixture(async a => fixture(async b => {
+  const textA = 'Workspace A review';
+  const textB = 'Workspace B review';
+  for (const [workspace, text] of [[a, textA], [b, textB]] as const) {
+    await reviewComments(workspace, { ...await createInput(workspace), text });
+  }
+  for (const [workspace, text] of [[a, textA], [b, textB]] as const) {
+    const request = transport(workspace, { runtimeRoot: pluginRoot });
+    const response = await request('/motion-api/phase1/call', { method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'openmotion_manage_project', arguments: list }),
+    });
+    assert.equal(response.status, 200);
+    const { comments } = await response.json() as ReviewCommentsResult;
+    assert.deepEqual(comments.map(comment => comment.text), [text]);
+  }
+})));
+
 test('HTTP creation and MCP status updates share persisted records without modifying video source', () => fixture(async store => {
   const before = await store.get(), input = await createInput(store);
   const response = await transport(store, { runtimeRoot: pluginRoot })('/motion-api/phase1/call', { method: 'POST',

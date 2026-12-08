@@ -2,7 +2,8 @@
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover"><title>Sort Stack</title><style>
 /* Standalone authored game artwork; independent of Studio interface themes. */
 *{box-sizing:border-box}html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#101725;touch-action:none}body{display:grid;place-items:center;height:100dvh}canvas{display:block;width:min(100vw,56.25dvh);height:min(100dvh,177.7778vw);touch-action:none;user-select:none;-webkit-user-select:none}
-</style></head><body><canvas width="450" height="800" aria-label="Sort Stack"></canvas><script>
+</style></head><body><canvas width="450" height="800" aria-label="Sort Stack"></canvas><script type="module">
+import { pourPoints, stagePoints, transitionReady, finalPuzzle, runSelfTests } from "./logic.js";
 'use strict';
 const canvas=document.querySelector('canvas'), ctx=canvas.getContext('2d');
 const W=450,H=800,zh=navigator.language.toLowerCase().startsWith('zh');
@@ -51,7 +52,9 @@ function release(e,cancel=false){if(pointer!==e.pointerId)return;pointer=null;if
 canvas.addEventListener('pointerup',e=>release(e));canvas.addEventListener('pointercancel',e=>release(e,true));
 window.addEventListener('blur',()=>{pointer=null;cancelInput();last=0;});
 document.addEventListener('visibilitychange',()=>{pointer=null;cancelInput();last=0;});
-window.__omGame={state:()=>({phase,score,elapsed,...details()}),start,restart};
+const omPhase=()=>phase==='won'?'win':phase==='lost'?'loss':phase;
+const omState=()=>{const d=details();return{phase:omPhase(),running:phase==='playing',tick:Math.round(elapsed*60),score,elapsed,selfId:'player-1',players:{'player-1':{connected:true,x:d.selected>=0?75+d.selected*75:225,z:420}},...d};};
+window.__omGame={getState:omState,state:omState,getStats:()=>({tick:Math.round(elapsed*60),score,phase:omPhase()}),start,restart,runSelfTests};
 
 // Fixed solvable puzzles produced by reversible single-ring shuffles.
 const puzzles=[[[0,1,2,0],[1,2,0,1],[2,0,1,2],[],[]],[[0,2,1,0],[1,0,2,1],[2,1,0,2],[],[]],[[0,1,2,0],[1,2,0,1],[2,0,1,2],[],[]],[[0,1,2,3],[1,2,3,0],[2,3,0,1],[3,0,1,2],[],[]],[[0,1,2,3],[1,2,3,0],[2,3,0,1],[3,0,1,2],[],[]]];
@@ -63,12 +66,12 @@ function rodPos(i){if(i<3)return{x:99+i*126,y:391};return{x:rods.length===5?150+
 let rodDrag=null;
 
 function solved(){return rods.every(a=>a.length===0||(a.length===capacity&&a.every(v=>v===a[0])));}
-function transfer(a,b){if(a===b||!rods[a].length||rods[b].length>=capacity)return false;const v=rods[a].at(-1);if(rods[b].length&&rods[b].at(-1)!==v)return false;history.push({rods:rods.map(r=>[...r]),score});let count=0;while(rods[a].at(-1)===v&&rods[b].length<capacity){rods[b].push(rods[a].pop());count++;}moves++;score+=count*10;if(rods[b].length===capacity&&rods[b].every(c=>c===v)){const p=rodPos(b);confetti(p.x,p.y-110);}const p=rodPos(b);burst(p.x,p.y-50,palette[v],`+${count*10}`);if(solved()){cleared++;score+=100;if(level===4)finish(true);else transition=.7;}return true;}
+function transfer(a,b){if(a===b||!rods[a].length||rods[b].length>=capacity)return false;const v=rods[a].at(-1);if(rods[b].length&&rods[b].at(-1)!==v)return false;history.push({rods:rods.map(r=>[...r]),score});let count=0;while(rods[a].at(-1)===v&&rods[b].length<capacity){rods[b].push(rods[a].pop());count++;}moves++;score+=pourPoints(count);if(rods[b].length===capacity&&rods[b].every(c=>c===v)){const p=rodPos(b);confetti(p.x,p.y-110);}const p=rodPos(b);burst(p.x,p.y-50,palette[v],`+${pourPoints(count)}`);if(solved()){cleared++;score+=stagePoints();if(finalPuzzle(level))finish(true);else transition=.7;}return true;}
 function down(p){if(transition)return;if(p.y>=654&&p.y<714){if(history.length){const previous=history.pop();rods=previous.rods;score=previous.score;moves=Math.max(0,moves-1);selected=-1;tone(260);}return;}for(let i=0;i<rods.length;i++){const a=rodPos(i);if(Math.abs(p.x-a.x)<48&&p.y>a.y-190&&p.y<a.y+18){if(selected<0){if(rods[i].length){selected=i;rodDrag={i,x:p.x,y:p.y,moved:false};tone(350);}}else{const a=selected;selected=-1;if(!transfer(a,i)&&rods[i].length)selected=i;}return;}}}
 function move(p){if(rodDrag){if(Math.hypot(p.x-rodDrag.x,p.y-rodDrag.y)>12)rodDrag.moved=true;rodDrag.x=p.x;rodDrag.y=p.y;}}
 function up(p){if(!rodDrag)return;const d=rodDrag;rodDrag=null;if(d.moved){for(let i=0;i<rods.length;i++){const c=rodPos(i);if(Math.abs(p.x-c.x)<48&&p.y>c.y-190&&p.y<c.y+18){transfer(d.i,i);break;}}selected=-1;}}
 function cancelInput(){rodDrag=null;selected=-1;}
-function update(dt){if(transition>0){transition-=dt;if(transition<=0){level++;load();}}if(elapsed>=90)finish(false);}
+function update(dt){if(transition>0){transition-=dt;if(transitionReady(transition)){level++;load();}}if(elapsed>=90)finish(false);}
 function ring(x,y,color){box(x-43,y-12,86,33,'#101b2d',13);gradient(x-43,y-18,86,31,'#fff0dc',color,12);box(x-40,y-7,80,17,color,8);line(x-31,y-12,x+27,y-12,'#ffffff',3);box(x-7,y-18,14,10,'#7b91a6',4);}
 function draw(){gradient(0,0,450,800,'#293b55','#111e34',0);for(let i=0;i<8;i++)line(i*70,140,i*70-100,720,'#304865',1);header(tr('色环归位','SORT STACK'),tr('点起点，再点终点 · 只接同色','Tap source, then target · match top colors'));pill(`${level+1} / 5`,75,110);pill(`${moves} ↗`,225,110);pill(`${Math.ceil(90-elapsed)}s`,370,110);
  text(tr('同色装满一柱即可归位','Fill each pole with one color'),225,176,19,'#c5d2e8');for(let i=0;i<rods.length;i++){const p=rodPos(i);box(p.x-49,p.y-189,98,211,selected===i?'#435d7b':'#243b55',16);gradient(p.x-7,p.y-177,14,183,'#e6eff4','#637c95',6);gradient(p.x-47,p.y+5,94,15,'#a1b6c8','#4b657d',6);

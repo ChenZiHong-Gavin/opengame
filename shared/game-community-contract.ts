@@ -33,3 +33,70 @@ export function isValidCommunityItem(item: unknown): boolean {
     && (COMMUNITY_SOURCE_TYPE_IDS as readonly string[]).includes(item.sourceType as string)
     && text(item.gamePlatform) && text(item.region);
 }
+
+const isHttpsUrl = (value: unknown): value is string => typeof value === 'string' && /^https:\/\/\S+$/.test(value);
+const isStringArray = (value: unknown): value is string[] => Array.isArray(value) && value.every(entry => typeof entry === 'string');
+const isNullableCount = (value: unknown): boolean => value === undefined || value === null || (typeof value === 'number' && Number.isFinite(value));
+
+/**
+ * Strip malformed optional fields from a validated Community post so unexpected remote payloads never crash
+ * rendering or search indexing. Returns the original object untouched when every optional field already matches.
+ */
+export function sanitizeCommunityItem<T extends object>(item: T): T {
+  const record = item as Record<string, unknown>;
+  let copy: Record<string, unknown> | undefined;
+  const ensureCopy = () => (copy ??= { ...record });
+
+  if (record.images !== undefined) {
+    if (!Array.isArray(record.images)) {
+      delete ensureCopy().images;
+    } else if (!record.images.every(isHttpsUrl)) {
+      const valid = record.images.filter(isHttpsUrl);
+      if (valid.length > 0) ensureCopy().images = valid;
+      else delete ensureCopy().images;
+    }
+  }
+  if (record.keyPoints !== undefined && record.keyPoints !== null) {
+    if (!object(record.keyPoints) || !isStringArray(record.keyPoints.en) || !isStringArray(record.keyPoints['zh-CN'])) {
+      delete ensureCopy().keyPoints;
+    }
+  }
+  if (record.excerpt !== undefined && record.excerpt !== null) {
+    if (!object(record.excerpt) || typeof record.excerpt.text !== 'string' || typeof record.excerpt.lang !== 'string') {
+      delete ensureCopy().excerpt;
+    }
+  }
+  if (record.engagement !== undefined && record.engagement !== null) {
+    if (
+      !object(record.engagement)
+      || !isNullableCount(record.engagement.likes)
+      || !isNullableCount(record.engagement.views)
+      || !isNullableCount(record.engagement.comments)
+      || (record.engagement.readAt !== undefined && typeof record.engagement.readAt !== 'string')
+    ) {
+      delete ensureCopy().engagement;
+    }
+  }
+  if (record.tags !== undefined) {
+    if (!Array.isArray(record.tags)) {
+      delete ensureCopy().tags;
+    } else if (!record.tags.every(entry => typeof entry === 'string')) {
+      ensureCopy().tags = record.tags.filter((entry): entry is string => typeof entry === 'string');
+    }
+  }
+  for (const field of ['sourceAvatar', 'topicId', 'genre'] as const) {
+    if (record[field] !== undefined && record[field] !== null && typeof record[field] !== 'string') {
+      delete ensureCopy()[field];
+    }
+  }
+  if (record.addedAt !== undefined && typeof record.addedAt !== 'string') {
+    delete ensureCopy().addedAt;
+  }
+  if (record.presetLikes !== undefined && record.presetLikes !== null && (typeof record.presetLikes !== 'number' || !Number.isFinite(record.presetLikes))) {
+    delete ensureCopy().presetLikes;
+  }
+  if (record.presetReactions !== undefined && record.presetReactions !== null && !object(record.presetReactions)) {
+    delete ensureCopy().presetReactions;
+  }
+  return (copy ?? item) as T;
+}

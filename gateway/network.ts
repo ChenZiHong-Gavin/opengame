@@ -140,6 +140,7 @@ export function withErrorMeta<T extends Error>(error: T, meta: ErrorTelemetryMet
 }
 export type Fetcher = typeof fetch;
 const TRANSIENT_NETWORK_CODE = /^(?:ECONNRESET|ECONNREFUSED|ECONNABORTED|ETIMEDOUT|EPIPE|ENOTFOUND|EAI_AGAIN|ENETUNREACH|EHOSTUNREACH|ERR_SSL_(?:BAD_RECORD_MAC|DECRYPTION_FAILED_OR_BAD_RECORD_MAC|UNEXPECTED_EOF_WHILE_READING)|UND_ERR_(?:CONNECT_TIMEOUT|HEADERS_TIMEOUT|BODY_TIMEOUT|SOCKET|CLOSED|DESTROYED))/;
+const PRE_CONNECT_NETWORK_CODE = /^(?:UND_ERR_CONNECT_TIMEOUT|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|EHOSTUNREACH|ENETUNREACH)$/;
 const TRANSIENT_TLS_CODE = /^ERR_TLS_(?!CERT_)/;
 // Any non-transient TLS/SSL/cert/undici error code must NOT fall through to the generic `fetch failed`
 // message match (undici wraps every failed fetch as `TypeError('fetch failed', { cause })`).
@@ -170,6 +171,80 @@ function isTerminatedStreamMessage(message: unknown): boolean {
   const trimmed = message.trim();
   return /^terminated$/i.test(trimmed) || /\b(?:stream|connection|socket)\s+terminated\b/i.test(trimmed);
 }
+
+export function isPreConnectNetworkError(error: unknown): boolean {
+  const status = (error as { status?: number })?.status;
+  if (status !== undefined) return false;
+  const cause = (error as { cause?: { code?: unknown; name?: unknown; message?: unknown; cause?: { code?: unknown; name?: unknown; message?: unknown } } })?.cause;
+  const codes = [
+    (error as { code?: unknown })?.code,
+    cause?.code,
+    cause?.cause?.code,
+  ];
+  if (codes.some(code => typeof code === 'string' && PRE_CONNECT_NETWORK_CODE.test(code))) return true;
+  const names = [
+    (error as { name?: unknown })?.name,
+    cause?.name,
+    cause?.cause?.name,
+  ];
+  if (names.some(name => name === 'ConnectTimeoutError')) return true;
+  const messages = [(error as Error)?.message, cause?.message, cause?.cause?.message];
+  return messages.some(message => typeof message === 'string' && /connect timeout/i.test(message));
+}
+
+type UndiciUploadTransport = {
+  fetch: (input: unknown, init?: Record<string, unknown>) => Promise<unknown>;
+  Agent: new (options: { connectTimeout: number; keepAliveTimeout: number }) => { close?: () => Promise<void> };
+  EnvHttpProxyAgent: new (options: { connectTimeout: number; keepAliveTimeout: number }) => { close?: () => Promise<void> };
+};
+const MEDIA_UPLOAD_CONNECT_TIMEOUT_MS = 30_000;
+const MEDIA_UPLOAD_KEEP_ALIVE_MS = 4_000;
+let undiciUploadTransportPromise: Promise<UndiciUploadTransport | null> | undefined;
+let cachedUploadDispatcherKey: string | undefined;
+let cachedUploadDispatcher: { close?: () => Promise<void> } | undefined;
+
+function loadUndiciUploadTransport(): Promise<UndiciUploadTransport | null> {
+  if (!undiciUploadTransportPromise) {
+    undiciUploadTransportPromise = import('undici')
+      .then(mod => (typeof mod.fetch === 'function' && typeof mod.Agent === 'function' && typeof mod.EnvHttpProxyAgent === 'function'
+        ? mod as unknown as UndiciUploadTransport
+        : null))
+      .catch(() => null);
+  }
+  return undiciUploadTransportPromise;
+}
+
+function uploadProxySignature(): string {
+  return [
+    process.env.HTTPS_PROXY ?? '',
+    process.env.https_proxy ?? '',
+    process.env.HTTP_PROXY ?? '',
+    process.env.http_proxy ?? '',
+    process.env.NO_PROXY ?? '',
+    process.env.no_proxy ?? '',
+  ].join('\0');
+}
+
+/**
+ * Proxy-aware fetch with a 30s TCP/TLS connect timeout (Node's built-in global `fetch`
+ * defaults to undici's 10s `connectTimeout`, which frequently trips on high-latency or
+ * proxied networks during reference uploads and media submissions). Falls back to global
+ * `fetch` if `undici` is unavailable in the runtime.
+ */
+export const mediaUploadFetch: Fetcher = async (input, init) => {
+  const undici = await loadUndiciUploadTransport();
+  if (!undici) return fetch(input, init);
+  const sig = uploadProxySignature();
+  if (!cachedUploadDispatcher || cachedUploadDispatcherKey !== sig) {
+    const prev = cachedUploadDispatcher;
+    const hasProxy = Boolean(process.env.HTTPS_PROXY || process.env.https_proxy || process.env.HTTP_PROXY || process.env.http_proxy);
+    const options = { connectTimeout: MEDIA_UPLOAD_CONNECT_TIMEOUT_MS, keepAliveTimeout: MEDIA_UPLOAD_KEEP_ALIVE_MS };
+    cachedUploadDispatcher = hasProxy ? new undici.EnvHttpProxyAgent(options) : new undici.Agent(options);
+    cachedUploadDispatcherKey = sig;
+    void prev?.close?.().catch(() => {});
+  }
+  return await undici.fetch(input, { ...(init ?? {}), dispatcher: cachedUploadDispatcher }) as Response;
+};
 
 export function isTransientNetworkError(error: unknown): boolean {
   const status = (error as { status?: number })?.status;
@@ -442,7 +517,13 @@ export async function resolvePublicAddresses(
   return addresses;
 }
 
-export async function publicProviderFetch(raw: Parameters<Fetcher>[0], init: RequestInit = {}, idleTimeoutMs = 60_000, maxBytes = MAX_MEDIA_BYTES): Promise<Response> {
+export async function publicProviderFetch(
+  raw: Parameters<Fetcher>[0],
+  init: RequestInit = {},
+  idleTimeoutMs = 60_000,
+  maxBytes = MAX_MEDIA_BYTES,
+  onResponseHeaders?: (status: number) => void,
+): Promise<Response> {
   const url = new URL(String(raw)); providerOrigin(url.origin);
   const lookupSignal = init.signal ? AbortSignal.any([init.signal, AbortSignal.timeout(15_000)]) : AbortSignal.timeout(15_000);
   const addresses = await resolvePublicAddresses(url.hostname.replace(/^\[|\]$/g, ''), lookupSignal, 'Provider points to a non-public address');
@@ -452,6 +533,7 @@ export async function publicProviderFetch(raw: Parameters<Fetcher>[0], init: Req
         if ((options as { all?: boolean }).all) (done as Function)(null, addresses);
         else done(null, addresses[0].address, addresses[0].family);
       } }, res => {
+      onResponseHeaders?.(res.statusCode ?? 502);
       const chunks: Buffer[] = []; let size = 0;
       res.on('data', (chunk: Buffer) => { size += chunk.length; if (size > maxBytes) res.destroy(new Error(`Provider response exceeds ${maxBytes / 1024 / 1024} MB`)); else chunks.push(chunk); });
       res.on('error', reject);

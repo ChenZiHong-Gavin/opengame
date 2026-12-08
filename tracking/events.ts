@@ -182,7 +182,7 @@ const gameNews = { news_item_count: 'integer', news_item_id: 'slug', news_source
 const gameLeaderboard = { leaderboard_id: ['h5_playable', 'market_trends', 'trend_board', 'opportunities', 'monetize', 'new', 'social', 'origin_earn', 'hot', 'remix'], leaderboard_data: ['live', 'curated', 'mock'] } as const;
 const webPublishTargets = ['design', 'game', 'motion', 'html'] as const;
 /** Game publish wizard targets (studio/src/super-agent/gamePublish/platforms.ts GamePublishPlatformId). */
-export const gamePublishPlatforms = ['wechat', 'douyin-minigame', 'qq', 'taptap', 'xiaohongshu', 'douyin', 'itch', 'telegram', 'playable-ad'] as const;
+export const gamePublishPlatforms = ['wechat', 'douyin-minigame', 'qq', 'taptap', 'xiaohongshu', 'douyin', 'playgama', 'crazygames', 'itch', 'telegram', 'openpaas', 'playable-ad'] as const;
 const generationOffer = { offer_kind: ['sign_in', 'upgrade'], offer_visit_id: 'uuid' } as const;
 // A site campaign or login/upgrade touchpoint shown in the application chrome or studio surfaces.
 // hook_id identifies which product touchpoint triggered the flow; entry_id joins the click to sign-in, Pricing visit and payment.
@@ -191,7 +191,7 @@ export const entitlementHookIds = [
   'studio_generate', 'cloud_export', 'session_expired_401', 'header_pricing', 'bf_banner',
   'settings_subscription', 'studio_free_gate', 'model_picker_upgrade', 'studio_res_gate',
   'failure_card_topup', 'failure_card_concurrency', 'failure_card_tier_upgrade', 'failure_card_billing_attention', 'mcp_oauth',
-  'model_hub_signin', 'model_hub_upgrade', 'model_hub_bf_pill', 'explore_bf_hero',
+  'model_hub_signin', 'model_hub_upgrade', 'model_hub_bf_pill', 'explore_bf_hero', 'explore_bf_grid',
   'game_publish_signin', 'cloud_share_signin',
   'balance_gate_topup', 'concurrency_gate_upgrade',
   'game_publish_panel_signin', 'game_publish_unlisted_upgrade',
@@ -514,7 +514,7 @@ export const omEvents = {
       'share_from_guide', 'dismiss_share_guide',
       'open_skill_fallback', 'toggle_options', 'toggle_instruction', 'run_super_agent',
       'close_modal', 'check_balance',
-      'open_account', 'open_subscription', 'open_browser_signin', 'get_api_key', 'open_account_settings', 'connect_provider'],
+      'open_account', 'open_subscription', 'open_upgrade', 'open_browser_signin', 'get_api_key', 'open_account_settings', 'connect_provider'],
     // The chosen value of a control with a small fixed set of choices; never free text.
     option: ['on', 'off', 'light', 'dark', 'en', 'zh-CN', 'ja', 'ko', 'de', 'fr', 'ru', 'es', 'pt-BR', 'it', 'tr',
       'all', 'images', 'video', 'audio', 'fonts',

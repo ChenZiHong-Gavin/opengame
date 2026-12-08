@@ -65,7 +65,15 @@ export function setAdsStudioSeed(seed: Omit<AdsStudioSeed, 'createdAt'>): void {
   }
 }
 
+export function peekAdsStudioSeed(scenarioId: ScenarioId): AdsStudioSeed | null {
+  return readAdsStudioSeed(scenarioId, false);
+}
+
 export function consumeAdsStudioSeed(scenarioId: ScenarioId): AdsStudioSeed | null {
+  return readAdsStudioSeed(scenarioId, true);
+}
+
+function readAdsStudioSeed(scenarioId: ScenarioId, consume: boolean): AdsStudioSeed | null {
   let candidate = memorySeed;
   if (!candidate) {
     try {
@@ -87,12 +95,13 @@ export function consumeAdsStudioSeed(scenarioId: ScenarioId): AdsStudioSeed | nu
     return null;
   }
   if (Date.now() - candidate.createdAt > SEED_TTL_MS) {
-    clearAdsStudioSeed();
+    if (consume) clearAdsStudioSeed();
     return null;
   }
   if (candidate.targetScenarioId && candidate.targetScenarioId !== scenarioId) {
     return null;
   }
+  if (!consume) return candidate;
   lastConsumed = { scenarioId, seed: candidate, consumedAt: Date.now() };
   memorySeed = null;
   try {

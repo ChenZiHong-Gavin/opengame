@@ -1,7 +1,6 @@
 import '../../../packages/design-system/studio/mcp.css';
 import './assets.css';
 import './sceneDiscovery.css';
-import { WorkspaceBack } from './WorkspaceBack';
 import { StudioComingSoon } from './StudioComingSoon';
 import { studioComingSoon } from './creativeStudios';
 import { Button } from 'open-design-ui/button';
@@ -58,7 +57,7 @@ export function CreativeWorkspace({ destination, soundTab, skill, visit, onNavig
   }, [landingSceneId]);
   if (!destination) return null;
   const { scene, studio } = destination;
-  if (comingSoon && studio.surface === 'techniques') return <div className="om-assets-host om-creative-workspace"><WorkspaceBack fallback={onExplore} /><StudioComingSoon studio={studio} onExploreSkills={() => onCollection(studio, true)} /></div>;
+  if (comingSoon && studio.surface === 'techniques') return <div className="om-assets-host om-creative-workspace"><StudioComingSoon studio={studio} onExploreSkills={() => onCollection(studio, true)} /></div>;
   const isSoundStudio = studio.id === 'sound';
   const activeSoundTab: SoundTabId | undefined = isSoundStudio
     ? (destination.landing ? (scene.id === 'speech' ? 'speech' : 'music') : (soundTab ?? (scene.id === 'speech' ? 'speech' : 'music')))
@@ -122,11 +121,9 @@ export function CreativeWorkspace({ destination, soundTab, skill, visit, onNavig
   const heading = destination.landing ? scene.label : destination.mediaTab ? mediaLabels[scene.modality] : studio.title;
   return <div className="om-assets-host om-creative-workspace">
     {breadcrumb}
-    {destination.home ? (onBackToExplore ? <BackToExploreButton onClick={onBackToExplore} /> : !breadcrumb && <WorkspaceBack fallback={onExplore} />) : <>
+    {destination.home ? (onBackToExplore ? <BackToExploreButton onClick={onBackToExplore} /> : null) : <>
     <header className="om-studio-bar" data-sound-bar={showSoundBar || undefined} data-image-bar={showImageBar || undefined} data-video-bar={showVideoBar || undefined}>
-      {!showSoundBar && (onBackToExplore ? <BackToExploreButton onClick={onBackToExplore} />
-        : !breadcrumb && !destination.landing && studio.id === 'cinema' ? <WorkspaceBack inline fallback={onExplore} />
-        : !breadcrumb && studio.surface === 'techniques' && <WorkspaceBack inline onBack={() => reportCreativeClick('creative_studio', 'studio_bar', 'open_skills', destinationTarget(destination))} fallback={() => onCollection(studio)} />)}
+      {!showSoundBar && onBackToExplore && <BackToExploreButton onClick={onBackToExplore} />}
       <h1 className={hideHeading ? 'sr-only' : 'om-subtitle'}>
         {!hideHeading && <span className="om-studio-heading-icon" data-tone={destination.landing ? scene.modality : studioIconTone(studio)}><RemixIcon name={destination.landing ? scene.icon : studio.icon} size={18} /></span>}
         {t(heading)}

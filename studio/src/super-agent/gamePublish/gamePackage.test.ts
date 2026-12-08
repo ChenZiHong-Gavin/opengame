@@ -8,6 +8,7 @@ import {
   buildPlayable,
   buildPlayablePackage,
   findUnresolvedStudioUrls,
+  inspectOpenPaaSMainJs,
   loadGameDirectory,
   loadGameExport,
   loadGameHtml,
@@ -350,7 +351,7 @@ describe('gamePackage', () => {
     expect(fixture.reads).not.toContain('client.js');
   });
 
-  it.each(['itch', 'douyin', 'xiaohongshu'] as const)('preserves the %s directory ZIP path and original module imports', async target => {
+  it.each(['itch', 'douyin'] as const)('preserves the %s directory ZIP path and original module imports', async target => {
     const fixture = moduleFixture();
     fixture.files['client.js'] = fixture.files['client.js?v=1'];
     delete fixture.files['client.js?v=1'];
@@ -364,6 +365,272 @@ describe('gamePackage', () => {
     expect(entries.get('client.js')!.text).toBe(fixture.files['client.js']);
     expect(entries.get('logic.js')!.text).toBe(fixture.files['logic.js']);
     expect([...entries.keys()].some(name => /^module-\d+/.test(name))).toBe(false);
+  });
+
+  it('requests ?bundle=es2017 and enforces Xiaohongshu AST, CSP, Chrome 61 RegExp, extension whitelist, and text budget checks', async () => {
+    const seenUrls: string[] = [];
+    const badZip = zipStore([
+      {
+        name: 'index.html',
+        data: '<!DOCTYPE html><html><head><meta property="og:image" content="https://cdn.example.com/og.png"></head><body><button onclick="go()">Go</button><script src="./main.js"></script></body></html>',
+      },
+      {
+        name: 'main.js',
+        data: 'const re = /(?<=a)b/; const x = eval("1+1"); fetch("https://api.example.com/x");',
+      },
+      {
+        name: 'sfx.wav',
+        data: new Uint8Array([82, 73, 70, 70]),
+      },
+    ]);
+    const fetcher: typeof fetch = async input => {
+      const url = String(input);
+      seenUrls.push(url);
+      if (url.endsWith('/export?bundle=es2017')) {
+        return new Response(badZip, { headers: { 'content-type': 'application/zip' } });
+      }
+      if (url.endsWith('/files')) {
+        return new Response(JSON.stringify({ files: [{ path: 'index.html' }, { path: 'main.js' }, { path: 'sfx.wav' }] }));
+      }
+      return new Response('', { status: 404 });
+    };
+    const pkg = await buildPlatformPackage('xhs-bad', 'xiaohongshu', 'demo', fetcher);
+    expect(seenUrls).toContain('/motion-api/games/xhs-bad/export?bundle=es2017');
+    expect(pkg.checks.find(c => c.label === 'ES2017')?.tone).toBe('fail');
+    expect(pkg.checks.find(c => c.label === 'Inline event handlers')?.tone).toBe('fail');
+    expect(pkg.checks.find(c => c.label === 'Dynamic code')?.tone).toBe('fail');
+    expect(pkg.checks.find(c => c.label === 'Unsupported files')).toMatchObject({
+      tone: 'fail',
+      vars: { files: 'sfx.wav' },
+    });
+    expect(pkg.checks.find(c => c.label === 'External resources')).toMatchObject({
+      tone: 'fail',
+      vars: { hosts: expect.stringContaining('cdn.example.com') },
+    });
+    expect(pkg.checks.find(c => c.label === 'External resources')?.vars?.hosts).toContain('api.example.com');
+  });
+
+  it('detects every Xiaohongshu remote resource form across HTML, CSS, JS, SVG, and JSON without false positives', async () => {
+    const buildXhsFromFiles = async (files: Array<{ name: string; data: string }>) => {
+      const archive = zipStore(files);
+      const fetcher: typeof fetch = async input => {
+        const url = String(input);
+        if (url.endsWith('/export?bundle=es2017')) {
+          return new Response(archive, { headers: { 'content-type': 'application/zip' } });
+        }
+        if (url.endsWith('/files')) {
+          return new Response(JSON.stringify({ files: files.map(f => ({ path: f.name })) }));
+        }
+        return new Response('', { status: 404 });
+      };
+      return buildPlatformPackage('xhs-ext', 'xiaohongshu', 'demo', fetcher);
+    };
+
+    // 1. Protocol-relative URLs in HTML src/href and CSS url()/@import
+    const protoRelPkg = await buildXhsFromFiles([
+      {
+        name: 'index.html',
+        data: '<!DOCTYPE html><html><head><link rel="stylesheet" href="./style.css"><link rel="icon" href="//icon.example.com/f.ico"></head><body><img src="//img.example.com/a.png"><script src="./app.js"></script></body></html>',
+      },
+      {
+        name: 'style.css',
+        data: '@import "//fonts.example.com/f.css"; .hero { background: url(//bg.example.com/bg.png); }',
+      },
+      { name: 'app.js', data: 'window.ok = true;' },
+    ]);
+    const protoHosts = String(protoRelPkg.checks.find(c => c.label === 'External resources')?.vars?.hosts ?? '');
+    expect(protoRelPkg.checks.find(c => c.label === 'External resources')?.tone).toBe('fail');
+    for (const host of ['icon.example.com', 'img.example.com', 'fonts.example.com', 'bg.example.com']) {
+      expect(protoHosts).toContain(host);
+    }
+
+    // 2. HTML srcset, poster, and data attributes
+    const htmlAttrsPkg = await buildXhsFromFiles([
+      {
+        name: 'index.html',
+        data: [
+          '<!DOCTYPE html><html><body>',
+          '<img srcset="https://srcset-a.example.com/1x.png 1x, //srcset-b.example.com/2x.png 2x">',
+          '<video poster="https://poster.example.com/cover.jpg"></video>',
+          '<object data="//object.example.com/widget.svg"></object>',
+          '<script src="./app.js"></script>',
+          '</body></html>',
+        ].join(''),
+      },
+      { name: 'app.js', data: 'window.ok = true;' },
+    ]);
+    const attrHosts = String(htmlAttrsPkg.checks.find(c => c.label === 'External resources')?.vars?.hosts ?? '');
+    expect(htmlAttrsPkg.checks.find(c => c.label === 'External resources')?.tone).toBe('fail');
+    for (const host of ['srcset-a.example.com', 'srcset-b.example.com', 'poster.example.com', 'object.example.com']) {
+      expect(attrHosts).toContain(host);
+    }
+
+    // 3. JS network APIs (string + template literals): fetch, WebSocket, XMLHttpRequest.open, EventSource, sendBeacon, new URL
+    const jsApisPkg = await buildXhsFromFiles([
+      {
+        name: 'index.html',
+        data: '<!DOCTYPE html><html><body><script src="./app.js"></script></body></html>',
+      },
+      {
+        name: 'app.js',
+        data: [
+          'var id = 7;',
+          'fetch(`https://fetch-tpl.example.com/items/${id}`);',
+          'fetch(`//fetch-rel.example.com/${id}`);',
+          'new WebSocket(`wss://ws-tpl.example.com/${id}`);',
+          'var xhr = new XMLHttpRequest();',
+          'xhr.open("GET", "https://xhr-str.example.com/a");',
+          'xhr.open("POST", `//xhr-tpl.example.com/${id}`);',
+          'new EventSource(`https://sse-tpl.example.com/${id}`);',
+          'navigator.sendBeacon(`//beacon-tpl.example.com/${id}`, "ok");',
+          'sendBeacon("https://beacon-str.example.com/ping", "ok");',
+          'new URL("https://url-str.example.com/x.png", document.baseURI);',
+          'new URL("//url-rel.example.com/y.png", document.baseURI);',
+        ].join('\n'),
+      },
+    ]);
+    const jsHosts = String(jsApisPkg.checks.find(c => c.label === 'External resources')?.vars?.hosts ?? '');
+    expect(jsApisPkg.checks.find(c => c.label === 'External resources')?.tone).toBe('fail');
+    for (const host of [
+      'fetch-tpl.example.com',
+      'fetch-rel.example.com',
+      'ws-tpl.example.com',
+      'xhr-str.example.com',
+      'xhr-tpl.example.com',
+      'sse-tpl.example.com',
+      'beacon-tpl.example.com',
+      'beacon-str.example.com',
+      'url-str.example.com',
+      'url-rel.example.com',
+    ]) {
+      expect(jsHosts).toContain(host);
+    }
+
+    // 4. Remote URLs inside allowed .svg and .json files
+    const svgJsonPkg = await buildXhsFromFiles([
+      {
+        name: 'index.html',
+        data: '<!DOCTYPE html><html><body><img src="./icon.svg"><script src="./app.js"></script></body></html>',
+      },
+      { name: 'app.js', data: 'window.ok = true;' },
+      {
+        name: 'icon.svg',
+        data: '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"><image xlink:href="https://svg-xlink.example.com/a.png"/><image href="//svg-href.example.com/b.png"/><rect fill="url(https://svg-url.example.com/p.svg#g)"/></svg>',
+      },
+      {
+        name: 'config.json',
+        data: JSON.stringify({
+          cdn: 'https://json-https.example.com/a.png',
+          legacy: 'http://json-http.example.com/b.png',
+          proto: '//json-rel.example.com/c.png',
+        }),
+      },
+    ]);
+    const svgJsonHosts = String(svgJsonPkg.checks.find(c => c.label === 'External resources')?.vars?.hosts ?? '');
+    expect(svgJsonPkg.checks.find(c => c.label === 'External resources')?.tone).toBe('fail');
+    for (const host of [
+      'svg-xlink.example.com',
+      'svg-href.example.com',
+      'svg-url.example.com',
+      'json-https.example.com',
+      'json-http.example.com',
+      'json-rel.example.com',
+    ]) {
+      expect(svgJsonHosts).toContain(host);
+    }
+    expect(svgJsonHosts).not.toContain('www.w3.org');
+
+    // 5. Positive test: standard SVG XML namespaces, HTML/CSS/JS comments, and plain non-URL text must NOT false-fail
+    const cleanPkg = await buildXhsFromFiles([
+      {
+        name: 'index.html',
+        data: [
+          '<!DOCTYPE html><html><head><link rel="stylesheet" href="./style.css"></head><body>',
+          '<!-- <img src="https://commented.example.com/x.png"><video poster="//commented2.example.com/p.jpg"></video> -->',
+          '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" xml:lang="en"><circle cx="8" cy="8" r="6"/></svg>',
+          '<img src="./icon.svg">',
+          '<script src="./app.js"></script>',
+          '</body></html>',
+        ].join('\n'),
+      },
+      {
+        name: 'style.css',
+        data: '/* @import "//commented-css.example.com/f.css"; background: url(https://commented-css.example.com/bg.png); */ body { margin: 0; }',
+      },
+      {
+        name: 'icon.svg',
+        data: '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"><!-- <image href="https://commented-svg.example.com/x.png"/> --><rect width="16" height="16"/></svg>',
+      },
+      {
+        name: 'config.json',
+        data: JSON.stringify({
+          nsSvg: 'http://www.w3.org/2000/svg',
+          nsXlink: 'http://www.w3.org/1999/xlink',
+          nsXml: 'http://www.w3.org/XML/1998/namespace',
+          note: 'Tap to jump // combo x2',
+          local: './icon.svg',
+        }),
+      },
+      {
+        name: 'app.js',
+        data: [
+          '// fetch("https://commented-js.example.com/api")',
+          '/* xhr.open("GET", "//commented-js2.example.com/api") */',
+          'var docs = "See https://docs.example.com for rules";',
+          'var dataUrl = new URL("data:text/plain,hi", document.baseURI);',
+          'window.ok = Boolean(docs && dataUrl);',
+        ].join('\n'),
+      },
+    ]);
+    expect(cleanPkg.checks.filter(c => c.tone === 'fail')).toEqual([]);
+    expect(cleanPkg.checks.find(c => c.label === 'External resources')).toMatchObject({ tone: 'ok', value: 'None' });
+  });
+
+  it('ignores commented-out HTML and CSS references in Xiaohongshu missing-file checks', async () => {
+    const buildWithHtml = async (html: string, extraCss = '') => {
+      const files = [
+        { name: 'index.html', data: html },
+        { name: 'app.js', data: 'window.ready = true;' },
+        ...(extraCss ? [{ name: 'style.css', data: extraCss }] : []),
+      ];
+      const archive = zipStore(files);
+      const fetcher: typeof fetch = async input => {
+        const url = String(input);
+        if (url.endsWith('/export?bundle=es2017')) {
+          return new Response(archive, { headers: { 'content-type': 'application/zip' } });
+        }
+        if (url.endsWith('/files')) {
+          return new Response(JSON.stringify({ files: files.map(f => ({ path: f.name })) }));
+        }
+        return new Response('', { status: 404 });
+      };
+      return buildPlatformPackage('xhs-comment-refs', 'xiaohongshu', 'demo', fetcher);
+    };
+
+    const commentedPkg = await buildWithHtml(
+      [
+        '<!DOCTYPE html><html><head>',
+        '<!-- <link rel="stylesheet" href="./removed.css"> -->',
+        '<link rel="stylesheet" href="./style.css">',
+        '<style>/* background: url(./removed-inline.png); */</style>',
+        '</head><body>',
+        '<!-- <img src="./removed.png"> -->',
+        '<!-- <script src="./old.js"></script> -->',
+        '<script src="./app.js"></script>',
+        '</body></html>',
+      ].join('\n'),
+      '/* background: url(./removed-css.png); */ body { margin: 0; }',
+    );
+    expect(commentedPkg.checks.find(c => c.label === 'Local files')?.tone).toBe('ok');
+    expect(commentedPkg.checks.filter(c => c.tone === 'fail')).toEqual([]);
+
+    const realMissingPkg = await buildWithHtml(
+      '<!DOCTYPE html><html><body><!-- <img src="./removed.png"> --><img src="./actually-missing.png"><script src="./app.js"></script></body></html>',
+    );
+    expect(realMissingPkg.checks.find(c => c.label === 'Local files')).toMatchObject({
+      tone: 'fail',
+      vars: { count: 1, files: 'actually-missing.png' },
+    });
   });
 
   it('keeps resource inlining in classic scripts, styles and JSON script data', async () => {
@@ -778,5 +1045,473 @@ describe('gamePackage', () => {
       tone: 'fail',
       vars: { count: 1, files: '/motion-api/assets/missing1/versions/v1/media' },
     });
+  });
+
+  it('inspects SUD OpenPaaS Runtime 3 main.js with Acorn AST rules', () => {
+    expect(inspectOpenPaaSMainJs(`require('./openpaas-ads-bridge.js'); const c = sud.createCanvas();`)).toEqual({
+      validSyntax: true,
+      hasEsmSyntax: false,
+      loadsBridge: true,
+      usesSudApi: true,
+    });
+    expect(inspectOpenPaaSMainJs(`(function () { require('./openpaas-ads-bridge'); function boot() { globalThis.sud?.onTouchStart(() => {}); } boot(); })();`)).toEqual({
+      validSyntax: true,
+      hasEsmSyntax: false,
+      loadsBridge: true,
+      usesSudApi: true,
+    });
+    expect(inspectOpenPaaSMainJs(`require('./openpaas-ads-bridge.js'); GameGlobal.sud.createCanvas();`).usesSudApi).toBe(true);
+    // Comments, strings, property calls, and uncalled helper functions do not satisfy eager bridge loading.
+    expect(inspectOpenPaaSMainJs(`// require('./openpaas-ads-bridge.js')\nconst s = "require('./openpaas-ads-bridge.js')";\nobj.require('./openpaas-ads-bridge.js');\nfunction unused() { require('./openpaas-ads-bridge.js'); }\nsud.createCanvas();`).loadsBridge).toBe(false);
+    // Rejects conditional bridge requires, canvas creation before bridge, dead code after return, and dynamic import().
+    expect(inspectOpenPaaSMainJs(`if (false) require('./openpaas-ads-bridge.js'); sud.createCanvas();`).loadsBridge).toBe(false);
+    expect(inspectOpenPaaSMainJs(`globalThis.flag && require('./openpaas-ads-bridge.js'); sud.createCanvas();`).loadsBridge).toBe(false);
+    expect(inspectOpenPaaSMainJs(`sud.createCanvas(); require('./openpaas-ads-bridge.js');`).loadsBridge).toBe(false);
+    expect(inspectOpenPaaSMainJs(`return; require('./openpaas-ads-bridge.js'); sud.createCanvas();`).loadsBridge).toBe(false);
+    expect(inspectOpenPaaSMainJs(`globalThis.fn?.(require('./openpaas-ads-bridge.js')); sud.createCanvas();`).loadsBridge).toBe(false);
+    expect(inspectOpenPaaSMainJs(`globalThis.a?.b.c(require('./openpaas-ads-bridge.js')); sud.createCanvas();`).loadsBridge).toBe(false);
+    expect(inspectOpenPaaSMainJs(`sud?.createCanvas(); require('./openpaas-ads-bridge.js');`).loadsBridge).toBe(false);
+    expect(inspectOpenPaaSMainJs(`if (globalThis.sud) sud.createCanvas(); require('./openpaas-ads-bridge.js');`).loadsBridge).toBe(false);
+    expect(inspectOpenPaaSMainJs(`globalThis.sud && sud.createCanvas(); require('./openpaas-ads-bridge.js');`).loadsBridge).toBe(false);
+    expect(inspectOpenPaaSMainJs(`globalThis.sud ? sud.createCanvas() : null; require('./openpaas-ads-bridge.js');`).loadsBridge).toBe(false);
+    expect(inspectOpenPaaSMainJs(`try { boot(); } catch (e) { sud.createCanvas(); } require('./openpaas-ads-bridge.js');`).loadsBridge).toBe(false);
+    expect(inspectOpenPaaSMainJs(`globalThis.fn?.(sud.createCanvas()); require('./openpaas-ads-bridge.js');`).loadsBridge).toBe(false);
+    // Uncalled helper declarations inside conditional branches before the bridge remain allowed.
+    expect(inspectOpenPaaSMainJs(`if (globalThis.sud) { function make() { sud.createCanvas(); } } require('./openpaas-ads-bridge.js');`).loadsBridge).toBe(true);
+    expect(inspectOpenPaaSMainJs(`require('./openpaas-ads-bridge.js')?.init(); sud.createCanvas();`).loadsBridge).toBe(true);
+    expect(inspectOpenPaaSMainJs(`require('./openpaas-ads-bridge.js'); import('./lazy.js'); sud.createCanvas();`)).toMatchObject({
+      validSyntax: true,
+      hasEsmSyntax: true,
+      loadsBridge: false,
+    });
+    // Rejects ES module import/export syntax while tolerating syntax errors cleanly.
+    expect(inspectOpenPaaSMainJs(`import x from './x.js'; sud.createCanvas();`)).toMatchObject({
+      validSyntax: true,
+      hasEsmSyntax: true,
+      loadsBridge: false,
+    });
+    expect(inspectOpenPaaSMainJs(`function broken( {`)).toMatchObject({
+      validSyntax: false,
+      hasEsmSyntax: false,
+      loadsBridge: false,
+    });
+  });
+
+  it('fails the Runtime 3 entry check for a plain browser H5 game (even with a module main.js) so silent auto-adapt runs', async () => {
+    const disk: Record<string, string> = {
+      'index.html': '<!DOCTYPE html><html><head><title>OpenPaaS Game</title></head><body><script type="module" src="./main.js"></script></body></html>',
+      'main.js': 'window.OpenDesignGameSDK?.ads?.showRewarded("revive");',
+    };
+    const fetchMock: typeof fetch = async input => {
+      const url = String(input);
+      if (url.endsWith('/motion-api/games/g-op')) {
+        return new Response(JSON.stringify({
+          id: 'g-op',
+          ads: {
+            placements: [
+              { id: 'revive', kind: 'rewarded', label: 'Revive' },
+              { id: 'stage_clear', kind: 'interstitial', label: 'Stage clear', minIntervalSec: 30 },
+            ],
+          },
+        }));
+      }
+      if (url.endsWith('/export')) return new Response('', { status: 404 });
+      if (url.endsWith('/files')) return new Response(JSON.stringify({ files: [{ path: 'index.html' }, { path: 'main.js' }] }));
+      const rel = decodeURIComponent(url.split('/play/')[1] ?? '');
+      return rel in disk ? new Response(disk[rel]) : new Response('', { status: 404 });
+    };
+
+    const pkg = await buildPlatformPackage('g-op', 'openpaas', 'star-dodge', fetchMock, {
+      orientation: 'portrait',
+      openpaasUnits: {
+        defaultRewardedUnitId: 'adunit-sud-revive-01',
+        defaultInterstitialUnitId: 'adunit-sud-int-02',
+      },
+    });
+    expect(pkg.fileName).toBe('star-dodge-openpaas.zip');
+    expect(pkg.checks.find(check => check.label === 'OpenPaaS Ads bridge')?.tone).toBe('ok');
+    expect(pkg.checks.find(check => check.label === 'Runtime 3 entry')).toMatchObject({
+      tone: 'fail',
+      value: 'Missing openpaas-minigame/main.js (Runtime 3 entry)',
+    });
+    expect(pkg.checks.find(check => check.label === 'OpenPaaS ad units')).toMatchObject({
+      tone: 'ok',
+      vars: { count: 2 },
+    });
+  });
+
+  it('flattens a verified openpaas-minigame/ port to zip root, injects fresh bridge and adUnitIds, and excludes test/HTML artifacts', async () => {
+    const disk: Record<string, string> = {
+      'index.html': '<!DOCTYPE html><html><head><title>Web</title></head><body><canvas></canvas></body></html>',
+      'openpaas-minigame/main.js': "require('./openpaas-ads-bridge.js');\nconst core = require('./game-core.js');\ncore.boot();\n",
+      'openpaas-minigame/game-core.js': 'exports.boot = function () { const canvas = sud.createCanvas(); return canvas; };',
+      'openpaas-minigame/openpaas-ads-bridge.js': '// stale stub should be overwritten',
+      'openpaas-minigame/index.html': '<!DOCTYPE html><title>stray html</title>',
+      'openpaas-minigame/mock-sud-test.js': 'console.log("ok");',
+      'openpaas-minigame/port-report.json': JSON.stringify({ smokeTest: 'passed', output: 'ok' }),
+      'openpaas-minigame/images/hero.png': 'PNGDATA',
+    };
+    const fetchMock: typeof fetch = async input => {
+      const url = String(input);
+      if (url.endsWith('/motion-api/games/g-op-port')) {
+        return new Response(JSON.stringify({
+          id: 'g-op-port',
+          ads: {
+            placements: [
+              { id: 'revive', kind: 'rewarded', label: 'Revive' },
+              { id: 'stage_clear', kind: 'interstitial', label: 'Stage clear', minIntervalSec: 30 },
+            ],
+          },
+        }));
+      }
+      if (url.endsWith('/export')) return new Response('', { status: 404 });
+      if (url.endsWith('/files')) return new Response(JSON.stringify({ files: Object.keys(disk).map(path => ({ path })) }));
+      const rel = decodeURIComponent(url.split('/play/')[1] ?? '');
+      return rel in disk ? new Response(disk[rel]) : new Response('', { status: 404 });
+    };
+
+    const pkg = await buildPlatformPackage('g-op-port', 'openpaas', 'star-dodge', fetchMock, {
+      orientation: 'portrait',
+      openpaasUnits: {
+        defaultRewardedUnitId: 'adunit-sud-revive-99',
+        defaultInterstitialUnitId: 'adunit-sud-int-88',
+      },
+    });
+    expect(pkg.checks.some(check => check.tone === 'fail')).toBe(false);
+    expect(pkg.checks.find(check => check.label === 'Entry')?.value).toBe('main.js at the root of the zip (Runtime 3)');
+    expect(pkg.checks.find(check => check.label === 'Runtime 3 entry')).toMatchObject({
+      tone: 'ok',
+      value: 'Verified openpaas-minigame/main.js passed smoke test (ready for PinK import)',
+    });
+
+    const entries = await unzipArchive(new Uint8Array(await pkg.blob.arrayBuffer()));
+    const decoder = new TextDecoder('utf-8');
+    expect(entries.has('main.js')).toBe(true);
+    expect(entries.has('game-core.js')).toBe(true);
+    expect(entries.has('images/hero.png')).toBe(true);
+    expect(entries.has('openpaas-ads-bridge.js')).toBe(true);
+    expect(entries.has('publish/ads-config.json')).toBe(true);
+    expect(entries.has('mock-sud-test.js')).toBe(false);
+    expect(entries.has('port-report.json')).toBe(false);
+    expect(entries.has('index.html')).toBe(false);
+    const bridgeCode = decoder.decode(entries.get('openpaas-ads-bridge.js')!);
+    expect(bridgeCode).not.toContain('stale stub');
+    expect(bridgeCode).toContain('OpenDesignGameSDK');
+    expect(bridgeCode).toContain('OpenGameSDK');
+    expect(bridgeCode).toContain('GameBridge');
+    expect(bridgeCode).toContain('OpenGamePlaygama');
+    expect(() => parse(bridgeCode, { ecmaVersion: 5, sourceType: 'script' })).not.toThrow();
+    expect(JSON.parse(decoder.decode(entries.get('publish/ads-config.json')!))).toMatchObject({
+      provider: 'openpaas',
+      units: {
+        revive: 'adunit-sud-revive-99',
+        stage_clear: 'adunit-sud-int-88',
+      },
+    });
+
+    // Non-OpenPaaS targets exclude openpaas-minigame/ completely.
+    for (const otherTarget of ['itch', 'playgama'] as const) {
+      const otherPkg = await buildPlatformPackage('g-op-port', otherTarget, 'star-dodge', fetchMock);
+      const otherEntries = await unzipArchive(new Uint8Array(await otherPkg.blob.arrayBuffer()));
+      expect(otherEntries.has('index.html')).toBe(true);
+      expect([...otherEntries.keys()].some(name => name.startsWith('openpaas-minigame/'))).toBe(false);
+    }
+  });
+
+  it('reports specific failure diagnostics for an incomplete openpaas-minigame/ port', async () => {
+    const makeFetch = (disk: Record<string, string>): typeof fetch => async input => {
+      const url = String(input);
+      if (url.endsWith('/motion-api/games/g-bad')) return new Response(JSON.stringify({ id: 'g-bad' }));
+      if (url.endsWith('/files')) return new Response(JSON.stringify({ files: Object.keys(disk).map(path => ({ path })) }));
+      const rel = decodeURIComponent(url.split('/play/')[1] ?? '');
+      return rel in disk ? new Response(disk[rel]) : new Response('', { status: 404 });
+    };
+
+    const unverified = await buildPlatformPackage('g-bad', 'openpaas', 'demo', makeFetch({
+      'openpaas-minigame/main.js': "require('./openpaas-ads-bridge.js'); sud.createCanvas();",
+      'openpaas-minigame/port-report.json': JSON.stringify({ smokeTest: 'failed' }),
+    }));
+    expect(unverified.checks.find(check => check.label === 'Runtime 3 entry')).toMatchObject({
+      tone: 'fail',
+      value: 'Runtime 3 smoke test has not passed yet',
+    });
+    expect(unverified.checks.find(check => check.label === 'OpenPaaS Ads bridge')?.tone).toBe('ok');
+
+    const esm = await buildPlatformPackage('g-bad', 'openpaas', 'demo', makeFetch({
+      'openpaas-minigame/main.js': "import './openpaas-ads-bridge.js'; sud.createCanvas();",
+      'openpaas-minigame/port-report.json': JSON.stringify({ smokeTest: 'passed' }),
+    }));
+    expect(esm.checks.find(check => check.label === 'Runtime 3 entry')).toMatchObject({
+      tone: 'fail',
+      value: 'openpaas-minigame/main.js uses ES module import/export syntax unsupported by Runtime 3',
+    });
+
+    const syntaxErr = await buildPlatformPackage('g-bad', 'openpaas', 'demo', makeFetch({
+      'openpaas-minigame/main.js': 'function broken( {',
+      'openpaas-minigame/port-report.json': JSON.stringify({ smokeTest: 'passed' }),
+    }));
+    expect(syntaxErr.checks.find(check => check.label === 'Runtime 3 entry')).toMatchObject({
+      tone: 'fail',
+      value: 'openpaas-minigame/main.js has a JavaScript syntax error',
+    });
+
+    const missingBridge = await buildPlatformPackage('g-bad', 'openpaas', 'demo', makeFetch({
+      'openpaas-minigame/main.js': 'sud.createCanvas();',
+      'openpaas-minigame/port-report.json': JSON.stringify({ smokeTest: 'passed' }),
+    }));
+    expect(missingBridge.checks.find(check => check.label === 'Runtime 3 entry')).toMatchObject({
+      tone: 'fail',
+      value: 'openpaas-minigame/main.js does not require openpaas-ads-bridge.js',
+    });
+
+    const missingSud = await buildPlatformPackage('g-bad', 'openpaas', 'demo', makeFetch({
+      'openpaas-minigame/main.js': "require('./openpaas-ads-bridge.js'); console.log('noop');",
+      'openpaas-minigame/port-report.json': JSON.stringify({ smokeTest: 'passed' }),
+    }));
+    expect(missingSud.checks.find(check => check.label === 'Runtime 3 entry')).toMatchObject({
+      tone: 'fail',
+      value: 'openpaas-minigame/ does not bind SUD Runtime 3 APIs (sud.*)',
+    });
+
+    // Missing or stripped relative require() fails Local files and refuses ready-port status.
+    const missingDep = await buildPlatformPackage('g-bad', 'openpaas', 'demo', makeFetch({
+      'openpaas-minigame/main.js': "require('./openpaas-ads-bridge.js'); require('./removed.js'); require('./mock-sud-test.js'); sud.createCanvas();",
+      'openpaas-minigame/mock-sud-test.js': 'console.log("mock");',
+      'openpaas-minigame/port-report.json': JSON.stringify({ smokeTest: 'passed' }),
+    }));
+    expect(missingDep.checks.find(check => check.label === 'Local files')?.tone).toBe('fail');
+    expect(missingDep.checks.find(check => check.label === 'Runtime 3 entry')).toMatchObject({
+      tone: 'fail',
+      value: 'Runtime 3 smoke test has not passed yet',
+    });
+
+    // Stale port-report.json file sizes fail with smoke-unverified.
+    const staleReport = await buildPlatformPackage('g-bad', 'openpaas', 'demo', makeFetch({
+      'openpaas-minigame/main.js': "require('./openpaas-ads-bridge.js'); sud.createCanvas();",
+      'openpaas-minigame/port-report.json': JSON.stringify({
+        smokeTest: 'passed',
+        files: [{ path: 'main.js', bytes: 9999 }],
+      }),
+    }));
+    expect(staleReport.checks.find(check => check.label === 'Runtime 3 entry')).toMatchObject({
+      tone: 'fail',
+      value: 'Runtime 3 smoke test has not passed yet',
+    });
+
+    // Dynamic import() inside a required port helper is caught as ESM syntax.
+    const nestedEsm = await buildPlatformPackage('g-bad', 'openpaas', 'demo', makeFetch({
+      'openpaas-minigame/main.js': "require('./openpaas-ads-bridge.js'); require('./helper'); sud.createCanvas();",
+      'openpaas-minigame/helper.js': "exports.load = function () { return import('./x.js'); };",
+      'openpaas-minigame/port-report.json': JSON.stringify({ smokeTest: 'passed' }),
+    }));
+    expect(nestedEsm.checks.find(check => check.label === 'Runtime 3 entry')).toMatchObject({
+      tone: 'fail',
+      value: 'openpaas-minigame/main.js uses ES module import/export syntax unsupported by Runtime 3',
+    });
+
+    // External URLs in port JS entries are reported even when an extra file uses dynamic import().
+    const remotePort = await buildPlatformPackage('g-bad', 'openpaas', 'demo', makeFetch({
+      'openpaas-minigame/main.js': "require('./openpaas-ads-bridge.js'); sud.createCanvas();",
+      'openpaas-minigame/extra.js': "const u = 'https://cdn.example.com/tex.png'; exports.load = () => import('./lazy.js');",
+      'openpaas-minigame/port-report.json': JSON.stringify({ smokeTest: 'passed' }),
+    }));
+    expect(remotePort.checks.find(check => check.label === 'External resources')).toMatchObject({
+      tone: 'fail',
+      vars: { hosts: 'cdn.example.com' },
+    });
+
+    // Module eagerly required before openpaas-ads-bridge.js calling createCanvas() fails bridge-order check.
+    const lateBridge = await buildPlatformPackage('g-bad', 'openpaas', 'demo', makeFetch({
+      'openpaas-minigame/main.js': "require('./boot.js'); require('./openpaas-ads-bridge.js');",
+      'openpaas-minigame/boot.js': 'sud.createCanvas();',
+      'openpaas-minigame/port-report.json': JSON.stringify({ smokeTest: 'passed' }),
+    }));
+    expect(lateBridge.checks.find(check => check.label === 'Runtime 3 entry')).toMatchObject({
+      tone: 'fail',
+      value: 'openpaas-minigame/main.js does not require openpaas-ads-bridge.js',
+    });
+
+    // Definitions-only helper module required before the bridge (no eager createCanvas call) is allowed.
+    const helperBeforeBridge = await buildPlatformPackage('g-bad', 'openpaas', 'demo', makeFetch({
+      'openpaas-minigame/main.js': "const boot = require('./boot.js'); require('./openpaas-ads-bridge.js'); boot.make();",
+      'openpaas-minigame/boot.js': 'exports.make = function () { return sud.createCanvas(); };',
+      'openpaas-minigame/port-report.json': JSON.stringify({ smokeTest: 'passed' }),
+    }));
+    expect(helperBeforeBridge.checks.find(check => check.label === 'Runtime 3 entry')).toMatchObject({
+      tone: 'ok',
+      value: 'Verified openpaas-minigame/main.js passed smoke test (ready for PinK import)',
+    });
+
+    // Conditional createCanvas() or conditional pre-bridge require() before the bridge fails bridge-order check.
+    const conditionalLateBridge = await buildPlatformPackage('g-bad', 'openpaas', 'demo', makeFetch({
+      'openpaas-minigame/main.js': "if (globalThis.sud) require('./boot.js'); require('./openpaas-ads-bridge.js');",
+      'openpaas-minigame/boot.js': 'if (globalThis.sud) sud.createCanvas();',
+      'openpaas-minigame/port-report.json': JSON.stringify({ smokeTest: 'passed' }),
+    }));
+    expect(conditionalLateBridge.checks.find(check => check.label === 'Runtime 3 entry')).toMatchObject({
+      tone: 'fail',
+      value: 'openpaas-minigame/main.js does not require openpaas-ads-bridge.js',
+    });
+
+    // Extensionless required module (`boot`) is parsed for dynamic import() and transitive requires.
+    const extlessEsm = await buildPlatformPackage('g-bad', 'openpaas', 'demo', makeFetch({
+      'openpaas-minigame/main.js': "require('./openpaas-ads-bridge.js'); require('./boot'); sud.createCanvas();",
+      'openpaas-minigame/boot': "require('./missing-leaf.js'); exports.x = () => import('./x.js');",
+      'openpaas-minigame/port-report.json': JSON.stringify({ smokeTest: 'passed' }),
+    }));
+    expect(extlessEsm.checks.find(check => check.label === 'Runtime 3 entry')).toMatchObject({
+      tone: 'fail',
+      value: 'openpaas-minigame/main.js uses ES module import/export syntax unsupported by Runtime 3',
+    });
+    expect(extlessEsm.checks.find(check => check.label === 'Local files')?.tone).toBe('fail');
+
+    // port-report.json files entries omitting `bytes` are rejected as smoke-unverified.
+    const missingBytesReport = await buildPlatformPackage('g-bad', 'openpaas', 'demo', makeFetch({
+      'openpaas-minigame/main.js': "require('./openpaas-ads-bridge.js'); sud.createCanvas();",
+      'openpaas-minigame/port-report.json': JSON.stringify({
+        smokeTest: 'passed',
+        files: [{ path: 'main.js' }],
+      }),
+    }));
+    expect(missingBytesReport.checks.find(check => check.label === 'Runtime 3 entry')).toMatchObject({
+      tone: 'fail',
+      value: 'Runtime 3 smoke test has not passed yet',
+    });
+  });
+
+  it('isolates openpaas-minigame/ from single-HTML fallback, ignores non-canonical case, and resolves root module scripts', async () => {
+    // Single-HTML fallback refuses to inline openpaas-minigame/ files even if index.html references them.
+    const leakDisk: Record<string, string> = {
+      'index.html': '<!DOCTYPE html><html><body><script src="./openpaas-minigame/shared.js"></script></body></html>',
+      'openpaas-minigame/shared.js': 'window.__LEAKED__ = true;',
+    };
+    const leakFetch: typeof fetch = async input => {
+      const url = String(input);
+      if (url.endsWith('/export') || url.endsWith('/files')) return new Response('', { status: 404 });
+      const rel = decodeURIComponent(url.split('/play/')[1] ?? '');
+      return rel in leakDisk ? new Response(leakDisk[rel]) : new Response('', { status: 404 });
+    };
+    const itchFallback = await buildPlatformPackage('g-leak', 'itch', 'leak-game', leakFetch);
+    expect(itchFallback.checks.find(check => check.label === 'Local files')?.tone).toBe('fail');
+    const itchEntries = await unzipArchive(new Uint8Array(await itchFallback.blob.arrayBuffer()));
+    expect(new TextDecoder('utf-8').decode(itchEntries.get('index.html')!)).not.toContain('__LEAKED__');
+
+    // Chunk map redirecting a normal asset name into openpaas-minigame/ is blocked in single-HTML fallback.
+    const chunkLeakDisk: Record<string, string> = {
+      'index.html': '<!DOCTYPE html><html><head><script>var MAP = {"texture.json":["openpaas-minigame/texture.part0"]};</script></head><body><script src="./texture.json"></script></body></html>',
+      'openpaas-minigame/texture.part0': 'window.__CHUNK_LEAK__ = true;',
+    };
+    const chunkLeakFetch: typeof fetch = async input => {
+      const url = String(input);
+      if (url.endsWith('/export') || url.endsWith('/files')) return new Response('', { status: 404 });
+      const rel = decodeURIComponent(url.split('/play/')[1] ?? '');
+      return rel in chunkLeakDisk ? new Response(chunkLeakDisk[rel]) : new Response('', { status: 404 });
+    };
+    const chunkItch = await buildPlatformPackage('g-chunk-leak', 'itch', 'leak-game', chunkLeakFetch);
+    expect(chunkItch.checks.find(check => check.label === 'Local files')?.tone).toBe('fail');
+    const chunkEntries = await unzipArchive(new Uint8Array(await chunkItch.blob.arrayBuffer()));
+    expect(new TextDecoder('utf-8').decode(chunkEntries.get('index.html')!)).not.toContain('__CHUNK_LEAK__');
+
+    // Non-canonical case folder OpenPaaS-MiniGame/ is ignored by the port loader (matching lowercase auxiliary status rule).
+    const caseDisk: Record<string, string> = {
+      'index.html': '<!DOCTYPE html><html><body><canvas></canvas></body></html>',
+      'OpenPaaS-MiniGame/main.js': "require('./openpaas-ads-bridge.js'); sud.createCanvas();",
+      'OpenPaaS-MiniGame/port-report.json': JSON.stringify({ smokeTest: 'passed' }),
+    };
+    const caseFetch: typeof fetch = async input => {
+      const url = String(input);
+      if (url.endsWith('/motion-api/games/g-case')) return new Response(JSON.stringify({ id: 'g-case' }));
+      if (url.endsWith('/export')) return new Response('', { status: 404 });
+      if (url.endsWith('/files')) return new Response(JSON.stringify({ files: Object.keys(caseDisk).map(path => ({ path })) }));
+      const rel = decodeURIComponent(url.split('/play/')[1] ?? '');
+      return rel in caseDisk ? new Response(caseDisk[rel]) : new Response('', { status: 404 });
+    };
+    const casePkg = await buildPlatformPackage('g-case', 'openpaas', 'case-game', caseFetch);
+    expect(casePkg.checks.find(check => check.label === 'Runtime 3 entry')).toMatchObject({
+      tone: 'fail',
+      value: 'Missing openpaas-minigame/main.js (Runtime 3 entry)',
+    });
+
+    // Leading-slash, percent-encoded, and HTML-entity-encoded `<script type="module" src="...">` are recognized as ES module entries.
+    for (const srcAttr of ['/main.js?v=1', '/%6dain.js?v=1', '/mai&#110;.js?v=1']) {
+      const slashModuleDisk: Record<string, string> = {
+        'index.html': `<!DOCTYPE html><html><body><script type="module" src="${srcAttr}"></script></body></html>`,
+        'main.js': "require('./openpaas-ads-bridge.js'); sud.createCanvas();",
+      };
+      const slashFetch: typeof fetch = async input => {
+        const url = String(input);
+        if (url.endsWith('/motion-api/games/g-slash')) return new Response(JSON.stringify({ id: 'g-slash' }));
+        if (url.endsWith('/export')) return new Response('', { status: 404 });
+        if (url.endsWith('/files')) return new Response(JSON.stringify({ files: Object.keys(slashModuleDisk).map(path => ({ path })) }));
+        const rel = decodeURIComponent(url.split('/play/')[1] ?? '');
+        return rel in slashModuleDisk ? new Response(slashModuleDisk[rel]) : new Response('', { status: 404 });
+      };
+      const slashPkg = await buildPlatformPackage('g-slash', 'openpaas', 'slash-game', slashFetch);
+      expect(slashPkg.checks.find(check => check.label === 'Runtime 3 entry')).toMatchObject({
+        tone: 'fail',
+        value: 'Missing openpaas-minigame/main.js (Runtime 3 entry)',
+      });
+    }
+
+    // Restores loose JSON/JS dependencies packed into browser `_om_packs/vfs.js` by `/export` for dual-runtime root `main.js`.
+    const vfsZip = zipStore([
+      { name: 'index.html', data: '<!DOCTYPE html><html><head><script src="./_om_packs/vfs.js"></script></head><body></body></html>' },
+      { name: '_om_packs/vfs.js', data: '/* vfs runtime */' },
+      { name: 'main.js', data: "require('./openpaas-ads-bridge.js'); const levels = require('./levels.json'); sud.createCanvas(levels);" },
+    ]);
+    const rawDualDisk: Record<string, string> = {
+      'index.html': '<!DOCTYPE html><html><head></head><body></body></html>',
+      'main.js': "require('./openpaas-ads-bridge.js'); const levels = require('./levels.json'); sud.createCanvas(levels);",
+      'levels.json': '{"stages":[1,2,3]}',
+    };
+    const vfsFetch: typeof fetch = async input => {
+      const url = String(input);
+      if (url.endsWith('/motion-api/games/g-vfs')) return new Response(JSON.stringify({ id: 'g-vfs' }));
+      if (url.endsWith('/export')) return new Response(vfsZip, { headers: { 'content-type': 'application/zip' } });
+      if (url.endsWith('/files')) return new Response(JSON.stringify({ files: Object.keys(rawDualDisk).map(path => ({ path })) }));
+      const rel = decodeURIComponent(url.split('/play/')[1] ?? '');
+      return rel in rawDualDisk ? new Response(rawDualDisk[rel]) : new Response('', { status: 404 });
+    };
+    const vfsPkg = await buildPlatformPackage('g-vfs', 'openpaas', 'dual-vfs', vfsFetch);
+    expect(vfsPkg.checks.some(check => check.tone === 'fail')).toBe(false);
+    expect(vfsPkg.checks.find(check => check.label === 'Runtime 3 entry')).toMatchObject({
+      tone: 'ok',
+      value: 'Dual-runtime main.js detected at zip root (ready for PinK import)',
+    });
+    const vfsOut = await unzipArchive(new Uint8Array(await vfsPkg.blob.arrayBuffer()));
+    expect(new TextDecoder('utf-8').decode(vfsOut.get('levels.json')!)).toBe('{"stages":[1,2,3]}');
+  });
+
+  it('accepts a hand-authored dual-runtime root main.js without requiring openpaas-minigame/', async () => {
+    const disk: Record<string, string> = {
+      'index.html': '<!DOCTYPE html><html><head><title>Dual</title></head><body><script src="./client.js"></script></body></html>',
+      'client.js': 'console.log("web");',
+      'main.js': "require('./openpaas-ads-bridge.js'); const canvas = sud.createCanvas();",
+      // Leftover report or asset files under openpaas-minigame/ without main.js must not shadow a valid root dual-runtime main.js.
+      'openpaas-minigame/port-report.json': JSON.stringify({ smokeTest: 'failed' }),
+      'openpaas-minigame/images/hero.png': 'LEFTOVER_PNG',
+    };
+    const fetchMock: typeof fetch = async input => {
+      const url = String(input);
+      if (url.endsWith('/motion-api/games/g-dual')) return new Response(JSON.stringify({ id: 'g-dual' }));
+      if (url.endsWith('/export')) return new Response('', { status: 404 });
+      if (url.endsWith('/files')) return new Response(JSON.stringify({ files: Object.keys(disk).map(path => ({ path })) }));
+      const rel = decodeURIComponent(url.split('/play/')[1] ?? '');
+      return rel in disk ? new Response(disk[rel]) : new Response('', { status: 404 });
+    };
+
+    const pkg = await buildPlatformPackage('g-dual', 'openpaas', 'star-dodge', fetchMock);
+    expect(pkg.checks.some(check => check.tone === 'fail')).toBe(false);
+    expect(pkg.checks.find(check => check.label === 'Entry')?.value).toBe('main.js at the root of the zip (Runtime 3)');
+    expect(pkg.checks.find(check => check.label === 'Runtime 3 entry')?.tone).toBe('ok');
+    expect(pkg.checks.find(check => check.label === 'OpenPaaS ad units')).toMatchObject({
+      tone: 'warn',
+      value: 'No adUnitId set yet: ad calls stay disabled until configured',
+    });
+    const entries = await unzipArchive(new Uint8Array(await pkg.blob.arrayBuffer()));
+    const decoder = new TextDecoder('utf-8');
+    expect(entries.has('main.js')).toBe(true);
+    expect(entries.has('openpaas-ads-bridge.js')).toBe(true);
+    expect(decoder.decode(entries.get('index.html')!)).toContain('src="./openpaas-ads-bridge.js"');
   });
 });

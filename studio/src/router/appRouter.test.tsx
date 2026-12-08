@@ -581,8 +581,8 @@ describe('LegacyQueryRedirect', () => {
     expect(resolveLegacyQueryRedirect('/', '?page=shorts')).toBe('/studios/shorts');
 
     // Phase 4c — core surfaces and legacy root/editor entrypoints
-    expect(resolveLegacyQueryRedirect('/', '')).toBe('/agent?mode=game');
-    expect(resolveLegacyQueryRedirect('/', '?embed=1')).toBe('/agent?embed=1&mode=game');
+    expect(resolveLegacyQueryRedirect('/', '')).toBe('/explore');
+    expect(resolveLegacyQueryRedirect('/', '?embed=1')).toBe('/explore?embed=1');
     expect(resolveLegacyQueryRedirect('/', '?page=explore&community=product-films&medium=image')).toBe(
       '/explore?community=product-films&medium=image',
     );

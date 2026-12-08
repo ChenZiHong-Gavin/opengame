@@ -57,10 +57,29 @@ function openmotionLexicalScanFormattingPlugin() {
   };
 }
 
+function openmotionTrimBundledGameI18nPlugin() {
+  const gameJsonPattern = /(?:^|[\\/])templates[\\/]games[\\/][^\\/]+[\\/]game\.json$/;
+  return {
+    name: 'openmotion-trim-bundled-game-i18n',
+    enforce: 'pre' as const,
+    transform(code: string, id: string) {
+      const cleanId = id.split('?', 1)[0];
+      if (!gameJsonPattern.test(cleanId)) return null;
+      const parsed = JSON.parse(code) as Record<string, unknown>;
+      if (parsed.i18n && typeof parsed.i18n === 'object' && !Array.isArray(parsed.i18n)) {
+        const i18n = parsed.i18n as Record<string, unknown>;
+        if (i18n['zh-CN']) parsed.i18n = { 'zh-CN': i18n['zh-CN'] };
+        else delete parsed.i18n;
+      }
+      return { code: JSON.stringify(parsed), map: null };
+    },
+  };
+}
+
 export default defineConfig({
   base: '/',
   root: local('./'),
-  plugins: [openmotionBootLoadingPlugin(), openmotionLexicalScanFormattingPlugin(), react(), tailwindcss(), openmotionI18nPlugin(), {
+  plugins: [openmotionBootLoadingPlugin(), openmotionLexicalScanFormattingPlugin(), openmotionTrimBundledGameI18nPlugin(), react(), tailwindcss(), openmotionI18nPlugin(), {
     name: 'openmotion-design-system',
     configureServer(server) {
       server.middlewares.use(async (req, res, next) => {

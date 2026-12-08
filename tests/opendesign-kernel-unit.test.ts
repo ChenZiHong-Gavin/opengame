@@ -17,6 +17,8 @@ import {
 import { phase1Tools, phase1McpCapabilities, phase1TransportTool, validateInput } from '../shared/phase1-tools.ts';
 import { STUDIO_SPECS, describeStudio, summarizeStudioSpecs } from '../shared/registries/studio-registry.ts';
 import { KERNEL_GATE_LIMITS } from '../shared/registries/types.ts';
+import { GAME_ASSETS_RESOURCE_ID } from '../shared/prism-game-assets.ts';
+import { resetModelCatalogCacheForTests } from '../gateway/model-catalog.ts';
 import {
   resolveIdempotencyScope,
   semanticIdempotencyHash,
@@ -368,6 +370,18 @@ test('OpenDesign single top-level Skill references serve Kernel v2 workflow reso
   const wechatDoc = JSON.parse((await readWorkflowResource('opendesign://workflow/game/wechat', '/unused')).text);
   assert.doesNotMatch(wechatDoc.content, /Choose the \.key file under your message|panel on the right only shows the steps|QR code is shown under this message/i);
   assert.match(wechatDoc.content, /opendesign_publish\(target="wechat_minigame"/);
+  // Xiaohongshu workflow Step 4 adaptation steps must use Kernel v2 tools with no raw openmotion_game_* calls.
+  const xhsDoc = JSON.parse((await readWorkflowResource('opendesign://workflow/game/xiaohongshu', '/unused')).text);
+  assert.equal(xhsDoc.documentId, 'skills/openmotion-game/references/xiaohongshu-minitool-publish.md');
+  assert.equal(xhsDoc.toolSurface, 'opendesign_v2');
+  const xhsWorkflowIdx = xhsDoc.content.indexOf('## Agent adaptation & submission prep workflow');
+  assert.ok(xhsWorkflowIdx >= 0, 'expected Agent adaptation workflow section in xiaohongshu-minitool-publish.md');
+  const xhsAdaptationSection = xhsDoc.content.slice(xhsWorkflowIdx);
+  assert.match(xhsAdaptationSection, /opendesign_verify\(studio="game", verifier="validate"\)/);
+  assert.match(xhsAdaptationSection, /opendesign_verify\(studio="game", verifier="playtest"\)/);
+  assert.match(xhsAdaptationSection, /opendesign_project_write\(action="set_status", studio="game", status="ready"\)/);
+  assert.doesNotMatch(xhsAdaptationSection, /\bopenmotion_game_[a-z_]+\b/);
+  assert.doesNotMatch(xhsAdaptationSection, /\bopenmotion_[a-z_]+\b/);
   const legacyGame = JSON.parse((await readWorkflowResource('openmotion://workflow/game/start', '/unused')).text);
   assert.equal(legacyGame.documentId, 'skills/openmotion-game/SKILL.md');
   assert.equal(legacyGame.toolSurface, undefined);
@@ -816,13 +830,15 @@ test('opendesign_file_write rejects deletes on game/motion and opendesign_file_r
 test('opendesign_publish(target="cloud_web") forwards studio/projectId to targetKind/targetId across game, motion, design, and preserves explicit overrides with 0 live cloud calls', async t => {
   const { writeFile } = await import('node:fs/promises');
   const { WebPublishService } = await import('../gateway/web-publish.ts');
-  const { dispatchKernelTool } = await import('../kernel-dispatcher.ts');
+  const { approvePublishCall } = await import('./publish-approval-fixture.ts');
+  const { dispatchKernelTool: dispatch } = await import('../kernel-dispatcher.ts');
   const { dir, store, phase1 } = await createIsolatedService(t);
 
   const recordedCommands: Array<{ cmd: string; args: string[] }> = [];
   const catalogByProject = new Map<string, { schemaVersion: 1; revision: number; files: Array<Record<string, unknown>> }>();
   let versionCounter = 0;
   const mockAccount = {
+    async readLocalSessionState() { return { signedIn: true, identity: 'kernel-publish-test' }; },
     async isSignedIn() { return true; },
     async listWorkspaces() {
       return [{
@@ -899,6 +915,14 @@ test('opendesign_publish(target="cloud_web") forwards studio/projectId to target
     },
   };
   const mockWebPublishService = new WebPublishService(dir, mockAccount);
+
+  const dispatchKernelTool: typeof dispatch = (phase, name, args, options) => {
+    if (args.action !== 'publish' && args.action !== 'unpublish') return dispatch(phase, name, args, options);
+    return approvePublishCall(
+      params => dispatch(phase, name, { ...args, params }, options),
+      args.params ?? {}, dir, 'kernel-publish-test',
+    );
+  };
 
   // 1. Game studio: publish -> status -> unpublish with top-level studio + projectId
   const createdGame: any = await phase1.callKernel('opendesign_project_write', {
@@ -1390,6 +1414,65 @@ test('opendesign_job_read & opendesign_job_write support Motion export listing a
   assert.deepEqual(cancelCalls[0], { projectId: motionA.projectId, jobId: jobAId });
 });
 
+test('kernel catalogs cover texture downloads and source-only audio packs', async t => {
+  const { store, phase1 } = await createIsolatedService(t);
+  resetModelCatalogCacheForTests();
+  const previousEnv = process.env.OPENGAME_PRISM_ASSETS_ENV;
+  process.env.OPENGAME_PRISM_ASSETS_ENV = 'dev';
+  t.after(() => {
+    if (previousEnv === undefined) delete process.env.OPENGAME_PRISM_ASSETS_ENV;
+    else process.env.OPENGAME_PRISM_ASSETS_ENV = previousEnv;
+    resetModelCatalogCacheForTests();
+  });
+  const entries = [
+    { kind: 'textures', assetType: 'texture', ids: ['red-brick', 'cobblestone'] },
+    { kind: 'audio', assetType: 'audio', ids: ['interface-sounds', 'footsteps'] },
+  ] as const;
+  const textureUrl = 'https://dl.polyhaven.org/file/ph-assets/Textures/png/1k/red-brick.png';
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4nGP4DwQACfsD/fteaysAAAAASUVORK5CYII=', 'base64');
+  const assets = entries.flatMap(({ assetType, ids }) => ids.map(id => ({
+    id, name: id, categoryId: assetType, assetType, provider: 'kenney',
+    license: 'CC0 1.0', sourceUrl: `https://kenney.nl/assets/${id}`,
+    ...(id === 'red-brick' ? { downloadUrl: textureUrl, downloadable: true } : {}),
+  })));
+  t.mock.method(globalThis, 'fetch', async (input: string | URL) => {
+    const url = new URL(input);
+    if (url.href === textureUrl) return new Response(png);
+    if (url.pathname.includes(GAME_ASSETS_RESOURCE_ID)) {
+      return Response.json({
+        resourceId: GAME_ASSETS_RESOURCE_ID, environment: 'dev', channel: 'default',
+        publicationId: '846ae052-daaf-4983-886f-e24336a4a25a', defaultLocale: 'en',
+        content: { en: { pageId: 'game-assets', assets } },
+      });
+    }
+    return Response.json({ results: [] });
+  });
+
+  for (const { kind, assetType, ids } of entries) {
+    const list: any = await phase1.callKernel('opendesign_catalog', { kind, action: 'list' });
+    assert.deepEqual(list.models.map(({ id, dimension }) => [id, dimension]), ids.map(id => [`cms:${id}`, assetType]));
+    const search: any = await phase1.callKernel('opendesign_catalog', { kind, action: 'search', query: ids[0] });
+    assert.deepEqual(search.models.map(({ id }) => id), [`cms:${ids[0]}`]);
+  }
+
+  const { superAgentConversations } = await import('../gateway/super-agent.ts');
+  const conversation = await superAgentConversations(store).create();
+  const params = { conversationId: conversation.id };
+  const acquired: any = await phase1.callKernel('opendesign_asset_write', {
+    action: 'acquire_catalog', catalogId: 'cms:red-brick', dimension: 'texture', params,
+  });
+  assert.equal(acquired.artifact.kind, 'workspace-file');
+  const savedFile = path.join(store.directory, 'super-agent', 'work', conversation.id, acquired.artifact.filePath);
+  assert.deepEqual(readFileSync(savedFile), png);
+
+  const audio: any = await phase1.callKernel('opendesign_catalog', { kind: 'audio', action: 'search', query: 'footsteps' });
+  assert.equal(audio.models[0].downloadable, false);
+  assert.equal(audio.models[0].sourceUrl, 'https://kenney.nl/assets/footsteps');
+  await assert.rejects(phase1.callKernel('opendesign_asset_write', {
+    action: 'acquire_catalog', catalogId: audio.models[0].id, dimension: 'audio', params,
+  }), /CMS asset not directly downloadable/);
+});
+
 test('opendesign_catalog fixes workflow documentId round-trip, opendesign skill lookup, design referencePath without studio, game skills list, and motion templates search', async t => {
   const { designCatalog } = await import('../shared/design-catalog.ts');
   const { TemplateCatalog } = await import('../prism-templates.ts');
@@ -1756,7 +1839,7 @@ test('every opendesign://workflow/* resource adapts legacy tool names and URIs w
         targetTool = 'opendesign_capability_run';
       } else if (typeof obj.target === 'string' && ['studios', 'capabilities', 'providers', 'models', 'automation', 'workspace'].includes(obj.target)) {
         targetTool = 'opendesign_discover';
-      } else if (typeof obj.kind === 'string' && ['templates', 'skills', 'design_systems', 'models_2d', 'models_3d', 'workflows', 'community'].includes(obj.kind)) {
+      } else if (typeof obj.kind === 'string' && ['templates', 'skills', 'design_systems', 'models_2d', 'models_3d', 'textures', 'audio', 'workflows', 'community'].includes(obj.kind)) {
         targetTool = 'opendesign_catalog';
       } else if (obj.action === 'status' && 'jobId' in obj) {
         targetTool = 'opendesign_job_read';
@@ -1810,7 +1893,7 @@ test('every opendesign://workflow/* resource adapts legacy tool names and URIs w
   assert.match(v2Audio.content, /\{"target":"providers","modality":"audio"\}/);
 
   const v2Sourcing = JSON.parse((await readWorkflowResource('opendesign://workflow/game/sourcing', '/unused')).text);
-  assert.match(v2Sourcing.content, /opendesign_catalog\(kind="models_2d"\|"models_3d", action="search"\|"list"\)/);
+  assert.match(v2Sourcing.content, /opendesign_catalog\(kind="models_2d"\|"models_3d"\|"textures"\|"audio", action="search"\|"list"\)/);
   assert.match(v2Sourcing.content, /\{"kind":"models_3d","action":"search","query":"low-poly lighthouse"\}/);
   assert.match(v2Sourcing.content, /\{"kind":"models_3d","action":"list","query":"lighthouse"\}/);
   assert.match(v2Sourcing.content, /opendesign_asset_write\(action="acquire_catalog"/);

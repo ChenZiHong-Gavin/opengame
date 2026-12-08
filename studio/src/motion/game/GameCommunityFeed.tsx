@@ -49,6 +49,7 @@ import { GameCommunityReactions } from './GameCommunityReactions';
 import { communityServerLikes, loadCommunityServer, saveLike, useCommunityServer } from './gameCommunityServer';
 import { useCommunityText } from './gameCommunityText';
 import './gameCommunityFeed.css';
+import { ChipRail } from './ChipRail';
 
 const typeCopy: Record<CommunityFeedType, { label: string; icon: string }> = {
   earnings: { label: 'Who earned what', icon: 'money-cny-circle-line' },
@@ -135,6 +136,8 @@ export function GameCommunityFeed({ onCreate, items: itemsProp, games, getGameTi
   const [liked, setLiked] = useState(() => readLikedCommunityItems());
   const moreRef = useRef<HTMLDivElement>(null);
   const rootRef = useRef<HTMLElement>(null);
+  const missingBackRef = useRef<HTMLButtonElement>(null);
+  const restoreFocusIdRef = useRef<string | null>(null);
   const [openId, setOpenId] = useState<string | null>(() => (entryTarget && 'postId' in entryTarget ? entryTarget.postId : null));
   // A feed kept mounted while the reader is elsewhere follows each new entry: a post, a topic, or the plain list.
   useEffect(() => {
@@ -169,11 +172,12 @@ export function GameCommunityFeed({ onCreate, items: itemsProp, games, getGameTi
     writeCommunitySeenIds(source);
   }, [typeCounts.all, newIds.size, source, server.version]);
 
-  // Likes brought back from the server (made on another device) replace this browser's copy.
+  // Likes brought back from the server (or rolled back after a 4xx rejection) replace this browser's copy.
   useEffect(() => {
     if (server.status !== 'ready') return;
-    setLiked(readLikedCommunityItems());
-  }, [server.status]);
+    const stored = readLikedCommunityItems();
+    setLiked(current => (current.size === stored.size && [...current].every(id => stored.has(id)) ? current : stored));
+  }, [server.status, server.version]);
 
   const regionOptions = useMemo<SelectOption[]>(() => [
     { value: 'all', label: t('All regions') },
@@ -198,6 +202,25 @@ export function GameCommunityFeed({ onCreate, items: itemsProp, games, getGameTi
     rootRef.current?.scrollIntoView?.({ block: 'start' });
   };
   const openItem = useMemo(() => (openId ? communityFeed(undefined, source).find(item => item.id === openId) ?? null : null), [openId, source, server.version]);
+  const returnToFeed = () => {
+    restoreFocusIdRef.current = openId;
+    clearCommunityEntryTarget();
+    setOpenId(null);
+  };
+  useEffect(() => {
+    if (openId && !openItem) {
+      missingBackRef.current?.focus();
+      return;
+    }
+    if (!openId && restoreFocusIdRef.current) {
+      const targetId = restoreFocusIdRef.current;
+      restoreFocusIdRef.current = null;
+      const root = rootRef.current;
+      const escaped = typeof CSS !== 'undefined' && typeof CSS.escape === 'function' ? CSS.escape(targetId) : targetId.replace(/["\\]/g, '\\$&');
+      const cardLink = root?.querySelector<HTMLElement>(`[data-community-item="${escaped}"] a.om-game-community-open`);
+      (cardLink ?? root?.querySelector<HTMLElement>('.om-game-community-chip'))?.focus();
+    }
+  }, [openId, openItem]);
 
   const toggleLike = (item: CommunityFeedItem, position: number) => {
     // Liking is an account action: a signed-out reader is taken to sign-in and the like is not recorded.
@@ -248,7 +271,7 @@ export function GameCommunityFeed({ onCreate, items: itemsProp, games, getGameTi
           games={games}
           getGameTitle={getGameTitle}
           liked={liked.has(openItem.id)}
-          onBack={() => { clearCommunityEntryTarget(); setOpenId(null); }}
+          onBack={returnToFeed}
           onOpenPost={post => openPost(post, 1)}
           onToggleLike={() => toggleLike(openItem, 1)}
           onCreate={onCreate ? () => create(openItem, 1) : undefined}
@@ -256,11 +279,19 @@ export function GameCommunityFeed({ onCreate, items: itemsProp, games, getGameTi
           signedIn={signedIn}
           onRequireSignIn={onRequireSignIn}
         />
+      ) : openId ? (
+        <div className="om-game-community-empty" data-community-missing={openId} role="status">
+          <p>{t('This post is no longer in the feed.')}</p>
+          <Button ref={missingBackRef} variant="plain" type="button" className="om-game-community-action" onClick={returnToFeed}>
+            <RemixIcon name="arrow-left-line" size={14} />
+            <span>{t('Back to the feed')}</span>
+          </Button>
+        </div>
       ) : (
       <div className="om-game-community-layout">
         <div className="om-game-community-main">
           <div className="om-game-community-toolbar">
-            <div className="om-game-community-chips" role="group" aria-label={t('Content type')}>
+            <ChipRail className="om-game-community-chips" role="group" aria-label={t('Content type')}>
               <Button variant="plain" type="button" className="om-game-community-chip" aria-pressed={type === 'all'}
                 onClick={() => { if (type !== 'all') pickType('all'); }}>
                 <span>{t('For you')}</span>
@@ -271,7 +302,7 @@ export function GameCommunityFeed({ onCreate, items: itemsProp, games, getGameTi
                   <span>{t(typeCopy[entry].label)}</span>
                 </Button>
               ))}
-            </div>
+            </ChipRail>
             <Select
               label={t('Region')}
               value={region}
@@ -321,9 +352,11 @@ export function GameCommunityFeed({ onCreate, items: itemsProp, games, getGameTi
                         <a
                           className="om-game-community-open"
                           href={item.sourceUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
                           onClick={event => {
                             // A plain click opens the post here; a modified click keeps the browser's own behaviour.
-                            if (event.metaKey || event.ctrlKey || event.shiftKey || event.button !== 0) return;
+                            if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
                             event.preventDefault();
                             openPost(item, index + 1);
                           }}
@@ -343,9 +376,11 @@ export function GameCommunityFeed({ onCreate, items: itemsProp, games, getGameTi
                       <a
                         className="om-game-community-thumb"
                         href={item.sourceUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
                         aria-label={t('Open the post')}
                         onClick={event => {
-                          if (event.metaKey || event.ctrlKey || event.shiftKey || event.button !== 0) return;
+                          if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
                           event.preventDefault();
                           openPost(item, index + 1);
                         }}
@@ -443,9 +478,11 @@ export function GameCommunityFeed({ onCreate, items: itemsProp, games, getGameTi
                         data-top={index < 3 || undefined}
                         data-board-post={item.id}
                         href={item.sourceUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
                         onClick={event => {
                           // The same post as in the feed: a plain click opens its detail here.
-                          if (event.metaKey || event.ctrlKey || event.shiftKey || event.button !== 0) return;
+                          if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
                           event.preventDefault();
                           openPost(item, index + 1);
                         }}

@@ -1,4 +1,4 @@
-import test from 'node:test';
+import test, { mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdir, readFile, stat, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -49,6 +49,19 @@ import { createTracker, type PendingEvent } from '../tracking/core.ts';
 import { omEvents } from '../tracking/events.ts';
 import { fixture } from './fixtures.ts';
 import { transport } from './http.ts';
+
+// Keep these turn lifecycle fixtures independent of Chrome startup.
+async function verifyAuthoredGame(directory: string, id: string) {
+  const games = gameProjectsFor(directory);
+  const browser = mock.method(games as any, 'runBrowser', async () => ({
+    clients: [{ assertions: [{ name: 'selfTest:boot', passed: true }] }],
+  }));
+  try {
+    await games.playtest(id, { requireSelfTests: true });
+  } finally {
+    browser.mock.restore();
+  }
+}
 
 test('Super Agent uses distinct task icons for design scenarios, media, and standalone modes', () => {
   const chat: SuperAgentChat = {
@@ -1201,7 +1214,7 @@ test('game generation opens the waiting stage without delivering starter files a
       }
       return {};
     }
-    send(payload: any) {
+    async send(payload: any) {
       const recordAndSend = async (step: string, nextMsg: any) => {
         const snap = await serviceRef.get(chatIdA);
         const artifact = snap.artifacts.find(item => item.id === `game:${gameIdA}`);
@@ -1256,6 +1269,7 @@ test('game generation opens the waiting stage without delivering starter files a
           },
         });
       } else if (payload.id === 312) {
+        await verifyAuthoredGame(store.directory, gameIdA);
         void recordAndSend('after_meta_still_building', {
           id: 313,
           method: 'item/tool/call',
@@ -1386,8 +1400,9 @@ test('game generation opens the waiting stage without delivering starter files a
       }
       return {};
     }
-    send(payload: any) {
+    async send(payload: any) {
       if (payload.id === 401) {
+        await verifyAuthoredGame(store.directory, gameIdB);
         queueMicrotask(() => {
           this.onNotification({
             method: 'turn/completed',
@@ -5083,8 +5098,9 @@ test('Super Agent ignores read-only openmotion_game_get on unrelated ready games
         });
       }
       if (payload.id === 303) {
-        // Agent presents the game without calling set_status("ready") first.
-        queueMicrotask(() => {
+        // A tested game can be presented before calling set_status.
+        queueMicrotask(async () => {
+          await verifyAuthoredGame(store.directory, targetId);
           this.onNotification({
             id: 304,
             method: 'item/tool/call',
@@ -5373,7 +5389,7 @@ test('OPEND-5975: validates runnable game to unlock early playable preview, igno
       }
       return {};
     }
-    send(payload: any) {
+    async send(payload: any) {
       const next = async (label: string, msg: any) => {
         await capture(label);
         this.onNotification(msg);
@@ -5451,6 +5467,7 @@ test('OPEND-5975: validates runnable game to unlock early playable preview, igno
           params: { callId: 'pg-val-v2', tool: 'openmotion_game_validate', arguments: { id: createdGameId } },
         });
       } else if (payload.id === 508) {
+        await verifyAuthoredGame(store.directory, createdGameId);
         void next('after_val_v2', {
           id: 509,
           method: 'item/tool/call',
@@ -6459,7 +6476,7 @@ test('Super Agent preserves runnable game deliverables on TIMEOUT while keeping 
     constructor(_bin: string, _cwd: string, onMessage: (m: any) => void) {
       this.onMessage = onMessage;
     }
-    send(payload: any) {
+    async send(payload: any) {
       if (payload?.id === 701) {
         const text = payload?.result?.contentItems?.[0]?.text ?? '{}';
         const parsed = JSON.parse(text);
@@ -6481,6 +6498,7 @@ test('Super Agent preserves runnable game deliverables on TIMEOUT while keeping 
           setTimeout(() => void serviceRef.stop(activeChatId, 'Agent session timed out. Existing projects and assets remain saved.'), 15);
         }
       } else if (payload?.id === 702) {
+        await verifyAuthoredGame(store.directory, createdGameId);
         setTimeout(() => void serviceRef.stop(activeChatId, Object.assign(new Error('Agent session timed out. Existing projects and assets remain saved.'), { turnLimitReached: true })), 15);
       }
     }
@@ -6637,6 +6655,7 @@ test('DeepSeek malformed tool arguments preserve a validated game and leave an u
           ],
         });
       }
+      if (variant === 'runnable') await verifyAuthoredGame(store.directory, gameId);
       throw Object.assign(new Error('Internal error: Tool input is invalid JSON'), { rpcCode: -32603 });
     },
   });
@@ -6740,7 +6759,7 @@ test('super_agent_turn_result isolates per-turn deliverables, backfills runtime 
     constructor(_bin: string, _cwd: string, onMessage: (m: any) => void) {
       this.onMessage = onMessage;
     }
-    send(payload: any) {
+    async send(payload: any) {
       if (payload?.id === 801) {
         const parsed = JSON.parse(payload?.result?.contentItems?.[0]?.text ?? '{}');
         createdGameId = String(parsed?.game?.id || '');
@@ -6757,6 +6776,7 @@ test('super_agent_turn_result isolates per-turn deliverables, backfills runtime 
           },
         });
       } else if (payload?.id === 802) {
+        await verifyAuthoredGame(store.directory, createdGameId);
         this.onMessage({
           id: 803,
           method: 'item/tool/call',
@@ -6924,7 +6944,7 @@ test('super_agent_turn_result keeps turn_index monotonic past 600-message prunin
     constructor(_bin: string, _cwd: string, onMessage: (m: any) => void) {
       this.onMessage = onMessage;
     }
-    send(payload: any) {
+    async send(payload: any) {
       if (payload?.id === 901) {
         const parsed = JSON.parse(payload?.result?.contentItems?.[0]?.text ?? '{}');
         createdGameId = String(parsed?.game?.id || '');
@@ -6941,6 +6961,7 @@ test('super_agent_turn_result keeps turn_index monotonic past 600-message prunin
           },
         });
       } else if (payload?.id === 902) {
+        await verifyAuthoredGame(store.directory, createdGameId);
         this.onMessage({
           id: 903,
           method: 'item/tool/call',
@@ -7086,7 +7107,7 @@ test('carries unfinished game draft across turns, reuses untouched draft on dupl
     constructor(_bin: string, _cwd: string, onMessage: (m: any) => void) {
       this.onMessage = onMessage;
     }
-    send(payload: any) {
+    async send(payload: any) {
       if (payload?.id === 951) {
         const parsed = JSON.parse(payload?.result?.contentItems?.[0]?.text ?? '{}');
         createToolResponses.push(parsed);
@@ -7103,6 +7124,7 @@ test('carries unfinished game draft across turns, reuses untouched draft on dupl
           },
         });
       } else if (payload?.id === 952) {
+        await verifyAuthoredGame(store.directory, draftId);
         this.onMessage({
           id: 953,
           method: 'item/tool/call',
@@ -7394,6 +7416,7 @@ test('Super Agent exposes the lean 15-tool OpenDesign Kernel v2 and preserves al
             projectId: createdGameId,
             verifier: 'validate',
           });
+          await verifyAuthoredGame(store.directory, createdGameId);
           const presented = await this.callTool('c-present', 'opendesign_present', {
             target: 'artifact',
             studio: 'game',

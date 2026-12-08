@@ -924,6 +924,57 @@ describe('GamePublish right-panel consolidation', () => {
     }
   });
 
+  it('builds CrazyGames Basic Launch quietly on choose() and triggers Kernel v2 Agent handoff on demand while switching SDK v3 button label', async () => {
+    let integrated = false;
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      if (url.endsWith('/play/index.html')) {
+        return new Response(
+          integrated
+            ? '<!DOCTYPE html><html><head><title>CG</title><script src="https://sdk.crazygames.com/crazygames-sdk-v3.js"></script></head><body><canvas></canvas><script>async function boot(){window.CrazyGames.SDK.game.loadingStart();await window.CrazyGames.SDK.init();window.CrazyGames.SDK.game.loadingStop();window.CrazyGames.SDK.game.gameplayStart();window.CrazyGames.SDK.game.gameplayStop();const m=window.CrazyGames.SDK.game.settings.muteAudio;window.CrazyGames.SDK.ad.requestAd("midgame",{adStarted:()=>{},adFinished:()=>{},adError:()=>{}});}</script></body></html>'
+            : '<!DOCTYPE html><html><head><title>CG</title></head><body><canvas></canvas></body></html>',
+          { headers: { 'content-type': 'text/html' } },
+        );
+      }
+      return new Response('missing', { status: 404 });
+    }));
+
+    gamePublishActions.open({ artifactId: 'game:cg', chatId: 'chat-cg', gameId: 'cg', gameTitle: 'CG Runner' });
+    gamePublishActions.setLinkToo('game:cg', false);
+    gamePublishActions.choose('game:cg', 'crazygames', { signedIn: false });
+    await settle();
+
+    await act(async () => {
+      root.render(
+        <I18nProvider initialLocale="en">
+          <GamePublishPanel artifactId="game:cg" />
+        </I18nProvider>,
+      );
+    });
+
+    expect(handoff).not.toHaveBeenCalled();
+    expect(host.textContent).toContain('Ready for Basic Launch (no-SDK test)');
+    const integrateBtn = host.querySelector('button.om-gp-help-btn') as HTMLButtonElement | null;
+    expect(integrateBtn?.textContent).toContain('Let Agent integrate CrazyGames SDK v3');
+    await act(async () => integrateBtn!.click());
+    expect(handoff).toHaveBeenCalledTimes(1);
+    const sdkPayload = handoff.mock.calls[0][0] as { prompt: string; hiddenInstructions: string };
+    expect(sdkPayload).toMatchObject({
+      prompt: 'Integrate CrazyGames SDK v3 and prepare “CG Runner” for CrazyGames',
+      hiddenInstructions: expect.stringContaining('opendesign_catalog(kind="workflows", action="get", id="game/crazygames")'),
+    });
+    expect(sdkPayload.hiddenInstructions).not.toContain('publish-portal.mjs');
+    expect(sdkPayload.hiddenInstructions).not.toMatch(/\bopenmotion_[a-z_]+/);
+
+    integrated = true;
+    await act(async () => {
+      await gamePublishActions.buildPackage('game:cg');
+      await settle();
+    });
+    expect(host.textContent).toContain('Full Launch SDK v3 integrated');
+    const reviewBtn = host.querySelector('button.om-gp-help-btn') as HTMLButtonElement | null;
+    expect(reviewBtn?.textContent).toContain('Ask Agent to review CrazyGames SDK v3');
+  });
+
   it('maps audit.reasons accurately, scopes China checks to China channels, passes refresh=1 on Re-check, and surfaces fetch errors', async () => {
     const requestedUrls: string[] = [];
     let auditStatus = 200;
@@ -1054,5 +1105,74 @@ describe('GamePublish right-panel consolidation', () => {
     const cocosBanner = host.querySelector('[data-testid="game-publish-compliance-banner"]') as HTMLElement | null;
     expect(cocosBanner?.dataset.tone).toBe('danger');
     expect(cocosBanner?.textContent).toContain('检测到模板素材');
+  });
+
+  it('hides China store tiles for global audience while keeping global platforms and playable ad networks visible', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({}), { status: 404 })));
+    gamePublishActions.open({
+      artifactId: 'game:global-list',
+      chatId: 'chat-1',
+      gameId: 'global-list',
+      gameTitle: 'Star Drift',
+    });
+
+    (globalThis as { __OM_IP_COUNTRY__?: unknown }).__OM_IP_COUNTRY__ = 'US';
+    try {
+      await act(async () => {
+        root.render(
+          <I18nProvider initialLocale="en">
+            <GamePublishPanel artifactId="game:global-list" />
+          </I18nProvider>,
+        );
+        await settle();
+      });
+
+      const gameGroup = host.querySelector('section[aria-label="Game platforms"]');
+      const gameLabels = [...(gameGroup?.querySelectorAll('[role="radio"]') ?? [])].map(el => el.getAttribute('aria-label'));
+      expect(gameLabels).toEqual(['Playgama', 'CrazyGames', 'itch.io', 'Telegram Mini App', 'SUD OpenPaaS']);
+
+      const adGroup = host.querySelector('section[aria-label="Playable ad networks"]');
+      const adLabels = [...(adGroup?.querySelectorAll('[role="radio"]') ?? [])].map(el => el.getAttribute('aria-label'));
+      expect(adLabels.length).toBe(9);
+      expect(adLabels).toContain('Google Ads');
+      expect(adLabels).toContain('Meta');
+
+      // China channels stay hidden by default, with a collapsed recovery toggle for misclassified users.
+      expect(host.querySelector('section[aria-label="China platforms"]')).toBeNull();
+      const chinaToggle = host.querySelector('button.om-gp-china-toggle') as HTMLButtonElement | null;
+      expect(chinaToggle?.textContent).toBe('Show China platforms (6)');
+      expect(chinaToggle?.getAttribute('aria-expanded')).toBe('false');
+      await act(async () => chinaToggle!.click());
+      const chinaGroup = host.querySelector('section[aria-label="China platforms"]');
+      const chinaLabels = [...(chinaGroup?.querySelectorAll('[role="radio"]') ?? [])].map(el => el.getAttribute('aria-label'));
+      expect(chinaLabels).toEqual([
+        'WeChat Mini Game',
+        'Douyin Mini Game',
+        'QQ Mini Game',
+        'TapTap',
+        'Xiaohongshu Mini Tool',
+        'Douyin Interactive Space',
+      ]);
+      expect(chinaToggle?.textContent).toBe('Hide China platforms');
+      await act(async () => chinaToggle!.click());
+      expect(host.querySelector('section[aria-label="China platforms"]')).toBeNull();
+
+      // Switching to Simplified Chinese reveals all channels directly without the disclosure toggle.
+      await act(async () => {
+        root.render(
+          <I18nProvider key="zh-CN" initialLocale="zh-CN">
+            <GamePublishPanel artifactId="game:global-list" />
+          </I18nProvider>,
+        );
+        await settle();
+      });
+      expect(host.querySelector('button.om-gp-china-toggle')).toBeNull();
+      const cnGameGroup = host.querySelector('section[aria-label="游戏平台"]');
+      const cnLabels = [...(cnGameGroup?.querySelectorAll('[role="radio"]') ?? [])].map(el => el.getAttribute('aria-label'));
+      expect(cnLabels.length).toBe(11);
+      expect(cnLabels[0]).toBe('微信小游戏');
+    } finally {
+      delete (globalThis as { __OM_IP_COUNTRY__?: unknown }).__OM_IP_COUNTRY__;
+    }
   });
 });

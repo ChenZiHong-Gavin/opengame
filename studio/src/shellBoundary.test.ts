@@ -352,10 +352,13 @@ describe("workspace route registry", () => {
 
   it("resolves active routes, tracking pages, and arrival views consistently", () => {
     const defaultRoot = readWorkspacePage("");
-    expect(resolveActiveWorkspaceRoute(defaultRoot, { templatesPage: false, standaloneMcp: false }).id).toBe("agent");
-    expect(defaultRoot.superAgentMode).toBe("game");
-    expect(resolveRouteArrival(defaultRoot, false)).toBe("agent");
+    expect(resolveActiveWorkspaceRoute(defaultRoot, { templatesPage: false, standaloneMcp: false }).id).toBe("explore");
+    expect(defaultRoot.superAgent).toBe(false);
     expect(isWorkspacePageOpen(defaultRoot, false)).toBe(true);
+    const retiredApi = readWorkspacePage("?page=api");
+    expect(resolveActiveWorkspaceRoute(retiredApi, { templatesPage: false, standaloneMcp: false }).id).toBe("agent");
+    expect(retiredApi.superAgentMode).toBe("game");
+    expect(resolveRouteArrival(retiredApi, false)).toBe("agent");
 
     const explore = readWorkspacePage("?page=explore");
     expect(resolveActiveWorkspaceRoute(explore, { templatesPage: false, standaloneMcp: false }).id).toBe("explore");
@@ -395,7 +398,7 @@ describe("workspace route registry", () => {
   });
 
   it("maps initial URLs to the exact lazy page chunk rendered by RouteViewport", () => {
-    expect(resolveInitialRoutePreloadKey("/", "")).toBe("agent");
+    expect(resolveInitialRoutePreloadKey("/", "")).toBe("explore");
     expect(resolveInitialRoutePreloadKey("/agent", "?mode=game")).toBe("agent");
     expect(resolveInitialRoutePreloadKey("/", "?page=agent")).toBe("agent");
     expect(resolveInitialRoutePreloadKey("/", "?page=api")).toBe("agent");

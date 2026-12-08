@@ -1,3 +1,4 @@
+import { externalDestructiveActionAnnotations } from './mcp-tool-annotations.ts';
 import { brandKitToolArguments } from './brand-kit-tool.ts';
 
 const uuid = { type: 'string', pattern: '^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$' };
@@ -19,7 +20,7 @@ const animation = { type: 'string', minLength: 1, maxLength: 512 };
 const workspacePath = { type: 'string', minLength: 1, maxLength: 2048 };
 const catalogId = { type: 'string', minLength: 1, maxLength: 256 };
 const catalogQuery = { type: 'string', maxLength: 200 };
-const catalogDimension = { enum: ['2d', '3d'] };
+const catalogDimension = { enum: ['2d', '3d', 'texture', 'audio'] };
 const catalogCursor = { type: 'string', minLength: 36, maxLength: 36, description: 'Pass the previous nextCursor with the same query and dimension. A null nextCursor ends the results.' };
 
 export const capabilityDiscoverActions = ['list', 'describe', 'quote', 'providers', 'models'] as const;
@@ -132,14 +133,14 @@ export const jobManageTool = {
       additionalProperties: true,
     })),
   },
-  annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+  annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
 };
 
 export const assetManageTool = {
   name: 'openmotion_asset_manage',
   title: 'OpenMotion · Asset Manage',
   description:
-    'browse_models opens the free game asset catalog in a Studio conversation. For browse_models or search_models use dimension=2d for sprites, tiles and UI art or dimension=3d (default) for models. An empty query browses featured assets for that dimension. acquire_model takes the selected downloadable id and conversationId and presents a local preview. For a source-only item or failed download, follow the provider handoff in openmotion://workflow/game/sourcing using the result’s sourceUrl. ' +
+    'browse_models opens the free game asset catalog in a Studio conversation. For browse_models or search_models use dimension=2d for sprites, tiles and UI art, dimension=3d (default) for models (use query="opengame-kits" or prop keywords to find offline semantic white-box GLBs), dimension=texture for tileable CC0 PBR textures, or dimension=audio for curated CC0 game sound packs. Pass nextCursor as cursor with the same search_models query and dimension to see more results. An empty query browses featured assets for that dimension. acquire_model takes the selected downloadable id and conversationId, presents a local preview, and for GLB models also registers a publish-safe AssetLibrary mediaUrl (/motion-api/assets/<assetId>/versions/<versionId>/file) plus semanticSlots and movableNodes for built-in kits. For a source-only item or failed download, follow the provider handoff in openmotion://workflow/game/sourcing using the result’s sourceUrl. ' +
     'Manage workspace assets, immutable versions, capability provenance and Brand Kits. present_asset adds a reopenable preview to an explicitly selected Studio conversationId. Supply pinned library assetId and versionId, or a relative path to a supported image, audio, video, model or sprite atlas in that conversation’s workspace. For GLB files, optionally pass an exact embedded animation name. list/get inspect assets, versions, capabilityId/capabilityOptions and parent/reference provenance; read returns bounded image previews, video frames or 16 kHz audio clips for a pinned assetId+versionId, or composites 1–12 pinned image items into one contact sheet PNG (optional maxEdge 128–1024); import copies a real local file (max 500 MB); update renames, trashes/restores or switches currentVersionId while retaining history; import_to_project copies a pinned version into a target project without altering its timeline; brand_kit manages style-only Brand Kits.',
   inputSchema: {
     ...object(
@@ -203,7 +204,7 @@ export const assetManageTool = {
       },
     ],
   },
-  annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
+  annotations: externalDestructiveActionAnnotations,
 };
 
 export const capabilityMetaTools = [

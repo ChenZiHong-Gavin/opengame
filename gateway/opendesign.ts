@@ -1,11 +1,17 @@
 import { readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import type { GenerationJob, MediaModalityLimit, MediaModelEndpoint, MediaModelLimits, Model } from '../shared/gateway.ts';
+import type { GenerationJob, MediaModalityLimit, MediaModelLimits, Model } from '../shared/gateway.ts';
 import { isSfxModel, isSpeechModel } from '../shared/audio-kind.ts';
 import { openDesignImageReferenceCap } from '../shared/opendesign-models.ts';
 import { assertOpenDesignMediaRequestParameters, resolveGenerationParameters } from '../shared/generation-options.ts';
-import { apiJson, publicProviderFetch, ProviderError, readUpstreamErrorCode, retryIdempotentSubmit, retryRead, withErrorMeta, type Fetcher } from './network.ts';
+import {
+  applyAmrSpatialRowPatch,
+  getAmrSpatialFallbackLabel,
+  getAmrSpatialParameters,
+  type AmrSpatialParameter,
+} from '../shared/amr-media-contract.ts';
+import { apiJson, isPreConnectNetworkError, publicProviderFetch, ProviderError, readUpstreamErrorCode, retryIdempotentSubmit, retryRead, withErrorMeta, type Fetcher } from './network.ts';
 import { resolveRemoteTaskUpstreamCode } from '../tracking/tool-fields.ts';
 import type { ProviderAdapter, ProviderContext } from './providers.ts';
 import {
@@ -17,16 +23,13 @@ import {
 } from './reference-upload.ts';
 
 export const productionApi = 'https://amr-api.open-design.ai';
-// Phase 1 OPEND-5839 migration: request strictly additive `expand=schema` metadata alongside
-// legacy `capabilities`, with automatic fallback to `OPEN_DESIGN_MEDIA_MODELS_LEGACY_PATH` on HTTP 400/422
-// for older or strict custom gateways. Existing `TODO(OPEND-5839)` fallbacks remain active for known
-// models until OPEND-5552 + OPEND-6182 land in production.
-export const OPEN_DESIGN_MEDIA_MODELS_LEGACY_PATH = '/api/v1/media/models?include_audio=true';
-export const OPEN_DESIGN_MEDIA_MODELS_PATH = '/api/v1/media/models?include_audio=true&expand=schema';
+// Native ADR 0005 media catalog path (OPEND-5839 `expand=schema` retired; transitional audio/spatial
+// rules live in `shared/amr-media-contract.ts` until replaced by the official multimodal SDK).
+export const OPEN_DESIGN_MEDIA_MODELS_PATH = '/api/v1/media/models?include_audio=true';
 const CLOUD_MODEL_ID_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._/-]{0,179}$/;
 const ACCOUNT_MODEL_ID_PATTERN = /^[\w./:-]{1,180}$/;
 
-/** Fetch `/api/v1/media/models` with `expand=schema`, falling back once to the legacy query on HTTP 400/422. */
+/** Fetch the native ADR 0005 `/api/v1/media/models` catalogue. */
 export async function fetchOpenDesignMediaModels(
   baseUrl: string,
   bearer: string,
@@ -41,14 +44,7 @@ export async function fetchOpenDesignMediaModels(
     ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
     ...(options.maxBytes !== undefined ? { maxBytes: options.maxBytes } : {}),
   };
-  try {
-    return await apiJson(fetcher, baseUrl + OPEN_DESIGN_MEDIA_MODELS_PATH, init, limits);
-  } catch (error) {
-    if (error instanceof ProviderError && (error.status === 400 || error.status === 422)) {
-      return apiJson(fetcher, baseUrl + OPEN_DESIGN_MEDIA_MODELS_LEGACY_PATH, init, limits);
-    }
-    throw error;
-  }
+  return apiJson(fetcher, baseUrl + OPEN_DESIGN_MEDIA_MODELS_PATH, init, limits);
 }
 
 /** Custom Cloud gateways keep their existing idempotency protocol. */
@@ -65,10 +61,6 @@ const MAX_MODEL_DESCRIPTION_CHARS = 1500;
 const MAX_MODEL_LABEL_CHARS = 120;
 const MAX_RECOMMENDED_CAPABILITIES = 16;
 const MAX_CAPABILITY_TAG_CHARS = 64;
-const MAX_SCHEMA_DEPTH = 12;
-const MAX_SCHEMA_KEYS = 128;
-const MAX_SCHEMA_ARRAY_ITEMS = 256;
-const MAX_SCHEMA_JSON_BYTES = 65_536;
 const SAFE_OPERATION_NAME_PATTERN = /^[a-z][a-z0-9_-]{0,63}$/i;
 const MIME_TYPE_PATTERN = /^[a-z0-9][a-z0-9!#$&^_.+-]{0,63}\/[a-z0-9][a-z0-9!#$&^_.+-]{0,63}$/i;
 
@@ -135,63 +127,7 @@ export function parseMediaModelLimits(raw: unknown): MediaModelLimits | undefine
   };
 }
 
-export function parseMediaModelEndpoints(raw: unknown): MediaModelEndpoint[] | undefined {
-  if (!Array.isArray(raw)) return undefined;
-  const endpoints: MediaModelEndpoint[] = [];
-  for (const item of raw) {
-    if (endpoints.length >= 16) break;
-    if (!isPlainRecord(item)) continue;
-    const method = item.method === 'GET' || item.method === 'POST' ? item.method : undefined;
-    const rawPath = typeof item.path === 'string' ? item.path.trim() : '';
-    if (!method || !rawPath || !rawPath.startsWith('/') || rawPath.startsWith('//') || rawPath.length > 256) continue;
-    endpoints.push({ method, path: rawPath });
-  }
-  return endpoints.length > 0 ? endpoints : undefined;
-}
-
-function cloneBoundedJson(value: unknown, depth: number): unknown {
-  if (value === null || typeof value === 'string' || typeof value === 'boolean') return value;
-  if (typeof value === 'number') return Number.isFinite(value) ? value : undefined;
-  if (depth >= MAX_SCHEMA_DEPTH) return undefined;
-  if (Array.isArray(value)) {
-    const out: unknown[] = [];
-    for (let i = 0; i < Math.min(value.length, MAX_SCHEMA_ARRAY_ITEMS); i++) {
-      const cloned = cloneBoundedJson(value[i], depth + 1);
-      if (cloned !== undefined) out.push(cloned);
-    }
-    return out;
-  }
-  if (isPlainRecord(value)) {
-    const out: Record<string, unknown> = {};
-    let count = 0;
-    for (const [k, v] of Object.entries(value)) {
-      if (count >= MAX_SCHEMA_KEYS) break;
-      if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
-      const cloned = cloneBoundedJson(v, depth + 1);
-      if (cloned !== undefined) {
-        out[k] = cloned;
-        count++;
-      }
-    }
-    return out;
-  }
-  return undefined;
-}
-
-export function sanitizeInputSchema(raw: unknown): Record<string, unknown> | undefined {
-  if (!isPlainRecord(raw)) return undefined;
-  if (raw.type !== 'object' && !isPlainRecord(raw.properties)) return undefined;
-  const cloned = cloneBoundedJson(raw, 0);
-  if (!isPlainRecord(cloned)) return undefined;
-  try {
-    if (Buffer.byteLength(JSON.stringify(cloned), 'utf8') > MAX_SCHEMA_JSON_BYTES) return undefined;
-  } catch {
-    return undefined;
-  }
-  return cloned;
-}
-
-export function extractSchemaOperations(row: any, inputSchema?: Record<string, unknown>): string[] | undefined {
+export function extractSpatialOperations(row: any): string[] | undefined {
   const ops = new Set<string>();
   const addList = (raw: unknown) => {
     if (!Array.isArray(raw)) return;
@@ -203,61 +139,7 @@ export function extractSchemaOperations(row: any, inputSchema?: Record<string, u
   };
   addList(row?.capabilities?.operations);
   addList(row?.operations);
-  const schemaProps = isPlainRecord(inputSchema?.properties) ? inputSchema!.properties : undefined;
-  const opField = isPlainRecord(schemaProps?.operation) ? schemaProps!.operation : undefined;
-  addList(opField?.enum);
   return ops.size > 0 ? [...ops] : undefined;
-}
-
-export type CompactSchemaParameter = {
-  key: string;
-  type?: string;
-  enum?: (string | number | boolean)[];
-  default?: string | number | boolean;
-  min?: number;
-  max?: number;
-  required?: boolean;
-  description?: string;
-};
-
-export function extractSchemaParameterSummary(
-  inputSchema?: Record<string, unknown>,
-  maxParams = 28,
-): CompactSchemaParameter[] | undefined {
-  const rootProps = isPlainRecord(inputSchema?.properties) ? inputSchema!.properties : undefined;
-  const paramsNode = isPlainRecord(rootProps?.parameters) ? rootProps!.parameters : undefined;
-  const paramProps = isPlainRecord(paramsNode?.properties) ? paramsNode!.properties : undefined;
-  if (!paramProps) return undefined;
-  const requiredSet = new Set(
-    Array.isArray(paramsNode?.required)
-      ? paramsNode!.required.filter((entry): entry is string => typeof entry === 'string')
-      : [],
-  );
-  const summary: CompactSchemaParameter[] = [];
-  for (const [key, rawDef] of Object.entries(paramProps)) {
-    if (summary.length >= maxParams) break;
-    if (!isPlainRecord(rawDef)) continue;
-    const item: CompactSchemaParameter = { key };
-    if (typeof rawDef.type === 'string' && rawDef.type.trim()) item.type = rawDef.type.trim();
-    if (Array.isArray(rawDef.enum)) {
-      const values = rawDef.enum
-        .filter((v): v is string | number | boolean => typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean')
-        .slice(0, 16);
-      if (values.length > 0) item.enum = values;
-    }
-    if (typeof rawDef.default === 'string' || typeof rawDef.default === 'number' || typeof rawDef.default === 'boolean') {
-      item.default = rawDef.default;
-    }
-    if (typeof rawDef.minimum === 'number' && Number.isFinite(rawDef.minimum)) item.min = rawDef.minimum;
-    if (typeof rawDef.maximum === 'number' && Number.isFinite(rawDef.maximum)) item.max = rawDef.maximum;
-    if (requiredSet.has(key)) item.required = true;
-    if (typeof rawDef.description === 'string') {
-      const clean = rawDef.description.replace(/\s+/g, ' ').trim();
-      if (clean) item.description = clean.length > 140 ? `${clean.slice(0, 139)}…` : clean;
-    }
-    summary.push(item);
-  }
-  return summary.length > 0 ? summary : undefined;
 }
 
 function publishedDisplayName(row: any): string | undefined {
@@ -298,23 +180,6 @@ function openDesignAudioKind(kind: unknown): 'speech' | 'music' | 'sfx' | undefi
   return undefined;
 }
 
-// TODO(OPEND-5839): remove once OPEND-6182 fixes byteplus-tts-2 TTS 1.0 voice enums in production Admin.
-const INTERIM_SHIELDED_SPEECH_MODELS = new Set(['byteplus-tts-2', 'elevenlabs-v3']);
-
-function extractSchemaSpeechVoices(modelId: string, audioKind: 'speech' | 'music' | 'sfx' | undefined, rawSchema: unknown): string[] | undefined {
-  if (audioKind !== 'speech' || INTERIM_SHIELDED_SPEECH_MODELS.has(modelId)) return undefined;
-  if (!isPlainRecord(rawSchema) || !isPlainRecord(rawSchema.properties)) return undefined;
-  const voiceField = rawSchema.properties.voice;
-  if (!isPlainRecord(voiceField) || !Array.isArray(voiceField.enum)) return undefined;
-  const voices = [...new Set(
-    voiceField.enum
-      .filter((entry): entry is string => typeof entry === 'string')
-      .map(entry => entry.trim())
-      .filter(entry => entry.length > 0 && entry.length <= 120),
-  )].slice(0, MAX_SCHEMA_ARRAY_ITEMS);
-  return voices.length > 0 ? voices : undefined;
-}
-
 export function parseOpenDesignMediaCatalog(rows: unknown[], provider: 'opendesign' | 'account'): ParsedOpenDesignMediaModel[] {
   const idPattern = provider === 'account' ? ACCOUNT_MODEL_ID_PATTERN : CLOUD_MODEL_ID_PATTERN;
   return rows
@@ -323,7 +188,6 @@ export function parseOpenDesignMediaCatalog(rows: unknown[], provider: 'opendesi
     .map((row: any) => {
       const audioKind = openDesignAudioKind(row.kind);
       const limits = parseMediaModelLimits(row.limits);
-      const schemaVoices = extractSchemaSpeechVoices(row.model, audioKind, row.input_schema);
       return {
         id: `${provider}:${row.model}`,
         provider,
@@ -337,7 +201,6 @@ export function parseOpenDesignMediaCatalog(rows: unknown[], provider: 'opendesi
         ...routingMetadata(row),
         ...inputImages(row, provider),
         ...(limits ? { limits } : {}),
-        ...(schemaVoices ? { schemaVoices } : {}),
       };
     });
 }
@@ -356,42 +219,33 @@ export type Cloud3dModelEntry = {
   capabilities?: Record<string, unknown>;
   operations?: string[];
   limits?: MediaModelLimits;
-  endpoints?: MediaModelEndpoint[];
-  inputSchema?: Record<string, unknown>;
+  parameters?: AmrSpatialParameter[];
   description?: string;
   recommendedCapabilities?: string[];
   tier?: 'flagship' | 'balanced' | 'fast';
   bestFor?: string[];
 };
 
-const SPATIAL_3D_LABELS: Record<string, string> = {
-  'tripo-3.0': 'Tripo 3D v3 (GLB + PBR + optional rig/retarget)',
-};
-const SPATIAL_WORLD_LABELS: Record<string, string> = {
-  'worldlabs-atlas': 'World Labs Atlas v2 (Scene frames, RGB-D, Splats & Mesh)',
-};
-
 function filterSpatialEntries(
   models: unknown[],
   kind: '3d_generations' | 'world_generations',
-  labels: Record<string, string>,
 ): Cloud3dModelEntry[] {
   return models
     .filter((row: any) => row?.enabled !== false && typeof row?.model === 'string' && CLOUD_MODEL_ID_PATTERN.test(row.model) && row.kind === kind)
-    .map((row: any) => {
+    .map((rawRow: any) => {
+      // Transitional AMR spatial patch: server-wins when present, missing-field fallbacks from shared/amr-media-contract.ts.
+      const row = applyAmrSpatialRowPatch(rawRow) as any;
       const limits = parseMediaModelLimits(row.limits);
-      const endpoints = parseMediaModelEndpoints(row.endpoints);
-      const inputSchema = sanitizeInputSchema(row.input_schema);
-      const operations = extractSchemaOperations(row, inputSchema);
+      const operations = extractSpatialOperations(row);
+      const parameters = getAmrSpatialParameters(row.model);
       return {
         modelId: row.model,
-        label: publishedDisplayName(row) ?? labels[row.model] ?? row.model,
+        label: publishedDisplayName(row) ?? getAmrSpatialFallbackLabel(row.model) ?? row.model,
         ...routingMetadata(row),
         ...(row.capabilities && typeof row.capabilities === 'object' && !Array.isArray(row.capabilities) ? { capabilities: row.capabilities } : {}),
         ...(operations ? { operations } : {}),
         ...(limits ? { limits } : {}),
-        ...(endpoints ? { endpoints } : {}),
-        ...(inputSchema ? { inputSchema } : {}),
+        ...(parameters?.length ? { parameters } : {}),
       };
     });
 }
@@ -401,12 +255,11 @@ export async function cloudSpatialCatalog(
   bearer: string,
   fetcher: Fetcher = publicProviderFetch,
 ): Promise<{ models3d: Cloud3dModelEntry[]; modelsWorld: Cloud3dModelEntry[] }> {
-  // AMR returns only image/video unless include_audio=true is passed; falls back to legacy query on 400/422.
   const body = await fetchOpenDesignMediaModels(baseUrl, bearer, fetcher);
   if (!Array.isArray(body.models)) return { models3d: [], modelsWorld: [] };
   return {
-    models3d: filterSpatialEntries(body.models, '3d_generations', SPATIAL_3D_LABELS),
-    modelsWorld: filterSpatialEntries(body.models, 'world_generations', SPATIAL_WORLD_LABELS),
+    models3d: filterSpatialEntries(body.models, '3d_generations'),
+    modelsWorld: filterSpatialEntries(body.models, 'world_generations'),
   };
 }
 
@@ -422,8 +275,14 @@ export async function cloudWorldModels(baseUrl: string, bearer: string, fetcher:
 function inputImages(row: any, provider: 'opendesign' | 'account' = 'opendesign'): Partial<Model> {
   const capabilities = row.capabilities && typeof row.capabilities === 'object' && !Array.isArray(row.capabilities) ? row.capabilities as Record<string, unknown> : undefined;
   if (!capabilities) return {};
+  if (row.kind === 'image' && capabilities.max_input_images === 0) {
+    return {
+      nativeOptions: capabilities,
+      maxInputImages: 0,
+      ...(provider === 'opendesign' || capabilities.edits === true ? { supportsImageReference: false } : {}),
+    };
+  }
   const max = Number.isInteger(capabilities.max_input_images) && (capabilities.max_input_images as number) > 0 ? capabilities.max_input_images as number : undefined;
-  // TODO(OPEND-5839): remove openDesignImageReferenceCap fallback once expand=schema guarantees max_input_images on all edit-capable image models.
   if (row.kind === 'image' && capabilities.edits === true) {
     const cap = max ?? (provider === 'opendesign' ? openDesignImageReferenceCap(row.model) ?? 1 : undefined);
     return { nativeOptions: capabilities, supportsImageReference: true, ...(cap !== undefined ? { maxInputImages: cap } : {}) };
@@ -534,16 +393,44 @@ export async function uploadInputs(
       transport: {
         uploadAttempt: async (prepared, keySuffix) => {
           await ctx.progress('uploading');
-          // Do not auto-retry POST /uploads: AMR allocates a fresh asset_id on every call rather than replaying Idempotency-Key.
-          const created = await apiJson(fetcher, api + '/uploads', {
-            method: 'POST',
-            headers: { ...headers, 'Idempotency-Key': `${jobId}-upload-${index}${keySuffix}` },
-            body: JSON.stringify({ size_bytes: prepared.bytes.length, mime_type: prepared.mimeType }),
-            signal: ctx.signal,
-          });
+          // AMR allocates a fresh asset_id on every POST /uploads call rather than replaying Idempotency-Key.
+          // Only retry pre-connect network failures (where no TCP/TLS connection reached AMR) — never
+          // post-connect drops or HTTP responses.
+          const maxCreateAttempts = 3;
+          let created!: Record<string, unknown>;
+          for (let createAttempt = 1; ; createAttempt++) {
+            try {
+              if (createAttempt > 1) {
+                await ctx.progress('uploading');
+                await retryOptions?.verifyBeforeRetry?.();
+              }
+              created = await apiJson(
+                fetcher,
+                api + '/uploads',
+                {
+                  method: 'POST',
+                  headers: { ...headers, 'Idempotency-Key': `${jobId}-upload-${index}${keySuffix}` },
+                  body: JSON.stringify({ size_bytes: prepared.bytes.length, mime_type: prepared.mimeType }),
+                  signal: ctx.signal,
+                },
+                { timeoutMs: 45_000 },
+              );
+              break;
+            } catch (error) {
+              if (ctx.signal.aborted || !isPreConnectNetworkError(error) || createAttempt >= maxCreateAttempts) {
+                throw error;
+              }
+              await ctx.progress('reconnecting');
+              ctx.signal.throwIfAborted();
+              const baseDelayMs = retryOptions?.baseDelayMs ?? 2000;
+              await delay(Math.min(baseDelayMs * createAttempt, 10_000), undefined, { signal: ctx.signal });
+            }
+          }
           if (typeof created.asset_id !== 'string' || !/^[a-zA-Z0-9_-]{1,180}$/.test(created.asset_id) || typeof created.upload_url !== 'string' || !created.upload_url.startsWith('https://')) {
             throw new Error('OpenDesign Cloud did not return an upload target');
           }
+          const createdAssetId = created.asset_id;
+          const uploadUrl = created.upload_url;
           // Presigned storage PUT is idempotent: retry transient network drops and 5xx/429, never 4xx (e.g. 413/403).
           let putAttempt = 0;
           await retryRead(
@@ -553,7 +440,7 @@ export async function uploadInputs(
                 await ctx.progress('uploading');
                 await retryOptions?.verifyBeforeRetry?.();
               }
-              const put = await fetcher(created.upload_url, {
+              const put = await fetcher(uploadUrl, {
                 method: 'PUT',
                 headers: { 'Content-Type': prepared.mimeType, 'Content-Length': String(prepared.bytes.length) },
                 body: prepared.bytes as unknown as BodyInit,
@@ -581,7 +468,7 @@ export async function uploadInputs(
                 await ctx.progress('uploading');
                 await retryOptions?.verifyBeforeRetry?.();
               }
-              return apiJson(fetcher, api + `/uploads/${created.asset_id}/commit`, {
+              return apiJson(fetcher, api + `/uploads/${createdAssetId}/commit`, {
                 method: 'POST',
                 headers: { ...headers, 'Idempotency-Key': `${jobId}-commit-${index}${keySuffix}` },
                 body: '{}',
@@ -596,7 +483,7 @@ export async function uploadInputs(
             },
           );
           if (committed.status !== 'ready') throw new Error('OpenDesign Cloud did not accept the reference image');
-          return created.asset_id;
+          return createdAssetId;
         },
       },
     });

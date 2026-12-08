@@ -37,7 +37,7 @@ export const openDesignVideoModels: readonly OpenDesignVideoEntry[] = [
     label: 'Magi-2',
     badge: 'New',
     tagline: '1080p cinematic video with built-in synchronized audio.',
-    durations: { min: 4, max: 5, default: 4 },
+    durations: { min: 4, max: 5, default: 5 },
     resolutions: ['1080p'],
     ratios: ['16:9', '4:3', '1:1', '3:4', '9:16', '21:9'],
   },

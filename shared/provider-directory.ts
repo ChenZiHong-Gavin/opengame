@@ -46,10 +46,8 @@ export type DirectoryModel = ModelMetadata & {
   maxInputImages?: number;
   /** Provider-published native options (durations, resolutions, ratios, quality, sizes, profiles). */
   nativeOptions?: Record<string, unknown>;
-  /** Server-published input limits from `expand=schema`. */
+  /** Optional model input limits (prompt length, upload byte cap, allowed MIME types). */
   limits?: MediaModelLimits;
-  /** Compact server-published speech voice IDs extracted from `expand=schema` for newly onboarded speech models. */
-  schemaVoices?: string[];
 };
 export type ProviderDirectory = {
   providers: ProviderConnection[]; models: DirectoryModel[];

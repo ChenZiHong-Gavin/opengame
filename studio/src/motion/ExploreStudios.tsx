@@ -5,7 +5,7 @@ import { TemplateIndustryMenu } from './TemplateIndustryMenu';
 import { SkillSubmissionLink } from './SkillSubmissionLink';
 import { templateContributionUrl } from './templateContribution';
 import { MotionIcon } from './icons';
-import { memo, useCallback, useMemo, useState, type ReactNode } from 'react';
+import { memo, Suspense, useCallback, useMemo, useRef, useState, type ReactNode } from 'react';
 import { exploreCommunities, findMediaStudio, findTechniqueStudio, type CreativeStudio, type ExploreCommunity, type MediaStudio } from '../../../shared/studio-catalog';
 import type { GalleryTemplate, TemplatePage } from '../../../shared/catalog';
 import type { ExploreFilters, TemplateCollection } from './workspacePageRouting';
@@ -24,12 +24,18 @@ import { sceneExamples, type SceneExample } from './sceneShowcase';
 import { editingPresets, motionSkills, skillCategories, type SkillCategory, type MotionSkill } from './skillCatalog';
 import { useWorkspaceChrome } from './WorkspaceChromeContext';
 import { ExploreActionLabel, ExploreTemplateCard, TemplatePromptAction, useExploreTemplates, useExploreTemplateShelf, type ExploreTemplateFilter } from './ExploreTemplates';
-import { ExploreFableGames, ExploreGameTemplates, ModelCollection } from './ExploreStories';
+import { ExploreFableGames, ExploreGameTemplates, ExploreSeedanceBanner, ModelCollection } from './ExploreStories';
 import { GameCommunityExploreSection } from './game/GameCommunityExploreSection';
 import { StoryCard } from './ModelStoryGallery';
 import { gptImageStory, seedanceStory } from './exploreModelStories';
 import { ExploreSpotlight, featuredSceneIds } from './ExploreSpotlight';
 import { ExploreBlackFridayHero } from './ExploreBlackFridayHero';
+import { NewsColumn } from './HomeNews';
+import { MotionTemplateShelf } from './MotionTemplateShelf';
+import { HomeGameShelf } from './HomeGameShelf';
+import { HOME_COMMUNITY_PATH } from './homeRoutes';
+import { lazyWithChunkReload } from '../utils/chunkReload';
+import { useInRouterContext, useLocation } from 'react-router';
 import { ExploreBlackFridaySpotlight } from './ExploreBlackFridaySpotlight';
 import type { ExploreCampaign } from './campaignAttribution';
 import { SkillMedia } from './SkillMedia';
@@ -41,12 +47,17 @@ import { destinationTarget, reportCreativeClick, type CreativeTarget } from './e
 import { skillCategoryId } from './pageTracking';
 import { optionId, send, slugField } from './reporting';
 import { ExploreDesignSection } from '../design/scenes/ExploreDesignSection';
+import { HomeDesignShelf } from '../design/scenes/HomeDesignShelf';
 import type { DesignTabId } from '../design/scenes/DesignSceneTabs';
 import { scenarioDefinitions, type ScenarioId } from '../../../shared/scenarios';
 import { communityGames, coverUrl, genreLabels } from './game/gameCatalog';
 import { localizedGameTitle } from './game/gameSuperAgent';
 import '../../../packages/design-system/studio/discovery.css';
 import './sceneDiscovery.css';
+
+// Home-only blocks load with the page that shows them, keeping model-hub catalogs and the game feed out of Explore's static graph.
+const HomeLanding = lazyWithChunkReload(() => import('./HomeLanding').then(m => ({ default: m.HomeLanding })));
+const HomeCommunity = lazyWithChunkReload(() => import('./HomeCommunity').then(m => ({ default: m.HomeCommunity })));
 
 type ExploreArea = Parameters<typeof reportCreativeClick>[1];
 const track = (area: ExploreArea, element: Parameters<typeof reportCreativeClick>[2], target: CreativeTarget = {}) => reportCreativeClick('explore', area, element, target);
@@ -113,8 +124,12 @@ type ExploreProps = {
   onOpenScenarioHub?: () => void;
   onOpenGameStudio?: (gameId?: string, view?: 'templates') => void;
   onBuildGameInSuperAgent?: () => void;
+  /** Opens a new Super Agent chat in its default mode. */
+  onOpenAgent?: () => void;
   /** Owner-provided checkout-return marker so the hero stays covered while Explore is inside `<Activity>`. */
   onMarkHeroCheckoutReturn?: (entryId: string) => void;
+  /** Same as onMarkHeroCheckoutReturn, for the Black Friday card beside the home model grid. */
+  onMarkGridCheckoutReturn?: (entryId: string) => void;
   active: boolean;
   filters: ExploreFilters;
 };
@@ -647,19 +662,54 @@ function ExploreCollection({ community, firstPages, blackFridayHero, ...props }:
   </>;
 }
 
+/** Explore reads the route to tell home from its Community page; it also renders outside a router (embeds, tests). */
 export function ExploreStudios(props: ExploreProps) {
+  return useInRouterContext() ? <RoutedExploreStudios {...props} /> : <ExploreStudiosView {...props} pathname={window.location.pathname} />;
+}
+
+function RoutedExploreStudios(props: ExploreProps) {
+  const { pathname } = useLocation();
+  // While Explore sits hidden behind another page, keep the route it was showing, so returning to the
+  // community feed finds its open post and filters instead of a freshly mounted home.
+  const shown = useRef(pathname);
+  // Only Explore's own paths count: on the way out the location changes before `active` turns off.
+  if (props.active && (pathname === '/' || pathname === '/explore' || pathname.startsWith('/explore/'))) shown.current = pathname;
+  return <ExploreStudiosView {...props} pathname={shown.current} />;
+}
+
+function ExploreStudiosView({ pathname, ...props }: ExploreProps & { pathname: string }) {
   const { t, locale } = useI18n();
   const { openLibrary, openSkills } = useWorkspaceChrome();
   const [firstPages] = useState(() => new Map<string, TemplatePage>());
   const { showHero: showBlackFridayHero, expire: expireHeroCampaign } = props.campaign;
   const community = exploreCommunities.find(item => item.id === props.filters.community);
   const isExploreHome = !community && !props.filters.medium;
-  return <main className="om-explore">
-    {showBlackFridayHero && <ExploreBlackFridayHero active={props.active} onExpire={expireHeroCampaign}
+  const openGame = (gameId?: string, view?: 'templates') => {
+    if (props.onOpenGameStudio) props.onOpenGameStudio(gameId, view);
+    else { const studio = findTechniqueStudio('game'); if (studio) props.onChooseStudio(studio); }
+  };
+  const homeTemplatesRoot = useRef<HTMLDivElement>(null);
+  if (isExploreHome && pathname.replace(/\/$/, '') === HOME_COMMUNITY_PATH) {
+    return <main className="om-explore" data-home-community>
+      <Suspense fallback={null}><HomeCommunity onOpenGame={id => openGame(id)} onOpenAgent={() => props.onBuildGameInSuperAgent ? props.onBuildGameInSuperAgent() : openGame()} /></Suspense>
+    </main>;
+  }
+  return <main className="om-explore" data-home-landing={isExploreHome || undefined}>
+    {isExploreHome && <Suspense fallback={null}><HomeLanding showCampaignHero={showBlackFridayHero} active={props.active} onExpireCampaign={expireHeroCampaign}
+      onMarkHeroCheckoutReturn={props.onMarkHeroCheckoutReturn} onMarkGridCheckoutReturn={props.onMarkGridCheckoutReturn} onOpenModelHub={props.onModelHub} onOpenModel={target => props.onNavigate(target)}
+      onOpenAgent={() => props.onOpenAgent ? props.onOpenAgent() : props.onBuildGameInSuperAgent?.()} /></Suspense>}
+    {showBlackFridayHero && !isExploreHome && <ExploreBlackFridayHero active={props.active} onExpire={expireHeroCampaign}
       onMarkCheckoutReturn={props.onMarkHeroCheckoutReturn} />}
-    <div className="om-discovery-page">
-      <header className={showBlackFridayHero ? 'om-discovery-heading om-discovery-heading-compact' : 'om-discovery-heading'}>
-        {!showBlackFridayHero && <h1 className="om-explore-title">{t(!community && props.filters.medium ? mediaLabels[props.filters.medium] : 'Explore')}</h1>}
+    {isExploreHome ? <div className="om-discovery-page om-home-templates" ref={homeTemplatesRoot}>
+      <ExploreFableGames onOpenGame={id => openGame(id)} onOpenCollection={props.onModelHub} />
+      <HomeGameShelf onOpenGame={id => openGame(id)} onOpenAll={() => openGame(undefined, 'templates')} />
+      <ExploreSeedanceBanner onNavigate={props.onNavigate} onOpenCollection={props.onModelHub} />
+      <MotionTemplateShelf root={homeTemplatesRoot} active={props.active} maxItems={8} tracking={{ page: 'explore', area: 'explore_feed' }} />
+      {props.onSelectDesignScene && props.onOpenDesignProject && <HomeDesignShelf active={props.active} onSelectDesignScene={props.onSelectDesignScene} onOpenProject={props.onOpenDesignProject} />}
+      <NewsColumn onOpen={() => openGame(undefined, 'templates')} />
+    </div> :     <div className="om-discovery-page">
+      <header className={showBlackFridayHero || isExploreHome ? 'om-discovery-heading om-discovery-heading-compact' : 'om-discovery-heading'}>
+        {!showBlackFridayHero && !isExploreHome && <h1 className="om-explore-title">{t(!community && props.filters.medium ? mediaLabels[props.filters.medium] : 'Explore')}</h1>}
         {isExploreHome && <nav className="om-explore-nav om-choice-tabs" aria-label={t('Explore')}>
           <Button type="button" variant="ghost" className="om-nav-item" icon={<RemixIcon className="om-explore-nav-icon" name="apps-2-line" size={16} />} onClick={event => {
             track('explore_tabs', 'template_library');
@@ -674,7 +724,7 @@ export function ExploreStudios(props: ExploreProps) {
       <div className="om-explore-sections" data-explore-home={isExploreHome}>
         <ExploreCollection key={locale + '/' + (community?.id ?? '')} firstPages={firstPages} community={community} blackFridayHero={showBlackFridayHero} {...props} />
       </div>
-    </div>
+    </div>}
     <CapabilityIndex {...props} />
   </main>;
 }

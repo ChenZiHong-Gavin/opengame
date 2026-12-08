@@ -2,11 +2,11 @@
 // A template declares them in its card (`remix` in templates/games/<id>/game.json) and ships the looks
 // inside its own bundle under skins/<id>/, so a remix copy carries every look with it. The player swaps
 // the look, drags numbers and drops in a hero picture before any Agent runs.
-// What the player picked is remembered in this browser only: the service does not yet store the
-// pick on the copy (see GameRemixOptions.skinId / params). The state below stands in until it does.
+// Selections on a workspace copy are persisted to the backend (`game.json` + `remix-assets/`) so shared
+// links, exports, and reloads match Studio, while browser storage keeps trial picks and instant UI state.
 import { useSyncExternalStore } from 'react';
-import type { GameCard, GameRemixSpec, HeroAiSubject, HeroAiView } from '../../../../shared/game-contract';
-import { bundledGames } from './gameCatalog';
+import type { GameCard, GameRemixAssetOverride, GameRemixSpec, GameRemixStateInput, HeroAiSubject, HeroAiView } from '../../../../shared/game-contract';
+import { bundledGames, gameApi } from './gameCatalog';
 
 export type GameSkin = GameRemixSpec['skins'][number];
 export type GameParam = GameRemixSpec['params'][number];
@@ -35,8 +35,10 @@ export type AiTheme = {
   /** The first words of the description, shown under the thumbnail. */
   name: string;
   prompt: string;
-  /** Picture name in the game's bundle → data URL. */
+  /** Picture name in the game's bundle → data URL, or a copy-local `remix-assets/...` path when hydrated from disk. */
   assets: Record<string, string>;
+  /** Set only for server-hydrated themes whose files live inside one copy's `remix-assets/` folder; never shared across games or persisted to localStorage. */
+  copyId?: string;
   /** A frame of the game playing this theme (`thumbFrom: 'game'`), or until one is taken, the pictures laid out like one. */
   thumb?: string;
   thumbFrom?: 'game' | 'pictures';
@@ -137,9 +139,9 @@ export function baseSkinId(template: GameSkinTemplate, skinId: string | undefine
 }
 
 /** The look a selection plays: a template look, or a theme the player had drawn (falls back to the original). */
-export function lookFor(template: GameSkinTemplate, skinId: string | undefined, themes: Record<string, AiTheme> = state.aiThemes): RemixLook {
+export function lookFor(template: GameSkinTemplate, skinId: string | undefined, themes: Record<string, AiTheme> = state.aiThemes, copyId?: string): RemixLook {
   const ai = isAiThemeId(skinId) ? themes[skinId] : undefined;
-  if (ai && ai.templateId === template.id) {
+  if (ai && ai.templateId === template.id && (!ai.copyId || ai.copyId === copyId)) {
     const heroAsset = template.heroAsset;
     return { id: ai.id, name: ai.name, thumbUrl: ai.thumb ?? null, ...(heroAsset && ai.assets[heroAsset] ? { hero: ai.assets[heroAsset] } : {}), ai };
   }
@@ -147,9 +149,11 @@ export function lookFor(template: GameSkinTemplate, skinId: string | undefined, 
   return { id: skin?.id ?? ORIGINAL_SKIN_ID, name: skin?.name ?? 'Original version', thumbUrl: skin ? gamePlayFileUrl(template.id, skin.thumb) : null, ...(skin?.hero ? { hero: skin.hero } : {}) };
 }
 
-/** Drawn themes for one template, newest first. */
-export function aiThemesFor(templateId: string, themes: Record<string, AiTheme> = state.aiThemes): AiTheme[] {
-  return Object.values(themes).filter(theme => theme.templateId === templateId).sort((a, b) => b.createdAt - a.createdAt);
+/** Drawn themes for one template (plus any copy-local hydrated theme for `copyId`), newest first. */
+export function aiThemesFor(templateId: string, themes: Record<string, AiTheme> = state.aiThemes, copyId?: string): AiTheme[] {
+  return Object.values(themes)
+    .filter(theme => theme.templateId === templateId && (!theme.copyId || theme.copyId === copyId))
+    .sort((a, b) => b.createdAt - a.createdAt);
 }
 
 /** Only the numbers that differ from the template defaults; this is what travels to `gameApi.remix`. */
@@ -220,6 +224,10 @@ type RemixState = {
   heroLibrary: Record<string, Array<{ id: string; src: string; kind: 'upload' | 'ai' }>>;
   /** Themes the player had drawn, kept in local storage so a copy made with one still has it after a reload. */
   aiThemes: Record<string, AiTheme>;
+  /** In-memory marker bumped after a copy's remix state finishes persisting to disk so share status refreshes. */
+  syncedVersions: Record<string, string>;
+  /** In-memory signal bumped when the player clicks a tile's "1-click reskin" button to reopen the panel. */
+  panelOpenRequest: { gameId: string; seq: number } | null;
 };
 const listeners = new Set<() => void>();
 const emit = () => listeners.forEach(listener => listener());
@@ -241,14 +249,14 @@ const read = <T,>(storage: 'sessionStorage' | 'localStorage', key: string, fallb
 const write = (storage: 'sessionStorage' | 'localStorage', key: string, value: unknown) => {
   try { window[storage].setItem(key, JSON.stringify(value)); } catch { /* private mode or full storage: state stays in memory */ }
 };
-const emptySession = (): Omit<RemixState, 'copies' | 'aiThemes'> => ({ selections: {}, agentEdits: {}, pendingMakeMine: null, heroLibrary: {} });
+const emptySession = (): Omit<RemixState, 'copies' | 'aiThemes' | 'syncedVersions' | 'panelOpenRequest'> => ({ selections: {}, agentEdits: {}, pendingMakeMine: null, heroLibrary: {} });
 const initialState = (): RemixState => {
   const session = typeof window === 'undefined'
     ? emptySession()
     : read('sessionStorage', SESSION_KEY, emptySession());
   const copies = typeof window === 'undefined' ? {} : read<Record<string, GameCopyRecord>>('localStorage', COPIES_KEY, {});
   const aiThemes = typeof window === 'undefined' ? {} : read<Record<string, AiTheme>>('localStorage', AI_THEMES_KEY, {});
-  return { ...session, copies, aiThemes };
+  return { ...session, copies, aiThemes, syncedVersions: {}, panelOpenRequest: null };
 };
 let state: RemixState = initialState();
 /**
@@ -266,7 +274,13 @@ if (typeof window !== 'undefined') {
     // What is stored now is the truth: a theme another tab evicted leaves here too, except one just drawn here
     // that only lives for this visit.
     const stored = read<Record<string, AiTheme>>('localStorage', AI_THEMES_KEY, {});
-    const kept = keepThemeInMemory && state.aiThemes[keepThemeInMemory] && !stored[keepThemeInMemory] ? { [keepThemeInMemory]: state.aiThemes[keepThemeInMemory] } : {};
+    const kept: Record<string, AiTheme> = {};
+    if (keepThemeInMemory && state.aiThemes[keepThemeInMemory] && !stored[keepThemeInMemory]) {
+      kept[keepThemeInMemory] = state.aiThemes[keepThemeInMemory];
+    }
+    for (const [id, theme] of Object.entries(state.aiThemes)) {
+      if (theme.copyId) kept[id] = theme;
+    }
     state = { ...state, aiThemes: { ...stored, ...kept } };
     emit();
   });
@@ -274,7 +288,8 @@ if (typeof window !== 'undefined') {
 /** Local storage holds a few megabytes: when the themes do not fit, the oldest unused ones are left out of it. Returns the ids kept. */
 function writeThemes(themes: Record<string, AiTheme>): Set<string> {
   const inUse = new Set([...Object.values(state.copies).map(copy => copy.skinId), ...Object.values(state.selections).map(pick => pick.skinId)]);
-  let kept = Object.values(themes).sort((a, b) => b.createdAt - a.createdAt);
+  // Copy-local hydrated themes reference disk files inside one copy's `remix-assets/` folder and stay in memory only.
+  let kept = Object.values(themes).filter(theme => !theme.copyId).sort((a, b) => b.createdAt - a.createdAt);
   for (;;) {
     try {
       window.localStorage.setItem(AI_THEMES_KEY, JSON.stringify(Object.fromEntries(kept.map(theme => [theme.id, theme]))));
@@ -290,16 +305,16 @@ const setState = (next: RemixState) => {
   const themesChanged = next.aiThemes !== state.aiThemes;
   state = next;
   if (typeof window !== 'undefined') {
-    const { copies, aiThemes, ...session } = next;
+    const { copies, aiThemes, syncedVersions: _syncedVersions, panelOpenRequest: _panelOpenRequest, ...session } = next;
     write('sessionStorage', SESSION_KEY, session);
     write('localStorage', COPIES_KEY, copies);
     // Pictures are large: written only when the themes themselves changed. Themes left out of storage for room
     // leave the list too, so none can be picked that a reload would lose (except one just drawn, which stays for
-    // this visit while the player is told it is not kept).
+    // this visit while the player is told it is not kept, and copy-local hydrated themes backed by disk files).
     if (themesChanged) {
       writeThemes(aiThemes);
       const stored = read<Record<string, AiTheme>>('localStorage', AI_THEMES_KEY, {});
-      const evicted = Object.keys(aiThemes).filter(id => id !== keepThemeInMemory && !stored[id]);
+      const evicted = Object.keys(aiThemes).filter(id => id !== keepThemeInMemory && !aiThemes[id]?.copyId && !stored[id]);
       if (evicted.length) state = { ...state, aiThemes: Object.fromEntries(Object.entries(aiThemes).filter(([id]) => !evicted.includes(id))) };
     }
   }
@@ -308,10 +323,23 @@ const setState = (next: RemixState) => {
 let keepThemeInMemory: string | null = null;
 
 export const useRemixState = () => useSyncExternalStore(subscribe, () => state, () => state);
+export const useCopySyncedVersion = (copyId: string | null | undefined) =>
+  useSyncExternalStore(
+    subscribe,
+    () => (copyId ? state.syncedVersions[copyId] ?? '' : ''),
+    () => '',
+  );
 export const getRemixState = () => state;
 
 export function setSkinSelection(templateId: string, selection: GameSkinSelection) {
   setState({ ...state, selections: { ...state.selections, [templateId]: selection } });
+}
+let panelOpenSeq = 0;
+/** Signals the active `GameRemixHost` to ensure the 1-click reskin panel is open for `gameId`. */
+export function requestRemixPanelOpen(gameId: string) {
+  panelOpenSeq += 1;
+  state = { ...state, panelOpenRequest: { gameId, seq: panelOpenSeq } };
+  emit();
 }
 export function setPendingMakeMine(templateId: string | null) {
   if (state.pendingMakeMine !== templateId) setState({ ...state, pendingMakeMine: templateId });
@@ -351,7 +379,18 @@ export function updateGameCopy(copyId: string, selection: GameSkinSelection) {
   const existing = state.copies[copyId];
   if (!existing) return;
   const agentHero = existing.agentHero && existing.skinId === selection.skinId && !selection.hero;
-  setState({ ...state, copies: { ...state.copies, [copyId]: { templateId: existing.templateId, createdAt: existing.createdAt, ...selection, ...(agentHero ? { agentHero } : {}) } } });
+  // Switching away from a copy-local hydrated theme prunes its disk files on the server, so drop the stale in-memory entry.
+  const dropHydratedId = existing.skinId !== selection.skinId && state.aiThemes[existing.skinId]?.copyId === copyId
+    ? existing.skinId
+    : null;
+  const nextThemes = dropHydratedId
+    ? Object.fromEntries(Object.entries(state.aiThemes).filter(([id]) => id !== dropHydratedId))
+    : state.aiThemes;
+  setState({
+    ...state,
+    aiThemes: nextThemes,
+    copies: { ...state.copies, [copyId]: { templateId: existing.templateId, createdAt: existing.createdAt, ...selection, ...(agentHero ? { agentHero } : {}) } },
+  });
 }
 export function startAgentEdit(copyId: string, edit: Pick<GameAgentEdit, 'prompt' | 'kind'>) {
   setState({ ...state, agentEdits: { ...state.agentEdits, [copyId]: { ...edit, startedAt: Date.now() } } });
@@ -379,8 +418,171 @@ export function clearAgentEdit(copyId: string) {
   setState({ ...state, agentEdits: rest });
 }
 
+function fitForThemePart(part: ThemeAiPart | undefined): 'cover' | 'contain' {
+  if (part?.fit) return part.fit;
+  if (!part) return 'contain';
+  const cutOut = part.transparent ?? (part.role === 'hero' || part.role === 'prop');
+  return cutOut ? 'contain' : 'cover';
+}
+
+/**
+ * Builds the server-persistable remix payload for a selection (built-in look or AI-drawn theme,
+ * changed numbers, custom/preset hero, and theme asset overrides).
+ */
+export function buildRemixStateInput(
+  template: GameSkinTemplate | null,
+  selection: GameSkinSelection,
+  options?: { aiThemes?: Record<string, AiTheme>; agentHero?: boolean; copyId?: string },
+): GameRemixStateInput {
+  const params = template ? changedParams(template, selection) : selection.params;
+  const themes = options?.aiThemes ?? state.aiThemes;
+  const aiTheme = isAiThemeId(selection.skinId) ? themes[selection.skinId] : undefined;
+  let assets: Record<string, GameRemixAssetOverride> | undefined;
+  if (
+    aiTheme
+    && (!template || aiTheme.templateId === template.id)
+    && (!aiTheme.copyId || aiTheme.copyId === options?.copyId)
+  ) {
+    const entries: Record<string, GameRemixAssetOverride> = {};
+    for (const [name, src] of Object.entries(aiTheme.assets)) {
+      if (options?.agentHero && name === template?.heroAsset) continue;
+      const part = template?.themeAi?.parts.find(item => item.asset === name);
+      entries[name] = { src, fit: fitForThemePart(part) };
+    }
+    if (Object.keys(entries).length > 0) assets = entries;
+  }
+  const heroAsset = template?.heroAsset;
+  const hero = heroAsset && selection.hero ? selection.hero : undefined;
+  return {
+    skinId: selection.skinId,
+    ...(Object.keys(params).length > 0 ? { params } : {}),
+    ...(hero && heroAsset ? { hero, heroAsset } : heroAsset && assets ? { heroAsset } : {}),
+    ...(assets ? { assets } : {}),
+    ...(options?.agentHero ? { agentHero: true } : {}),
+  };
+}
+
+type RemixSaveQueueEntry = {
+  latest: GameRemixStateInput;
+  onSaved?: (game: GameCard) => void;
+  dirty: boolean;
+  promise: Promise<GameCard | null>;
+};
+const pendingRemixSaves = new Map<string, RemixSaveQueueEntry>();
+
+function markCopySynced(copyId: string, version: string) {
+  if (state.syncedVersions[copyId] === version) return;
+  state = { ...state, syncedVersions: { ...state.syncedVersions, [copyId]: version } };
+  emit();
+}
+
+/**
+ * Persists a workspace copy's remix state to the backend, coalescing rapid edits per game
+ * so disk state always ends up matching the latest selection without out-of-order races.
+ */
+export function persistGameCopy(
+  copyId: string,
+  payload: GameRemixStateInput,
+  onSaved?: (game: GameCard) => void,
+): Promise<GameCard | null> {
+  const existing = pendingRemixSaves.get(copyId);
+  if (existing) {
+    existing.latest = payload;
+    existing.onSaved = onSaved ?? existing.onSaved;
+    existing.dirty = true;
+    return existing.promise;
+  }
+  const entry: RemixSaveQueueEntry = {
+    latest: payload,
+    onSaved,
+    dirty: true,
+    promise: Promise.resolve(null),
+  };
+  const run = (async (): Promise<GameCard | null> => {
+    let lastSaved: GameCard | null = null;
+    try {
+      while (entry.dirty) {
+        entry.dirty = false;
+        const currentPayload = entry.latest;
+        const callback = entry.onSaved;
+        try {
+          const saved = await gameApi.saveRemixState(copyId, currentPayload);
+          lastSaved = saved;
+          markCopySynced(copyId, `${saved.updatedAt}:${Date.now()}`);
+          callback?.(saved);
+        } catch {
+          // Keep local preview responsive even if the server is temporarily unreachable.
+        }
+      }
+      return lastSaved;
+    } finally {
+      if (pendingRemixSaves.get(copyId) === entry) pendingRemixSaves.delete(copyId);
+    }
+  })();
+  entry.promise = run;
+  pendingRemixSaves.set(copyId, entry);
+  return run;
+}
+
+/** True while a remix state save for `copyId` is still in flight. */
+export function hasPendingRemixSaves(copyId: string): boolean {
+  return pendingRemixSaves.has(copyId);
+}
+
+/** Waits for any in-flight remix state persistence for `copyId` before reading share status or publishing. */
+export async function flushPendingRemixSaves(copyId: string): Promise<void> {
+  while (pendingRemixSaves.has(copyId)) {
+    const entry = pendingRemixSaves.get(copyId);
+    if (!entry) break;
+    await entry.promise.catch(() => {});
+  }
+}
+
+/** Rebuilds local copy state from a server `GameCard.remixState` when opened in a fresh browser/session. */
+export function hydrateGameCopyFromServer(game: Pick<GameCard, 'id' | 'remixOf' | 'remixState'> | null | undefined) {
+  if (!game?.remixOf || !game.remixState) return;
+  if (state.copies[game.id]) return;
+  const template = remixTemplateFor(game.remixOf);
+  if (!template) return;
+  const persisted = game.remixState;
+  let nextThemes = state.aiThemes;
+  if (isAiThemeId(persisted.skinId) && persisted.assets && !state.aiThemes[persisted.skinId]) {
+    const assets: Record<string, string> = {};
+    for (const [name, override] of Object.entries(persisted.assets)) assets[name] = override.src;
+    const firstSrc = Object.values(assets)[0];
+    nextThemes = {
+      ...state.aiThemes,
+      [persisted.skinId]: {
+        id: persisted.skinId,
+        templateId: template.id,
+        copyId: game.id,
+        name: 'AI theme',
+        prompt: '',
+        assets,
+        ...(firstSrc ? { thumb: gamePlayFileUrl(game.id, firstSrc), thumbFrom: 'pictures' as const } : {}),
+        createdAt: Date.now(),
+      },
+    };
+  }
+  const copyRecord: GameCopyRecord = {
+    templateId: template.id,
+    skinId: persisted.skinId,
+    params: persisted.params ?? {},
+    ...(persisted.hero ? { hero: persisted.hero } : {}),
+    ...(persisted.agentHero ? { agentHero: true } : {}),
+    createdAt: Date.now(),
+  };
+  setState({
+    ...state,
+    aiThemes: nextThemes,
+    copies: { ...state.copies, [game.id]: copyRecord },
+  });
+}
+
 /** Test seam. */
 export function resetGameSkinsForTest() {
-  state = { ...emptySession(), copies: {}, aiThemes: {} };
+  pendingRemixSaves.clear();
+  panelOpenSeq = 0;
+  state = { ...emptySession(), copies: {}, aiThemes: {}, syncedVersions: {}, panelOpenRequest: null };
   emit();
 }

@@ -1,6 +1,7 @@
 /**
  * Browser-safe declarative contracts for OpenDesign registries and CI budget gates.
  */
+import type { CatalogDimension } from '../model-catalog.ts';
 
 export type JsonSchema = Record<string, unknown>;
 
@@ -14,12 +15,24 @@ export type StudioApprovalPolicy = 'none' | 'external_action' | 'billed';
 
 export type ResponseEnvelopeKind = 'json' | 'multimodal_blocks' | 'playable_url';
 
+export const gameAssetCatalogDimensions = {
+  models_2d: '2d',
+  models_3d: '3d',
+  textures: 'texture',
+  audio: 'audio',
+} as const satisfies Record<string, CatalogDimension>;
+
+type GameAssetCatalogKind = keyof typeof gameAssetCatalogDimensions;
+
+export function isGameAssetCatalogKind(kind: unknown): kind is GameAssetCatalogKind {
+  return typeof kind === 'string' && Object.hasOwn(gameAssetCatalogDimensions, kind);
+}
+
 export type CatalogKind =
   | 'templates'
   | 'skills'
   | 'design_systems'
-  | 'models_2d'
-  | 'models_3d'
+  | GameAssetCatalogKind
   | 'workflows'
   | 'community';
 

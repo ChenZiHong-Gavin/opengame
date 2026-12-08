@@ -641,16 +641,59 @@ test('an uncertain upload confirmed present counts as a new version', () => fixt
   for (const step of ['testers', 'review', 'release']) assert.equal(by[step], 'todo', step);
 }));
 
-test('publish records are not served as game files, exported or copied by a remix', () => fixture(async workspace => {
+test('publish records and derived WeChat port artifacts are not served, exported, or copied by a remix', () => fixture(async workspace => {
   const service = await configured(workspace);
+  const demoDir = path.join(workspace, 'games', 'demo');
+  await writeFile(path.join(demoDir, 'index.html'), '<!doctype html><title>Demo</title><canvas></canvas>');
+  await writeFile(path.join(demoDir, 'wechat-minigame', 'port-report.json'), '{"smokeTest":"passed"}');
+  await mkdir(path.join(demoDir, 'assets', 'playtests'), { recursive: true });
+  await writeFile(path.join(demoDir, 'assets', 'playtests', 'shot.png'), Buffer.from([137, 80, 78, 71]));
   await action(service, 'preview');
+  const beforeStatus = await service.status('demo');
+  assert.equal(beforeStatus.project.portReady, true);
+
   const { gameProjectsFor } = await import('../game-projects.ts');
+  const { buildPublishBundle } = await import('../gateway/web-publish-bundle.ts');
   const games = gameProjectsFor(workspace);
   for (const relative of ['publish/wechat.json', 'publish/wechat-preview.png', 'x/../publish/wechat.json', './publish/wechat.json']) {
     await assert.rejects(games.staticFile('demo', relative), /Private game metadata|not found|outside/i, relative);
   }
+
+  const remixed = await games.remix('demo');
+  const remixedDetail = await games.detail(remixed.game.id);
+  const remixedPaths = remixedDetail.files.map(file => file.path);
+  assert.ok(remixedPaths.includes('index.html'));
+  assert.ok(!remixedPaths.some(p => /^(?:publish|wechat-minigame|assets\/playtests)(?:\/|$)/i.test(p)), `unexpected inherited artifacts: ${remixedPaths.join(', ')}`);
+  const remixedWechat = await service.status(remixed.game.id);
+  assert.equal(remixedWechat.project.exists, false);
+  assert.equal(remixedWechat.project.portReady, false);
+  assert.equal(remixedWechat.steps.find(step => step.key === 'port')?.status, 'todo');
+
   const archive = await games.exportZip('demo');
   assert.ok(!archive.data.includes(Buffer.from('publish/wechat.json')));
+  assert.ok(!archive.data.includes(Buffer.from('wechat-minigame/game.js')));
+  assert.ok(!archive.data.includes(Buffer.from('wechat-minigame/port-report.json')));
+
+  const bundle = await buildPublishBundle({
+    dataDirectory: workspace,
+    kind: 'game',
+    targetId: 'demo',
+    sourcePath: demoDir,
+    entryPath: 'index.html',
+  });
+  const bundleFiles = bundle.files.map(file => file.file);
+  assert.ok(!bundleFiles.some(p => /^(?:publish|wechat-minigame)(?:\/|$)/i.test(p)), `unexpected bundled artifacts: ${bundleFiles.join(', ')}`);
+
+  // Mutating wechat-minigame/ must not invalidate the cached game publish bundle.
+  await writeFile(path.join(demoDir, 'wechat-minigame', 'game.js'), 'console.log("updated port");');
+  const cachedBundle = await buildPublishBundle({
+    dataDirectory: workspace,
+    kind: 'game',
+    targetId: 'demo',
+    sourcePath: demoDir,
+    entryPath: 'index.html',
+  });
+  assert.equal(cachedBundle, bundle);
 }));
 
 test('resolveWechatCiModule unwraps direct, CJS default, and nested default exports and validates real miniprogram-ci', async () => {

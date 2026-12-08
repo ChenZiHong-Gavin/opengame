@@ -800,7 +800,7 @@ so `account_sign_in_result` joins 1:1 with the triggering click. URLs and titles
 
 The game publish wizard (platform tiles beside the game preview) reports `ui_click` (`page_name=creative_studio`,
 `area=game_publish`, `studio_id=game`) with `publish_platform` (`wechat`, `douyin-minigame`, `qq`, `taptap`,
-`xiaohongshu`, `douyin`, `itch`, `telegram`, `playable-ad`): `element=choose_platform` when a platform tile is picked,
+`xiaohongshu`, `douyin`, `playgama`, `crazygames`, `itch`, `telegram`, `openpaas`, `playable-ad`): `element=choose_platform` when a platform tile is picked,
 `download_package` when a built package or store art is downloaded, and `open_platform_link` when a console or documentation
 link in the publish step controls is opened (links inside Agent replies are not counted). Platform results (review passed, live) stay in the platform consoles and are never reported.
 
@@ -833,7 +833,7 @@ All plugin login and upgrade touchpoints share the closed `entitlementHookIds` e
   option id, never free text. A remix-aware game's first playable frame and cleared levels report
   `game_action_result` with `action=remix_ready` (`duration_ms`) and `action=level_clear`.
 - Click: attributed `ui_click` events carry `hook_id` + `entry_id` across header Pricing (`header_pricing`), header
-  sign-in (`header_signin`), Black Friday banner & Explore hero (`bf_banner`, `explore_bf_hero`), OpenGame Black
+  sign-in (`header_signin`), Black Friday banner, Explore hero & the Black Friday card beside the home model grid (`bf_banner`, `explore_bf_hero`, `explore_bf_grid`), OpenGame Black
   Friday modal (`bf_modal_image`; `bf_modal_discount` only in 2026-12-01/02 test data; checkout keeps the registered
   `od_entry_source=bf_banner`), Model Hub header pill
   and cards (`model_hub_bf_pill`, `model_hub_signin`, `model_hub_upgrade`), Settings sign-in/subscription actions
@@ -841,7 +841,7 @@ All plugin login and upgrade touchpoints share the closed `entitlementHookIds` e
   & Sound composer gates (`studio_generate`, `studio_free_gate`), and Cloud Share / Game Publish
   (`game_publish_signin`, `game_publish_panel_signin`, `game_publish_failed_signin`, `game_publish_post_signin`,
   `game_publish_telegram_signin`, `game_publish_unlisted_upgrade`, `cloud_share_signin`). Supplementary navigation and
-  setup clicks (`open_account`, `open_subscription`, `get_api_key`, `connect_provider`, plus fallback
+  setup clicks (`open_account`, `open_subscription`, `open_upgrade` — the header account menu's Upgrade row for plans below Max —, `get_api_key`, `connect_provider`, plus fallback
   `open_browser_signin` and `open_account_settings` which carry `hook_id` without a checkout `entry_id`) record intent
   without joining to a specific checkout `entry_id`. Super Agent's inline sign-in / upgrade cards report under the same
   Media gate hooks (`studio_generate` / `studio_free_gate`, `page_name=creative_studio`, `studio_id=game`): the in-card

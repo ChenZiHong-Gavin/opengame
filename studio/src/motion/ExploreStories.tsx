@@ -1,9 +1,9 @@
-import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Button } from 'open-design-ui/button';
 import { isReadyBuiltInTemplate } from '../../../shared/game-contract';
 import { ExploreGridPreview } from './ExploreGridPreview';
 import { HorizontalRail } from './HorizontalRail';
-import { useI18n } from '../i18n/I18n';
+import { ensureLocaleNamespaces, useI18n } from '../i18n/I18n';
 import { RemixIcon } from '../icons/RemixIcons';
 import { CoverPlaceholder } from '../components/ui/CoverPlaceholder';
 import { Skeleton } from '../components/ui/Skeleton';
@@ -13,7 +13,7 @@ import { useWorkspaceChrome } from './WorkspaceChromeContext';
 import type { useMediaCatalog } from './useMediaCatalog';
 import { storyModels, type ModelStory } from './exploreModelStories';
 import { reportCreativeClick } from './exploreTracking';
-import { supportsScene, type StudioDestination } from './creativeStudios';
+import { mediaEditorDestination, supportsScene, type StudioDestination } from './creativeStudios';
 import { bundledGames, communityGames, coverUrl, gameApi, genreLabels, isMarketGame } from './game/gameCatalog';
 import { buildGameLeaderboards, LEADERBOARD_IP_EXCLUDED } from './game/gameLeaderboardData';
 import { localizedGameTitle } from './game/gameSuperAgent';
@@ -132,22 +132,437 @@ export const ExploreFableGames = memo(function ExploreFableGames({ onOpenGame, o
   onOpenCollection: (id: string) => void;
 }) {
   const { t, locale } = useI18n();
-  return <section className="om-explore-shelf" aria-labelledby="explore-claude">
-    <header className="om-discovery-heading">
-      <h2 id="explore-claude" tabIndex={-1}>{t('Fable 5.2 Game Showcase')}</h2>
-    </header>
-    <ExploreGridPreview
-      sectionLabel="Fable 5.2 Game Showcase"
-      className="om-explore-cover-preview om-explore-fable-preview"
-      fullRows="fit-two"
-      onViewAll={() => {
-        reportCreativeClick('explore', 'explore_collection', 'open_collection', { collection: FABLE_5_2_HUB_ID });
-        onOpenCollection(FABLE_5_2_HUB_ID);
-      }}
-      cards={fableShowcaseGames.map(game => (
-        <StoryCard key={game.id} title={localizedGameTitle(game, locale)} labels={[t(genreLabels[game.genre])]}
-          poster={coverUrl(game) ?? ''} coverCaption tryGame onClick={() => onOpenGame(game.id)} />
-      ))}
-    />
-  </section>;
+  const sectionRef = useRef<HTMLElement | null>(null);
+  const scrollerRef = useRef<HTMLDivElement | null>(null);
+  const hoveredRef = useRef(false);
+  const focusedRef = useRef(false);
+  const manualPauseUntilRef = useRef(0);
+  const [inView, setInView] = useState(() => typeof IntersectionObserver === 'undefined');
+
+  useEffect(() => {
+    void ensureLocaleNamespaces(locale, ['game', 'model-hub']);
+  }, [locale]);
+
+  useEffect(() => {
+    const section = sectionRef.current;
+    if (!section || typeof IntersectionObserver === 'undefined') return;
+    const observer = new IntersectionObserver(
+      entries => {
+        setInView(entries.some(entry => entry.isIntersecting));
+      },
+      { rootMargin: '120px 0px' },
+    );
+    observer.observe(section);
+    return () => observer.disconnect();
+  }, []);
+
+  useEffect(() => {
+    const scroller = scrollerRef.current;
+    if (!inView || !scroller || typeof window === 'undefined') return;
+    const reducedMotion = typeof window.matchMedia === 'function'
+      && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (reducedMotion) return;
+
+    let frame = 0;
+    let lastTime = 0;
+    let carry = 0;
+    const speedPxPerSec = 52;
+
+    const tick = (now: number) => {
+      if (lastTime > 0 && !hoveredRef.current && !focusedRef.current && now >= manualPauseUntilRef.current) {
+        const dt = Math.min(now - lastTime, 64);
+        const half = scroller.scrollWidth / 2;
+        if (half > scroller.clientWidth) {
+          carry += (dt / 1000) * speedPxPerSec;
+          const step = Math.floor(carry);
+          if (step >= 1) {
+            carry -= step;
+            let next = scroller.scrollLeft + step;
+            if (next >= half) next -= half;
+            scroller.scrollLeft = next;
+          }
+        }
+      }
+      lastTime = now;
+      frame = window.requestAnimationFrame(tick);
+    };
+
+    frame = window.requestAnimationFrame(tick);
+    return () => window.cancelAnimationFrame(frame);
+  }, [inView]);
+
+  const stepCarousel = useCallback((direction: -1 | 1) => {
+    const scroller = scrollerRef.current;
+    if (!scroller) return;
+    const half = scroller.scrollWidth / 2;
+    const firstCard = scroller.querySelector<HTMLElement>('.om-fable-marquee-card');
+    const step = (firstCard?.offsetWidth ?? 320) + 16;
+    manualPauseUntilRef.current = performance.now() + 1400;
+    if (half > scroller.clientWidth) {
+      if (direction < 0 && scroller.scrollLeft < step) {
+        scroller.scrollLeft += half;
+      } else if (direction > 0 && scroller.scrollLeft + step >= half) {
+        scroller.scrollLeft -= half;
+      }
+    }
+    scroller.scrollBy?.({ left: direction * step, behavior: 'smooth' });
+  }, []);
+
+  const playLabel = t('Play', undefined, 'game');
+  const openCollection = () => {
+    reportCreativeClick('explore', 'explore_collection', 'open_collection', { collection: FABLE_5_2_HUB_ID });
+    onOpenCollection(FABLE_5_2_HUB_ID);
+  };
+
+  const renderCard = (game: typeof fableShowcaseGames[number], clone: boolean) => {
+    const poster = coverUrl(game);
+    const title = localizedGameTitle(game, locale);
+    return (
+      <Button
+        key={clone ? `${game.id}-clone` : game.id}
+        type="button"
+        variant="plain"
+        className="om-fable-marquee-card"
+        data-marquee-clone={clone ? 'true' : undefined}
+        aria-hidden={clone || undefined}
+        tabIndex={clone ? -1 : undefined}
+        onClick={() => onOpenGame(game.id)}
+      >
+        <span className="om-fable-marquee-media">
+          {poster ? (
+            <img src={poster} alt="" loading="lazy" decoding="async" />
+          ) : (
+            <CoverPlaceholder className="om-fable-marquee-placeholder" />
+          )}
+        </span>
+        <span className="om-fable-marquee-scrim" aria-hidden="true" />
+        <span className="om-fable-marquee-play" aria-hidden="true">{playLabel}</span>
+        <span className="om-fable-marquee-caption">
+          <strong>{title}</strong>
+          <span className="om-fable-marquee-chip">{t(genreLabels[game.genre])}</span>
+        </span>
+      </Button>
+    );
+  };
+
+  return (
+    <section ref={sectionRef} className="om-fable-marquee-banner" aria-labelledby="explore-claude">
+      <div className="om-fable-marquee-grid-bg" aria-hidden="true" />
+      <header className="om-fable-marquee-head">
+        <div className="om-fable-marquee-center">
+          <h2 id="explore-claude" tabIndex={-1} className="sr-only">{t('Fable 5.2 Game Showcase')}</h2>
+          <div className="om-fable-marquee-emblem" lang="en" aria-hidden="true">
+            <span className="om-fable-marquee-emblem-main">FABLE</span>
+            <span className="om-fable-marquee-emblem-ver">5.2</span>
+          </div>
+          <p className="om-fable-marquee-sub">
+            {t('Generate complete 3D and web games from a single prompt, or play curated Fable 5.2 creations')}
+          </p>
+          <Button
+            type="button"
+            variant="plain"
+            className="om-fable-marquee-cta"
+            aria-label={t('View all') + ' · ' + t('Fable 5.2 Game Showcase')}
+            onClick={openCollection}
+          >
+            {t('Explore Fable 5.2')}
+          </Button>
+        </div>
+      </header>
+
+      <div
+        className="om-fable-marquee-stage"
+        onMouseEnter={() => { hoveredRef.current = true; }}
+        onMouseLeave={() => { hoveredRef.current = false; }}
+        onFocusCapture={() => { focusedRef.current = true; }}
+        onBlurCapture={event => {
+          if (!event.currentTarget.contains(event.relatedTarget as Node | null)) focusedRef.current = false;
+        }}
+      >
+        <Button
+          type="button"
+          variant="plain"
+          className="om-fable-marquee-arrow om-fable-marquee-arrow-prev"
+          aria-label={t('Previous')}
+          onClick={() => stepCarousel(-1)}
+        >
+          <RemixIcon name="arrow-left-s-line" size={20} aria-hidden="true" />
+        </Button>
+
+        <div ref={scrollerRef} className="om-fable-marquee-scroller">
+          <div className="om-fable-marquee-track">
+            {fableShowcaseGames.map(game => renderCard(game, false))}
+            {fableShowcaseGames.map(game => renderCard(game, true))}
+          </div>
+        </div>
+
+        <Button
+          type="button"
+          variant="plain"
+          className="om-fable-marquee-arrow om-fable-marquee-arrow-next"
+          aria-label={t('Next')}
+          onClick={() => stepCarousel(1)}
+        >
+          <RemixIcon name="arrow-right-s-line" size={20} aria-hidden="true" />
+        </Button>
+      </div>
+    </section>
+  );
+});
+
+const SEEDANCE_2_5_HUB_ID = 'seedance-2-5';
+const seedanceShowcaseClips = [
+  {
+    id: 'hyperspace-neon-tunnel',
+    title: '4K Hyperspace Neon Ring Tunnel',
+    category: 'Cinema & VFX',
+    destination: mediaEditorDestination('text-to-video'),
+    prompt: 'A lone technician sprints across the curved outer shell of a colossal floating engine-world, vast pink-and-blue energy conduits.',
+    poster: 'https://cdn.higgsfield.ai/user_3DM3djpjYDVEDT5wTH9U4EZR2R3/hf_20260623_191601_6a124dce-97fb-4709-b78b-7e9daffb2a06_thumbnail.webp',
+    video: 'https://cdn.higgsfield.ai/user_3DM3djpjYDVEDT5wTH9U4EZR2R3/hf_20260623_191601_6a124dce-97fb-4709-b78b-7e9daffb2a06_min.mp4',
+  },
+  {
+    id: 'sunset-palm-f1',
+    title: 'Sunset Palm Formula 1 Racing Cinema',
+    category: 'Motion & Speed',
+    destination: mediaEditorDestination('text-to-video'),
+    prompt: 'Sunset Palm Formula 1 Racing Cinema, cinematic 4K motion, dramatic lighting',
+    poster: 'https://static-public-media.higgsfield.ai/katana-presets/743ea835-6137-4c3a-a372-d031a9ba54f4.webp',
+    video: 'https://static-public-media.higgsfield.ai/katana-presets/cfe8b60e-b588-40c7-bd72-6367b6c3ddb1.mp4',
+  },
+  {
+    id: 'cyan-ice-dragon',
+    title: '4K Cyan Ice Dragon Cloud Battle',
+    category: 'Cinema & VFX',
+    destination: mediaEditorDestination('image-to-video'),
+    prompt: 'single continuous shot, one take no cuts, cinematic FPV oner, 4K ultra-detailed, photorealistic macro detail, anamorphic film look.',
+    poster: 'https://cdn.higgsfield.ai/user_3F618kxxnh0N3gYgUuqNnkKCcN5/hf_20260623_140111_fe2726bd-7e63-4fa6-87fa-98692219e0c7_thumbnail.webp',
+    video: 'https://cdn.higgsfield.ai/user_3F618kxxnh0N3gYgUuqNnkKCcN5/hf_20260623_140111_fe2726bd-7e63-4fa6-87fa-98692219e0c7_min.mp4',
+  },
+  {
+    id: 'glowing-snow-spray',
+    title: 'Glowing Snow-Spray Extreme Snowboarding',
+    category: 'Motion & Speed',
+    destination: mediaEditorDestination('video-multi-shot'),
+    prompt: 'Glowing Snow-Spray Extreme Snowboarding, cinematic 4K motion, dramatic lighting',
+    poster: 'https://static-public-media.higgsfield.ai/katana-presets/ca5b7b18-27be-487c-9cd2-f31a745e7973.webp',
+    video: 'https://static-public-media.higgsfield.ai/katana-presets/c9dd2917-0e56-4c10-a805-5ff4137182bc.mp4',
+  },
+  {
+    id: 'interstellar-rings',
+    title: '4K Interstellar Planetary Rings Horizon',
+    category: 'Cinema & VFX',
+    destination: mediaEditorDestination('text-to-video'),
+    prompt: 'A breathtaking view in orbit above a vast ringed gas-giant planet glowing with swirling amber and teal storm bands, its icy rings.',
+    poster: 'https://cdn.higgsfield.ai/8a939ef5-e085-4678-aac3-d1688a9810c8.webp',
+    video: 'https://cdn.higgsfield.ai/user_3Bu8iUt8Z18vHzF7CZ97RTvmPwE/hf_20260622_203156_b3512a1f-3311-4cd0-8ee1-9e80d09f656a_min.mp4',
+  },
+  {
+    id: 'fiery-speedforce',
+    title: '4K Fiery Speedforce Energy Vortex',
+    category: 'Motion & Speed',
+    destination: mediaEditorDestination('text-to-video'),
+    prompt: 'Style: 8K cinematic. Photorealistic — no 3D render, no game engine, no game-cutscene aesthetic. Cinematography: Pure unobstructed.',
+    poster: 'https://cdn.higgsfield.ai/user_3BtgqLKXbGTRO6kN2doujsOccrj/hf_20260623_164618_3815ba7d-b6c5-444f-9574-205b270d97d1_thumbnail.webp',
+    video: 'https://cdn.higgsfield.ai/user_3BtgqLKXbGTRO6kN2doujsOccrj/hf_20260623_164618_3815ba7d-b6c5-444f-9574-205b270d97d1_min.mp4',
+  },
+  {
+    id: 'neon-street-walk',
+    title: 'Neon Street Walk Cinematic Tracking Shot',
+    category: 'Cinema & VFX',
+    destination: mediaEditorDestination('image-to-video'),
+    prompt: 'Cinematic tracking shot following a pink-haired protagonist walking through a rain-slicked neon night street, glowing shop signs reflecting on wet asphalt, anamorphic bokeh and 35mm film grain.',
+    poster: 'https://static.higgsfield.ai/seedance-2.5/v2/showcase/showcase-1-thumbnail.webp',
+    video: 'https://static.higgsfield.ai/seedance-2.5/v2/showcase/showcase-1.mp4',
+  },
+] as const;
+
+export const ExploreSeedanceBanner = memo(function ExploreSeedanceBanner({ onNavigate, onOpenCollection }: {
+  onNavigate: (target: StudioDestination, prompt: string) => void;
+  onOpenCollection: (id: string) => void;
+}) {
+  const { t, locale } = useI18n();
+  const sectionRef = useRef<HTMLElement | null>(null);
+  const scrollerRef = useRef<HTMLDivElement | null>(null);
+  const hoveredRef = useRef(false);
+  const focusedRef = useRef(false);
+  const manualPauseUntilRef = useRef(0);
+  const [inView, setInView] = useState(() => typeof IntersectionObserver === 'undefined');
+
+  useEffect(() => {
+    void ensureLocaleNamespaces(locale, ['model-hub']);
+  }, [locale]);
+
+  useEffect(() => {
+    const section = sectionRef.current;
+    if (!section || typeof IntersectionObserver === 'undefined') return;
+    const observer = new IntersectionObserver(
+      entries => {
+        setInView(entries.some(entry => entry.isIntersecting));
+      },
+      { rootMargin: '120px 0px' },
+    );
+    observer.observe(section);
+    return () => observer.disconnect();
+  }, []);
+
+  useEffect(() => {
+    const scroller = scrollerRef.current;
+    if (!inView || !scroller || typeof window === 'undefined') return;
+    const reducedMotion = typeof window.matchMedia === 'function'
+      && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (reducedMotion) return;
+
+    let frame = 0;
+    let lastTime = 0;
+    let carry = 0;
+    const speedPxPerSec = 52;
+
+    const tick = (now: number) => {
+      if (lastTime > 0 && !hoveredRef.current && !focusedRef.current && now >= manualPauseUntilRef.current) {
+        const dt = Math.min(now - lastTime, 64);
+        const half = scroller.scrollWidth / 2;
+        if (half > scroller.clientWidth) {
+          carry += (dt / 1000) * speedPxPerSec;
+          const step = Math.floor(carry);
+          if (step >= 1) {
+            carry -= step;
+            let next = scroller.scrollLeft + step;
+            if (next >= half) next -= half;
+            scroller.scrollLeft = next;
+          }
+        }
+      }
+      lastTime = now;
+      frame = window.requestAnimationFrame(tick);
+    };
+
+    frame = window.requestAnimationFrame(tick);
+    return () => window.cancelAnimationFrame(frame);
+  }, [inView]);
+
+  const stepCarousel = useCallback((direction: -1 | 1) => {
+    const scroller = scrollerRef.current;
+    if (!scroller) return;
+    const half = scroller.scrollWidth / 2;
+    const firstCard = scroller.querySelector<HTMLElement>('.om-fable-marquee-card');
+    const step = (firstCard?.offsetWidth ?? 320) + 16;
+    manualPauseUntilRef.current = performance.now() + 1400;
+    if (half > scroller.clientWidth) {
+      if (direction < 0 && scroller.scrollLeft < step) {
+        scroller.scrollLeft += half;
+      } else if (direction > 0 && scroller.scrollLeft + step >= half) {
+        scroller.scrollLeft -= half;
+      }
+    }
+    scroller.scrollBy?.({ left: direction * step, behavior: 'smooth' });
+  }, []);
+
+  const reducedMotion = typeof window !== 'undefined'
+    && typeof window.matchMedia === 'function'
+    && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const actionLabel = t('Use prompt');
+  const openCollection = () => {
+    reportCreativeClick('explore', 'explore_collection', 'open_collection', { collection: SEEDANCE_2_5_HUB_ID });
+    onOpenCollection(SEEDANCE_2_5_HUB_ID);
+  };
+
+  const renderCard = (clip: typeof seedanceShowcaseClips[number], clone: boolean) => (
+    <Button
+      key={clone ? `${clip.id}-clone` : clip.id}
+      type="button"
+      variant="plain"
+      className="om-fable-marquee-card"
+      data-marquee-clone={clone ? 'true' : undefined}
+      aria-hidden={clone || undefined}
+      tabIndex={clone ? -1 : undefined}
+      onClick={() => onNavigate(clip.destination, clip.prompt)}
+    >
+      <span className="om-fable-marquee-media">
+        {inView && !reducedMotion ? (
+          <video
+            src={clip.video}
+            poster={clip.poster}
+            autoPlay
+            muted
+            loop
+            playsInline
+            preload="metadata"
+          />
+        ) : (
+          <img src={clip.poster} alt="" loading="lazy" decoding="async" />
+        )}
+      </span>
+      <span className="om-fable-marquee-scrim" aria-hidden="true" />
+      <span className="om-fable-marquee-play" aria-hidden="true">{actionLabel}</span>
+      <span className="om-fable-marquee-caption">
+        <strong>{t(clip.title)}</strong>
+        <span className="om-fable-marquee-chip">{t(clip.category)}</span>
+      </span>
+    </Button>
+  );
+
+  return (
+    <section ref={sectionRef} className="om-fable-marquee-banner" data-theme="seedance" aria-labelledby="explore-seedance-banner">
+      <div className="om-fable-marquee-grid-bg" aria-hidden="true" />
+      <header className="om-fable-marquee-head">
+        <div className="om-fable-marquee-center">
+          <h2 id="explore-seedance-banner" tabIndex={-1} className="sr-only">Seedance 2.5</h2>
+          <div className="om-fable-marquee-emblem" lang="en" aria-hidden="true">
+            <span className="om-fable-marquee-emblem-main">SEEDANCE</span>
+            <span className="om-fable-marquee-emblem-ver">2.5</span>
+          </div>
+          <p className="om-fable-marquee-sub">
+            {t('The most capable video model yet! Generate cinematic 4K multi-shot films from a single prompt')}
+          </p>
+          <Button
+            type="button"
+            variant="plain"
+            className="om-fable-marquee-cta"
+            aria-label={t('View all') + ' · Seedance 2.5'}
+            onClick={openCollection}
+          >
+            {t('Explore Seedance 2.5')}
+          </Button>
+        </div>
+      </header>
+
+      <div
+        className="om-fable-marquee-stage"
+        onMouseEnter={() => { hoveredRef.current = true; }}
+        onMouseLeave={() => { hoveredRef.current = false; }}
+        onFocusCapture={() => { focusedRef.current = true; }}
+        onBlurCapture={event => {
+          if (!event.currentTarget.contains(event.relatedTarget as Node | null)) focusedRef.current = false;
+        }}
+      >
+        <Button
+          type="button"
+          variant="plain"
+          className="om-fable-marquee-arrow om-fable-marquee-arrow-prev"
+          aria-label={t('Previous')}
+          onClick={() => stepCarousel(-1)}
+        >
+          <RemixIcon name="arrow-left-s-line" size={20} aria-hidden="true" />
+        </Button>
+
+        <div ref={scrollerRef} className="om-fable-marquee-scroller">
+          <div className="om-fable-marquee-track">
+            {seedanceShowcaseClips.map(clip => renderCard(clip, false))}
+            {seedanceShowcaseClips.map(clip => renderCard(clip, true))}
+          </div>
+        </div>
+
+        <Button
+          type="button"
+          variant="plain"
+          className="om-fable-marquee-arrow om-fable-marquee-arrow-next"
+          aria-label={t('Next')}
+          onClick={() => stepCarousel(1)}
+        >
+          <RemixIcon name="arrow-right-s-line" size={20} aria-hidden="true" />
+        </Button>
+      </div>
+    </section>
+  );
 });

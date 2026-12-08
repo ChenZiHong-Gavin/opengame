@@ -50,7 +50,22 @@ export async function check() {
     '.mcp.json must not duplicate OPENDESIGN_MCP_KERNEL in both env and env_vars');
   assert.ok(!JSON.stringify(mcp).includes('${'), 'MCP launch paths cannot depend on placeholder expansion');
   assert.equal(marketplace.plugins[0].source.path, './');
-  for (const folder of ['web', 'shared', 'shared/registries', 'scripts', 'tests', 'gateway', 'tracking']) {
+  for (const folder of [
+    'web',
+    'shared',
+    'shared/registries',
+    'shared/game-sdk',
+    'packages/opengame-sdk/src',
+    'packages/opengame-sdk/src/core',
+    'packages/opengame-sdk/src/bridges',
+    'packages/opengame-sdk/src/modules',
+    'packages/opengame-sdk/src/modules/ads',
+    'packages/opengame-sdk/src/modules/ads/adapters',
+    'scripts',
+    'tests',
+    'gateway',
+    'tracking',
+  ]) {
     for (const file of await readdir(path.join(root, folder))) {
       if (file.endsWith('.ts')) stripTypeScriptTypes(await readFile(path.join(root, folder, file), 'utf8'), { mode: 'strip' });
     }

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, readFile, readdir, rename, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { isListedGameTemplate, type GameCatalogIssue } from './game-contract.ts';
+import { gameGenreTag } from './game-tags.ts';
 import { maxGameBundleBytes } from './hosted-game-templates.ts';
 import { matchesPrismPublication, optionalPrismInternalOrigin, prismCatalogUrl, prismInternalOrigin, prismPublicOrigin } from './prism-publication.ts';
 import { withProcessLock } from './process-lock.ts';
@@ -17,7 +18,7 @@ const archiveTimeoutMs = 60_000;
 const resourceId = 'b298833a-6acd-4353-8244-1b9353648f67';
 type Card = {
   id: string; name: string; summary: string; controls: string; isVisible?: boolean;
-  source?: string; coverImageUrl?: string; creationPrompt?: string;
+  source?: string; coverImageUrl?: string; creationPrompt?: string; genreId?: string;
 };
 type Publication = {
   resourceId: string; environment: string; channel: string; publicationId: string;
@@ -60,6 +61,10 @@ function parsePublication(body: Buffer, environment: string) {
     assert(page.pageId === 'templates.game' && Array.isArray(page.games), 'Invalid game catalog page');
   }
   return { pub, locale };
+}
+
+function publishedGenreId(card: Card): string | undefined {
+  return typeof card.genreId === 'string' && gameGenreTag(card.genreId) ? card.genreId : undefined;
 }
 
 async function materialize(card: Card, translations: Map<string, Card>, archiveCache: string, stage: string, environment: string) {
@@ -114,7 +119,15 @@ async function materialize(card: Card, translations: Map<string, Card>, archiveC
   const files = readProjectZip(bytes);
   const game = JSON.parse(files.get('game.json')?.toString() ?? 'null');
   assert(game?.id === card.id && files.has('index.html'), 'Invalid game archive');
-  files.set('game.json', Buffer.from(JSON.stringify({ ...game, title: card.name, description: card.summary, controls: card.controls, i18n })));
+  const genreId = publishedGenreId(card);
+  files.set('game.json', Buffer.from(JSON.stringify({
+    ...game,
+    title: card.name,
+    description: card.summary,
+    controls: card.controls,
+    ...(genreId ? { genreId } : {}),
+    i18n,
+  })));
   if (card.coverImageUrl) {
     const coverOrigins = allowedPublicFileOrigins(environment);
     if (origin) coverOrigins.add(origin);
@@ -216,10 +229,23 @@ async function syncPublication(environment: string, root: string) {
   try {
     for (const [id, rows] of translations) {
       const card = rows.get(locale);
-      if (!card || card.isVisible === false || !isListedGameTemplate(id) || existing.has(id)) continue;
+      if (!card || card.isVisible === false || !isListedGameTemplate(id)) continue;
       const staged = path.join(stage, 'card');
       try {
         assert(!duplicates.has(id), 'Duplicate game card');
+        if (existing.has(id)) {
+          const genreId = publishedGenreId(card);
+          if (genreId) {
+            const metadataPath = path.join(templates, id, 'game.json');
+            const game = JSON.parse(await readFile(metadataPath, 'utf8'));
+            if (game.genreId !== genreId) {
+              const nextMetadata = path.join(stage, 'game.json');
+              await writeFile(nextMetadata, JSON.stringify({ ...game, genreId }));
+              await rename(nextMetadata, metadataPath);
+            }
+          }
+          continue;
+        }
         const hit = await materialize(card, rows, archiveCache, stage, environment);
         if (hit) cacheHits++;
         else internalDownloads++;

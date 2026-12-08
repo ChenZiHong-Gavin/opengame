@@ -11,9 +11,61 @@
  * Every check result is measured on the file the user downloads.
  */
 import { parse, type Literal, type Node } from 'acorn';
-import { playableNetwork, type PlayableNetwork } from './playableNetworks';
+import {
+  buildOpenPaaSAdsConfig,
+  buildOpenPaaSBridgeScript,
+  injectOpenPaaSBridgeHtml,
+  OPENPAAS_ADS_CONFIG_FILE,
+  OPENPAAS_BRIDGE_SCRIPT_FILE,
+  type OpenPaaSExportUnits,
+} from '../../../../shared/game-sdk/openpaas-bridge';
+import {
+  classifyOpenPaaSRuntime3Port,
+  countConfiguredOpenPaaSUnits,
+  inspectOpenPaaSMainJs,
+  inspectOpenPaaSPortGraph,
+  isModuleScriptForPath,
+  OPENPAAS_IGNORED_ENTRY_RE,
+  OPENPAAS_PORT_PREFIX_RE,
+  openPaaSRuntime3Check,
+  parseOpenPaaSSmokePassed,
+  restoreOpenPaaSVfsRequires,
+  type OpenPaaSMainJsInspection,
+  type OpenPaaSRuntime3Status,
+} from '../../../../shared/game-sdk/openpaas-port';
+import type { GameAdPlacement } from '../../../../shared/game-sdk/schema';
+import { hasExecutableBridgeScript } from '../../../../packages/opengame-sdk/src/bridges/common';
 
-export type GamePackageTarget = 'itch' | 'douyin' | 'xiaohongshu' | 'taptap' | 'taptap-store' | 'playable';
+export {
+  classifyOpenPaaSRuntime3Port,
+  inspectOpenPaaSMainJs,
+  type OpenPaaSMainJsInspection,
+  type OpenPaaSRuntime3Status,
+};
+import {
+  buildPlaygamaBridgeConfig,
+  buildPlaygamaOpenGameBridgeScript,
+  findNonAsciiPlaygamaPaths,
+  findPlaygamaExternalHosts,
+  hasOrderedPlaygamaBridgeScripts,
+  hasPlaygamaAdHooks,
+  injectPlaygamaBridgeHtml,
+  isValidJsonObject,
+  resolvePlaygamaInterstitialDelay,
+  stripPlaygamaExternalSocialMeta,
+  PLAYGAMA_ADAPTER_SCRIPT_FILE,
+  PLAYGAMA_BRIDGE_CONFIG_FILE,
+  PLAYGAMA_MAX_ARCHIVE_MB,
+} from '../../../../shared/game-sdk/playgama-bridge';
+import { playableNetwork, type PlayableNetwork } from './playableNetworks';
+import {
+  buildCrazyGamesPackageFromLoaded,
+  CRAZYGAMES_INITIAL_LIMIT_MB,
+  CRAZYGAMES_STUDIO_EXPORT_LIMIT_MB,
+  CRAZYGAMES_TOTAL_LIMIT_MB,
+} from './crazygamesPackage';
+
+export type GamePackageTarget = 'itch' | 'douyin' | 'xiaohongshu' | 'taptap' | 'taptap-store' | 'playgama' | 'crazygames' | 'openpaas' | 'playable';
 
 export interface GamePackageCheck {
   /** English source key. */
@@ -436,7 +488,72 @@ function mapEmbeddedModules(html: string, transform: (source: string) => string)
   });
 }
 
-const EXCLUDED_GAME_PATH = /^(?:publish|trailer|design|wechat-minigame|assets\/playtests|assets-raw)(?:\/|$)|^game\.json$/i;
+const EXCLUDED_GAME_PATH = /^(?:publish|trailer|design|wechat-minigame|openpaas-minigame|assets\/playtests|assets-raw)(?:\/|$)|^game\.json$/i;
+interface LoadedOpenPaaSPort {
+  files: Map<string, Uint8Array>;
+  missing: string[];
+  smokePassed: boolean;
+}
+
+async function loadOpenPaaSPortDirectory(gameId: string, fetchImpl: typeof fetch): Promise<LoadedOpenPaaSPort | null> {
+  const listRes = await fetchImpl(`/motion-api/games/${encodeURIComponent(gameId)}/files`, { cache: 'no-store' }).catch(() => null);
+  if (!listRes?.ok) return null;
+  let payload: unknown;
+  try { payload = await listRes.json(); } catch { return null; }
+  const listed = (payload as { files?: unknown })?.files;
+  if (!Array.isArray(listed)) return null;
+
+  const targets: Array<{ full: string; rel: string }> = [];
+  for (const item of listed) {
+    const full = typeof item === 'object' && item && typeof (item as { path?: unknown }).path === 'string'
+      ? (item as { path: string }).path
+      : '';
+    const match = OPENPAAS_PORT_PREFIX_RE.exec(full);
+    if (!match) continue;
+    const rel = match[1].replace(/^\/+/, '');
+    if (!rel || rel.split('/').includes('..')) continue;
+    const lower = rel.toLowerCase();
+    if (lower === 'port-report.json') {
+      targets.push({ full, rel: 'port-report.json' });
+      continue;
+    }
+    if (OPENPAAS_IGNORED_ENTRY_RE.test(rel)) continue;
+    if (lower === OPENPAAS_BRIDGE_SCRIPT_FILE || lower === OPENPAAS_ADS_CONFIG_FILE) continue;
+    targets.push({ full, rel });
+  }
+  // Require a root `main.js` inside `openpaas-minigame/` so stale reports or leftover assets
+  // cannot shadow a valid dual-runtime root `main.js`.
+  if (!targets.some(item => item.rel === 'main.js')) return null;
+
+  const base = `/motion-api/games/${encodeURIComponent(gameId)}/play/`;
+  const files = new Map<string, Uint8Array>();
+  const missing: string[] = [];
+  const CONCURRENCY = 16;
+  let cursor = 0;
+
+  const worker = async () => {
+    while (cursor < targets.length) {
+      const next = targets[cursor++];
+      try {
+        const res = await fetchImpl(`${base}${encodeGameRelPath(next.full)}`, { cache: 'no-store' });
+        if (!res.ok) { missing.push(next.full); continue; }
+        files.set(next.rel, new Uint8Array(await res.arrayBuffer()));
+      } catch {
+        missing.push(next.full);
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(CONCURRENCY, targets.length) }, () => worker()));
+
+  const decoder = new TextDecoder('utf-8');
+  const reportBytes = files.get('port-report.json');
+  for (const rel of [...files.keys()]) {
+    if (OPENPAAS_IGNORED_ENTRY_RE.test(rel)) files.delete(rel);
+  }
+  const smokePassed = parseOpenPaaSSmokePassed(reportBytes, files, decoder);
+  return { files, missing, smokePassed };
+}
+
 const PART_FILE_RE = /^(.*)\.part(\d+)$/;
 const CHUNK_MAP_RE = /\bvar\s+MAP\s*=\s*(\{[^;\n]*\})\s*;/;
 
@@ -520,14 +637,25 @@ export async function loadGameHtml(gameId: string, fetchImpl: typeof fetch = fet
   const missing = new Set<string>();
   let inlined = 0;
 
-  const readChunkedBytes = async (ref: string): Promise<{ bytes: Uint8Array; type: string } | null> => {
+  const isExcludedGameUrl = (targetUrl: URL): boolean => {
+    if (!targetUrl.href.startsWith(directoryUrl)) return false;
+    const rawRel = targetUrl.href.slice(directoryUrl.length).split('?')[0] ?? '';
+    let decodedRel = rawRel;
+    try { decodedRel = decodeURIComponent(rawRel); } catch { /* keep raw */ }
+    const normalizedRel = decodedRel.replace(/\\/g, '/').replace(/^\/+/, '');
+    return EXCLUDED_GAME_PATH.test(normalizedRel);
+  };
+
+  const readChunkedBytes = async (ref: string): Promise<{ bytes: Uint8Array; type: string } | 'excluded' | null> => {
     const normalized = ref.replace(/^\.\//, '');
     const parts = chunkMap[ref] ?? chunkMap[normalized] ?? chunkMap[`./${normalized}`];
     if (!parts?.length) return null;
     const dir = normalized.includes('/') ? normalized.slice(0, normalized.lastIndexOf('/') + 1) : '';
     const buffers: Uint8Array[] = [];
     for (const part of parts) {
-      const partRes = await fetchImpl(new URL(`${dir}${part}`, new URL(base, location.origin)).toString());
+      const partUrl = new URL(`${dir}${part}`, new URL(base, location.origin));
+      if (!partUrl.href.startsWith(directoryUrl) || isExcludedGameUrl(partUrl)) return 'excluded';
+      const partRes = await fetchImpl(partUrl.toString());
       if (!partRes.ok) return null;
       buffers.push(new Uint8Array(await partRes.arrayBuffer()));
     }
@@ -553,7 +681,15 @@ export async function loadGameHtml(gameId: string, fetchImpl: typeof fetch = fet
     if (!result) {
       result = (async () => {
         try {
+          if (isExcludedGameUrl(request)) {
+            missing.add(fileName(request));
+            return null;
+          }
           const chunked = await readChunkedBytes(fileName(request));
+          if (chunked === 'excluded') {
+            missing.add(fileName(request));
+            return null;
+          }
           let file: Response;
           if (chunked) {
             file = new Response(new Uint8Array(chunked.bytes), { headers: { 'content-type': chunked.type } });
@@ -797,55 +933,121 @@ interface VfsPackManifest {
   entries: Array<[dirIdx: number, fileName: string, packIdx: number, offset: number, length: number, mimeIdx: number]>;
 }
 
+export interface VfsPackedEntry {
+  name: string;
+  data: Uint8Array;
+}
+
 /**
- * Inspects text files packed inside `_om_packs/p*.ompack` (generated by `/export` when a game has
- * >40 files) so unresolved Studio asset/play URLs inside packed JSON/SVG/JS assets cannot bypass preflight.
+ * Reads entries packed inside `_om_packs/p*.ompack` (generated by `/export` when a game has >40 files)
+ * using `_om_packs/vfs.js`. Validates manifest structure, referenced packs, and entry slices rather than
+ * silently swallowing manifest mismatches.
  */
-async function findUnresolvedStudioUrlsInVfsPacks(files: ReadonlyMap<string, Uint8Array>): Promise<string[]> {
+export async function readVfsPackedEntries(
+  files: ReadonlyMap<string, Uint8Array>,
+  filter?: (relPath: string) => boolean,
+): Promise<VfsPackedEntry[]> {
   const vfsBytes = files.get('_om_packs/vfs.js');
   if (!vfsBytes) return [];
   const decoder = new TextDecoder('utf-8');
   const vfsSource = decoder.decode(vfsBytes);
   const manifestMatch = /\bvar V=(\{[\s\S]*?\});\s*\n?\s*var P=V\.packs\b/.exec(vfsSource);
-  if (!manifestMatch) return [];
+  if (!manifestMatch) {
+    throw new Error('Malformed VFS manifest in _om_packs/vfs.js');
+  }
   let manifest: VfsPackManifest;
-  try { manifest = JSON.parse(manifestMatch[1]) as VfsPackManifest; } catch { return []; }
-  if (!Array.isArray(manifest?.packs) || !Array.isArray(manifest?.dirs) || !Array.isArray(manifest?.entries)) return [];
+  try {
+    manifest = JSON.parse(manifestMatch[1]) as VfsPackManifest;
+  } catch (error) {
+    throw new Error(`Invalid VFS manifest JSON in _om_packs/vfs.js: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  if (!Array.isArray(manifest?.packs) || !Array.isArray(manifest?.dirs) || !Array.isArray(manifest?.entries)) {
+    throw new Error('Invalid VFS manifest structure in _om_packs/vfs.js');
+  }
 
-  const textEntries: Array<{ name: string; packIdx: number; offset: number; length: number }> = [];
+  const wantedEntries: Array<{ name: string; packIdx: number; offset: number; length: number }> = [];
   const neededPacks = new Set<number>();
   for (const entry of manifest.entries) {
+    if (!Array.isArray(entry) || entry.length < 5) {
+      throw new Error('Invalid VFS manifest entry tuple in _om_packs/vfs.js');
+    }
     const [dirIdx, fileName, packIdx, offset, length] = entry;
-    if (typeof fileName !== 'string' || typeof packIdx !== 'number') continue;
-    const dir = manifest.dirs[dirIdx] ?? '';
+    if (
+      typeof dirIdx !== 'number'
+      || !Number.isInteger(dirIdx)
+      || dirIdx < 0
+      || dirIdx >= manifest.dirs.length
+      || typeof fileName !== 'string'
+      || !fileName
+      || typeof packIdx !== 'number'
+      || !Number.isInteger(packIdx)
+      || packIdx < 0
+      || packIdx >= manifest.packs.length
+      || typeof offset !== 'number'
+      || typeof length !== 'number'
+      || offset < 0
+      || length < 0
+    ) {
+      throw new Error(`Invalid VFS entry metadata for ${String(fileName)}`);
+    }
+    const dir = manifest.dirs[dirIdx];
     const relPath = dir ? `${dir}/${fileName}` : fileName;
-    if (!STUDIO_TEXT_FILE_RE.test(relPath)) continue;
-    textEntries.push({ name: relPath, packIdx, offset, length });
+    if (filter && !filter(relPath)) continue;
+    wantedEntries.push({ name: relPath, packIdx, offset, length });
     neededPacks.add(packIdx);
   }
-  if (!textEntries.length) return [];
+  if (!wantedEntries.length) return [];
 
   const decodedPacks = new Map<number, Uint8Array>();
   for (const packIdx of neededPacks) {
     const packMeta = manifest.packs[packIdx];
-    if (!packMeta) continue;
+    if (!Array.isArray(packMeta) || typeof packMeta[0] !== 'string' || !packMeta[0]) {
+      throw new Error(`Invalid VFS pack metadata at index ${packIdx}`);
+    }
     const [packName, , compressed] = packMeta;
     const rawPack = files.get(`_om_packs/${packName}`);
-    if (!rawPack) continue;
-    try {
-      decodedPacks.set(packIdx, compressed ? await decompressStream(rawPack, 'gzip') : rawPack);
-    } catch {
-      // If a pack cannot be decompressed, skip scanning it here rather than crashing packaging.
+    if (!rawPack) {
+      throw new Error(`Missing VFS pack _om_packs/${packName}`);
     }
+    decodedPacks.set(packIdx, compressed ? await decompressStream(rawPack, 'gzip') : rawPack);
   }
 
-  const scanEntries: Array<{ name: string; data: Uint8Array }> = [];
-  for (const item of textEntries) {
-    const pack = decodedPacks.get(item.packIdx);
-    if (!pack || item.offset < 0 || item.length < 0 || item.offset + item.length > pack.byteLength) continue;
-    scanEntries.push({ name: item.name, data: pack.subarray(item.offset, item.offset + item.length) });
+  const out: VfsPackedEntry[] = [];
+  for (const item of wantedEntries) {
+    const pack = decodedPacks.get(item.packIdx)!;
+    if (item.offset + item.length > pack.byteLength) {
+      throw new Error(`VFS entry "${item.name}" exceeds pack ${item.packIdx} bounds`);
+    }
+    out.push({ name: item.name, data: pack.subarray(item.offset, item.offset + item.length) });
   }
-  return findUnresolvedStudioUrls(scanEntries);
+  return out;
+}
+
+/**
+ * Inspects text files packed inside `_om_packs/p*.ompack` (generated by `/export` when a game has
+ * >40 files) so unresolved Studio asset/play URLs inside packed JSON/SVG/JS assets cannot bypass preflight.
+ */
+async function findUnresolvedStudioUrlsInVfsPacks(files: ReadonlyMap<string, Uint8Array>): Promise<string[]> {
+  try {
+    const scanEntries = await readVfsPackedEntries(files, relPath => STUDIO_TEXT_FILE_RE.test(relPath));
+    return findUnresolvedStudioUrls(scanEntries);
+  } catch (error) {
+    // Fail loudly when actual `.ompack` payloads exist alongside an unreadable VFS manifest;
+    // a stub `_om_packs/vfs.js` without pack blobs has no packed entries to scan.
+    const hasPackFiles = [...files.keys()].some(name => name.startsWith('_om_packs/') && name.endsWith('.ompack'));
+    if (hasPackFiles) throw error;
+    return [];
+  }
+}
+
+/** Thrown when `/motion-api/games/:id/export` rejects a bundle over Studio's 64 MiB export cap (HTTP 413). */
+export class GameExportTooLargeError extends Error {
+  readonly status = 413;
+  readonly limitBytes = CRAZYGAMES_STUDIO_EXPORT_LIMIT_MB * 1024 * 1024;
+  constructor(message: string) {
+    super(message);
+    this.name = 'GameExportTooLargeError';
+  }
 }
 
 async function readErrorMessage(res: Response): Promise<string | null> {
@@ -889,11 +1091,23 @@ async function listGameOwnedPaths(gameId: string, fetchImpl: typeof fetch): Prom
  * - Returns `null` only when `/export` is genuinely absent (`405`/`501`, non-JSON/empty `404` from
  *   legacy mocks, or `404` `"Unknown game endpoint"`), so legacy mocks can fall back to
  *   `loadGameDirectory` / `loadGameHtml`.
- * - Throws on `413` (>64 MiB), `GAME_NOT_FOUND` / server-side `ENOENT` `404`, and all other non-OK
- *   export responses so packaging never silently falls back to raw files with broken Studio URLs.
+ * - Throws on `413` (>64 MiB, or >`PLAYGAMA_MAX_ARCHIVE_MB` for Playgama), `GAME_NOT_FOUND` / server-side
+ *   `ENOENT` `404`, and all other non-OK export responses so packaging never silently falls back to raw
+ *   files with broken Studio URLs.
  */
-export async function loadGameExport(gameId: string, fetchImpl: typeof fetch = fetch): Promise<LoadedGameDirectory | null> {
-  const res = await fetchImpl(`/motion-api/games/${encodeURIComponent(gameId)}/export`, { cache: 'no-store' });
+export async function loadGameExport(
+  gameId: string,
+  fetchImpl: typeof fetch = fetch,
+  options: { target?: GamePackageTarget; bundle?: 'default' | 'es2017' } = {},
+): Promise<LoadedGameDirectory | null> {
+  const isPlaygama = options.target === 'playgama';
+  const params = new URLSearchParams();
+  if (isPlaygama) params.set('target', 'playgama');
+  if (options.bundle === 'es2017') params.set('bundle', 'es2017');
+  const qs = params.toString();
+  const query = qs ? `?${qs}` : '';
+  const limitMb = isPlaygama ? PLAYGAMA_MAX_ARCHIVE_MB : 64;
+  const res = await fetchImpl(`/motion-api/games/${encodeURIComponent(gameId)}/export${query}`, { cache: 'no-store' });
   if (res.status === 405 || res.status === 501) return null;
   if (res.status === 404) {
     const detail = await readErrorMessage(res);
@@ -902,9 +1116,9 @@ export async function loadGameExport(gameId: string, fetchImpl: typeof fetch = f
   }
   if (res.status === 413) {
     const detail = await readErrorMessage(res);
-    throw new Error(detail
+    throw new GameExportTooLargeError(detail
       ? `${detail}. Compress large images, audio, or 3D models first.`
-      : 'Game export exceeds 64 MiB limit. Compress large images, audio, or 3D models first.');
+      : `Game export exceeds ${limitMb} MiB limit. Compress large images, audio, or 3D models first.`);
   }
   if (!res.ok) {
     const detail = await readErrorMessage(res);
@@ -1079,11 +1293,25 @@ export function rewritePlayableHtml(input: PlayableBuildInput): PlayableRewrite 
   return { html, rewrites, injectedButton };
 }
 
-function externalHosts(html: string, allowed: string[]): string[] {
+function externalHosts(html: string, allowed: string[], extraTexts: string[] = []): string[] {
   const hosts = new Set<string>();
+  const addUrl = (raw: string) => {
+    if (allowed.includes(raw)) return;
+    try { hosts.add(new URL(raw).host); } catch { hosts.add(raw); }
+  };
   for (const match of html.matchAll(/\b(?:src|href)\s*=\s*["'](https?:\/\/[^"']+)["']/gi)) {
-    if (allowed.includes(match[1])) continue;
-    try { hosts.add(new URL(match[1]).host); } catch { hosts.add(match[1]); }
+    addUrl(match[1]);
+  }
+  for (const text of [html, ...extraTexts]) {
+    for (const match of text.matchAll(/url\(\s*["']?(https?:\/\/[^"')\s]+)["']?\s*\)/gi)) {
+      addUrl(match[1]);
+    }
+    for (const match of text.matchAll(/\b(?:import|export)\s*(?:[^;\n]*\bfrom\s*)?["'](https?:\/\/[^"']+)["']/gi)) {
+      addUrl(match[1]);
+    }
+    for (const match of text.matchAll(/\bimport\s*\(\s*["'](https?:\/\/[^"']+)["']\s*\)/gi)) {
+      addUrl(match[1]);
+    }
   }
   return [...hosts];
 }
@@ -1180,11 +1408,103 @@ export function buildPlayable(loaded: LoadedGameHtml, input: Omit<PlayableBuildI
 
 // ---- Platform zips ----
 
+const XIAOHONGSHU_COMPRESS_LIMIT_MB = 8;
+const XIAOHONGSHU_RECOMMENDED_MB = 2;
+const XIAOHONGSHU_UNCOMPRESSED_LIMIT_MB = 30;
+const XIAOHONGSHU_MAX_FILES = 500;
+const XIAOHONGSHU_MAX_TEXT_FILE_BYTES = 2 * 1024 * 1024;
+const XIAOHONGSHU_MAX_TOTAL_TEXT_BYTES = 5 * 1024 * 1024;
+const XIAOHONGSHU_ALLOWED_EXT_RE = /\.(?:html|css|js|png|jpe?g|gif|webp|svg|woff2?|json)$/i;
+const XIAOHONGSHU_TEXT_BUDGET_RE = /\.(?:html|css|js|json)$/i;
+
+function readTagAttr(attrs: string, name: string): string | null {
+  const re = new RegExp(`\\b${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`, 'i');
+  const match = attrs.match(re);
+  return match ? (match[1] ?? match[2] ?? match[3] ?? '') : null;
+}
+
+function splitUrlSuffix(raw: string): { pathPart: string; suffix: string } {
+  const idx = raw.search(/[?#]/);
+  return idx >= 0 ? { pathPart: raw.slice(0, idx), suffix: raw.slice(idx) } : { pathPart: raw, suffix: '' };
+}
+
+function resolveDirRelPath(fromFile: string, rawPath: string): string | null {
+  const clean = rawPath.trim();
+  if (!clean || !isLocal(clean)) return null;
+  const fromParts = fromFile.split('/').slice(0, -1);
+  const rawParts = (clean.startsWith('/') ? clean.slice(1) : [...fromParts, clean].join('/')).split('/');
+  const out: string[] = [];
+  for (const part of rawParts) {
+    if (!part || part === '.') continue;
+    if (part === '..') {
+      if (!out.length) return null;
+      out.pop();
+      continue;
+    }
+    try { out.push(decodeURIComponent(part)); } catch { out.push(part); }
+  }
+  return out.length ? out.join('/') : null;
+}
+
+function stripHtmlCommentsAndContainers(html: string): string {
+  return html
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/<script\b[\s\S]*?<\/script\s*>/gi, '')
+    .replace(/<style\b[\s\S]*?<\/style\s*>/gi, '');
+}
+
+function countHtmlInlineHandlers(html: string): number {
+  const cleaned = stripHtmlCommentsAndContainers(html);
+  let count = 0;
+  for (const tag of cleaned.matchAll(/<[a-zA-Z][^\s/>]*\s+((?:"[^"]*"|'[^']*'|[^>])*)\/?>/g)) {
+    const attrs = tag[1] ?? '';
+    for (const attr of attrs.matchAll(/([a-zA-Z_:][\w:.-]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g)) {
+      const name = attr[1];
+      const value = attr[2] ?? attr[3] ?? attr[4] ?? '';
+      if (/^on[a-z]/i.test(name)) count += 1;
+      else if (/^(?:href|action|formaction|xlink:href)$/i.test(name) && /^\s*javascript:/i.test(value)) count += 1;
+    }
+  }
+  return count;
+}
+
+function htmlScriptMatchesOutsideComments(html: string) {
+  const commentRanges = [...html.matchAll(/<!--[\s\S]*?-->/g)].map(m => [m.index!, m.index! + m[0].length] as const);
+  return [...html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi)].filter(m => {
+    const start = m.index ?? 0;
+    return !commentRanges.some(([s, e]) => start >= s && start < e);
+  });
+}
+
 /** Moves inline scripts into files, as Xiaohongshu Mini Tools require. */
 export function splitInlineScripts(
   html: string,
   takenNames: ReadonlySet<string> = new Set(),
 ): { html: string; scripts: Array<{ name: string; data: string }>; inlineHandlers: number } {
+  if (typeof DOMParser === 'undefined') {
+    const scripts: Array<{ name: string; data: string }> = [];
+    const used = new Set(takenNames);
+    let seq = 1;
+    let out = '';
+    let cursor = 0;
+    for (const match of htmlScriptMatchesOutsideComments(html)) {
+      const start = match.index ?? 0;
+      const end = start + match[0].length;
+      const attrs = match[1] ?? '';
+      if (readTagAttr(attrs, 'src') !== null) continue;
+      const type = (readTagAttr(attrs, 'type') ?? '').trim().toLowerCase();
+      if (type && !/^(?:text\/javascript|module|application\/javascript)$/i.test(type)) continue;
+      let name = `script-${seq++}.js`;
+      while (used.has(name)) name = `script-${seq++}.js`;
+      used.add(name);
+      scripts.push({ name, data: match[2] ?? '' });
+      out += html.slice(cursor, start) + `<script${attrs} src="${name}"></script>`;
+      cursor = end;
+    }
+    out += html.slice(cursor);
+    return { html: out, scripts, inlineHandlers: countHtmlInlineHandlers(out) };
+  }
+
   const doc = new DOMParser().parseFromString(html, 'text/html');
   const scripts: Array<{ name: string; data: string }> = [];
   const used = new Set(takenNames);
@@ -1199,11 +1519,858 @@ export function splitInlineScripts(
     script.textContent = '';
     script.setAttribute('src', name);
   }
-  const inlineHandlers = Array.from(doc.querySelectorAll('*')).reduce((sum, element) => sum + element.getAttributeNames().filter(name => /^on/i.test(name)).length, 0);
+  const inlineHandlers = Array.from(doc.querySelectorAll('*')).reduce(
+    (sum, element) => sum + element.getAttributeNames().filter(name => /^on/i.test(name)).length,
+    0,
+  );
   return { html: `<!DOCTYPE html>\n${doc.documentElement.outerHTML}`, scripts, inlineHandlers };
 }
 
-const PLATFORM_LIMIT_MB: Partial<Record<GamePackageTarget, number>> = { douyin: 8, xiaohongshu: 8 };
+const PLATFORM_LIMIT_MB: Partial<Record<GamePackageTarget, number>> = { douyin: 8, xiaohongshu: 8, playgama: PLAYGAMA_MAX_ARCHIVE_MB };
+
+interface PlaygamaZipMeta {
+  bridgeSdkOk: boolean;
+  configValid: boolean;
+  nonAsciiPaths: string[];
+  externalHosts: string[];
+  hasAdHooks: boolean;
+}
+
+function preparePlaygamaZipEntries(
+  rawHtml: string,
+  extraFiles: ReadonlyMap<string, Uint8Array | string>,
+  metadata?: { gameId?: string; placements?: readonly GameAdPlacement[] } | Record<string, unknown>,
+): { html: string; entries: Array<{ name: string; data: Uint8Array | string }>; meta: PlaygamaZipMeta } {
+  const html = injectPlaygamaBridgeHtml(stripPlaygamaExternalSocialMeta(rawHtml));
+  const entries: Array<{ name: string; data: Uint8Array | string }> = [{ name: 'index.html', data: html }];
+  const decoder = new TextDecoder('utf-8');
+  const adSources: string[] = [html];
+  const textEntries: Array<{ name: string; content: string }> = [{ name: 'index.html', content: html }];
+  let hasConfig = false;
+  let configValid = true;
+  let hasAdapter = false;
+  let embeddedGameMeta: unknown;
+
+  for (const [rel, raw] of extraFiles) {
+    if (rel === 'index.html') continue;
+    entries.push({ name: rel, data: raw });
+    if (rel === PLAYGAMA_BRIDGE_CONFIG_FILE) {
+      hasConfig = true;
+      const cfgText = typeof raw === 'string' ? raw : decoder.decode(raw);
+      configValid = isValidJsonObject(cfgText);
+    } else if (rel === PLAYGAMA_ADAPTER_SCRIPT_FILE) {
+      hasAdapter = true;
+    } else if (rel === 'game.json') {
+      try {
+        embeddedGameMeta = JSON.parse(typeof raw === 'string' ? raw : decoder.decode(raw));
+      } catch {
+        embeddedGameMeta = undefined;
+      }
+    } else if (/\.(?:html?|css|m?js|cjs)$/i.test(rel)) {
+      const decoded = typeof raw === 'string' ? raw : decoder.decode(raw);
+      adSources.push(decoded);
+      textEntries.push({ name: rel, content: decoded });
+    }
+  }
+
+  if (!hasConfig) {
+    const minimumDelayBetweenInterstitial = resolvePlaygamaInterstitialDelay(metadata)
+      ?? resolvePlaygamaInterstitialDelay(embeddedGameMeta);
+    entries.push({
+      name: PLAYGAMA_BRIDGE_CONFIG_FILE,
+      data: buildPlaygamaBridgeConfig({ minimumDelayBetweenInterstitial }),
+    });
+  }
+  if (!hasAdapter) {
+    const scopeId = metadata && typeof (metadata as { gameId?: unknown }).gameId === 'string'
+      ? (metadata as { gameId: string }).gameId
+      : embeddedGameMeta && typeof (embeddedGameMeta as { id?: unknown }).id === 'string'
+        ? (embeddedGameMeta as { id: string }).id
+        : undefined;
+    entries.push({
+      name: PLAYGAMA_ADAPTER_SCRIPT_FILE,
+      data: buildPlaygamaOpenGameBridgeScript({
+        gameId: scopeId,
+        placements: metadata && (
+          Array.isArray((metadata as { placements?: unknown }).placements)
+          || Boolean((metadata as { ads?: unknown }).ads)
+          || Boolean((metadata as { sdk?: unknown }).sdk)
+        )
+          ? metadata
+          : embeddedGameMeta,
+      }),
+    });
+    hasAdapter = true;
+  }
+
+  return {
+    html,
+    entries,
+    meta: {
+      bridgeSdkOk: hasOrderedPlaygamaBridgeScripts(html) && hasAdapter,
+      configValid,
+      nonAsciiPaths: findNonAsciiPlaygamaPaths(entries.map(e => e.name)),
+      externalHosts: findPlaygamaExternalHosts(textEntries),
+      hasAdHooks: hasPlaygamaAdHooks(adSources),
+    },
+  };
+}
+
+const XHS_PROTOCOL_RELATIVE_RE = /^\/\/((?:[a-z0-9-]+(?:\.[a-z0-9-]+)+|(?:\d{1,3}\.){3}\d{1,3}|\[[0-9a-f:.]+\]|localhost)(?::\d+)?)(?:[/?#]|$)/i;
+
+function isXmlNamespaceUri(url: string): boolean {
+  const lower = url.trim().toLowerCase().replace(/\/+$/, '');
+  return lower === 'http://www.w3.org/2000/svg'
+    || lower === 'https://www.w3.org/2000/svg'
+    || lower === 'http://www.w3.org/1999/xlink'
+    || lower === 'https://www.w3.org/1999/xlink'
+    || lower === 'http://www.w3.org/xml/1998/namespace'
+    || lower === 'https://www.w3.org/xml/1998/namespace'
+    || lower === 'http://www.w3.org/2000/xmlns'
+    || lower === 'https://www.w3.org/2000/xmlns'
+    || lower === 'http://www.w3.org/1999/xhtml'
+    || lower === 'https://www.w3.org/1999/xhtml'
+    || lower === 'http://www.w3.org/1998/math/mathml'
+    || lower === 'https://www.w3.org/1998/math/mathml'
+    || lower.startsWith('http://www.w3.org/1999/02/22-rdf-syntax-ns')
+    || lower.startsWith('http://www.w3.org/2000/01/rdf-schema')
+    || lower.startsWith('http://purl.org/dc/')
+    || lower.startsWith('http://ns.adobe.com/')
+    || lower.startsWith('http://creativecommons.org/ns')
+    || lower.startsWith('http://www.inkscape.org/namespaces/')
+    || lower.startsWith('http://sodipodi.sourceforge.net/dtd/')
+    || lower.startsWith('http://www.bohemiancoding.com/sketch/ns');
+}
+
+function extractRemoteHost(
+  rawUrl: string,
+  options: {
+    allowWs?: boolean;
+    ignoreXmlNamespaces?: boolean;
+    allowBareSchemePrefix?: boolean;
+    allowTemplateInterpolation?: boolean;
+  } = {},
+): string | null {
+  const clean = rawUrl.trim();
+  if (!clean) return null;
+  const schemeRe = options.allowWs ? /^(?:https?|wss?):\/\//i : /^https?:\/\//i;
+  let normalized: string | null = null;
+  if (schemeRe.test(clean)) {
+    if (options.allowBareSchemePrefix && /^(?:https?|wss?):\/\/$/i.test(clean)) {
+      return clean.toLowerCase();
+    }
+    normalized = clean;
+  } else if (clean.startsWith('//')) {
+    if (options.allowBareSchemePrefix && clean === '//') {
+      return '//';
+    }
+    if (XHS_PROTOCOL_RELATIVE_RE.test(clean)) {
+      normalized = `https:${clean}`;
+    }
+  }
+  if (!normalized) return null;
+  if (options.ignoreXmlNamespaces && isXmlNamespaceUri(normalized)) return null;
+  try {
+    const parsed = new URL(normalized);
+    return parsed.host || null;
+  } catch {
+    if (options.allowTemplateInterpolation && normalized.includes('${')) {
+      const m = /^(?:https?|wss?):\/\/([^/?#\s"'`]+)/i.exec(normalized);
+      return m?.[1] || null;
+    }
+    return null;
+  }
+}
+
+function collectCssExternalHosts(
+  css: string,
+  hosts: Set<string>,
+  options: { ignoreXmlNamespaces?: boolean } = {},
+): void {
+  const cleaned = css.replace(/\/\*[\s\S]*?\*\//g, ' ');
+  for (const match of cleaned.matchAll(/url\(\s*(?:"([^"]*)"|'([^']*)'|([^)"'\s]+))\s*\)/gi)) {
+    const raw = match[1] ?? match[2] ?? match[3] ?? '';
+    const host = extractRemoteHost(raw, options);
+    if (host) hosts.add(host);
+  }
+  for (const match of cleaned.matchAll(/@import\s+(?:"([^"]*)"|'([^']*)')/gi)) {
+    const raw = match[1] ?? match[2] ?? '';
+    const host = extractRemoteHost(raw, options);
+    if (host) hosts.add(host);
+  }
+}
+
+function collectJsonExternalHosts(jsonText: string, hosts: Set<string>): void {
+  const visit = (value: unknown) => {
+    if (typeof value === 'string') {
+      const host = extractRemoteHost(value, { allowWs: true, ignoreXmlNamespaces: true });
+      if (host) hosts.add(host);
+      return;
+    }
+    if (Array.isArray(value)) {
+      for (const item of value) visit(item);
+      return;
+    }
+    if (value && typeof value === 'object') {
+      for (const item of Object.values(value as Record<string, unknown>)) visit(item);
+    }
+  };
+  try {
+    visit(JSON.parse(jsonText));
+  } catch {
+    for (const match of jsonText.matchAll(/"((?:\\.|[^"\\])*)"/g)) {
+      const raw = (match[1] ?? '').replace(/\\\//g, '/');
+      const host = extractRemoteHost(raw, { allowWs: true, ignoreXmlNamespaces: true });
+      if (host) hosts.add(host);
+    }
+  }
+}
+
+function inspectXiaohongshuJs(source: string): {
+  es2017ScriptOk: boolean;
+  hasModuleSyntax: boolean;
+  usesDynamicEval: boolean;
+  networkHosts: string[];
+} {
+  let hasModuleSyntax = false;
+  let usesDynamicEval = false;
+  let program: Node | null = null;
+  let es2017ScriptOk = true;
+
+  try {
+    program = parse(source, { ecmaVersion: 2017, sourceType: 'script' });
+  } catch {
+    es2017ScriptOk = false;
+    try {
+      program = parse(source, { ecmaVersion: 2017, sourceType: 'module' });
+      hasModuleSyntax = true;
+    } catch {
+      try {
+        program = parse(source, { ecmaVersion: 'latest', sourceType: 'module' });
+      } catch {
+        try {
+          program = parse(source, { ecmaVersion: 'latest', sourceType: 'script' });
+        } catch {
+          program = null;
+        }
+      }
+    }
+  }
+
+  const networkHosts = new Set<string>();
+
+  if (program) {
+    type AstNode = Node & {
+      callee?: AstNode;
+      object?: AstNode;
+      property?: AstNode;
+      computed?: boolean;
+      arguments?: AstNode[];
+      source?: AstNode;
+      value?: unknown;
+      name?: string;
+      meta?: { name?: string };
+      operator?: string;
+      left?: AstNode;
+      right?: AstNode;
+      consequent?: AstNode;
+      alternate?: AstNode;
+      expressions?: AstNode[];
+      quasis?: Array<AstNode & { value?: { cooked?: string | null; raw?: string } }>;
+    };
+
+    const memberPropName = (node?: AstNode): string | null => {
+      if (!node || node.type !== 'MemberExpression') return null;
+      if (!node.computed && node.property?.type === 'Identifier') return node.property.name ?? null;
+      if (node.computed && node.property?.type === 'Literal' && typeof node.property.value === 'string') return node.property.value;
+      return null;
+    };
+
+    const isGlobalReceiver = (node?: AstNode): boolean =>
+      node?.type === 'Identifier' && (node.name === 'window' || node.name === 'globalThis' || node.name === 'self');
+
+    const collectExprHosts = (
+      expr: AstNode | undefined,
+      allowWs: boolean,
+      allowConcatPrefix = false,
+    ): void => {
+      if (!expr) return;
+      if (expr.type === 'Literal' && typeof expr.value === 'string') {
+        const host = extractRemoteHost(expr.value, { allowWs, allowBareSchemePrefix: allowConcatPrefix });
+        if (host) networkHosts.add(host);
+        return;
+      }
+      if (expr.type === 'TemplateLiteral') {
+        const quasis = expr.quasis ?? [];
+        const hasExpr = (expr.expressions?.length ?? 0) > 0;
+        const first = quasis[0]?.value?.cooked ?? quasis[0]?.value?.raw ?? '';
+        const direct = extractRemoteHost(first, { allowWs, allowBareSchemePrefix: hasExpr || allowConcatPrefix });
+        if (direct) {
+          networkHosts.add(direct);
+          return;
+        }
+        if (hasExpr && first.trim()) {
+          const trimmed = first.trim();
+          if (trimmed.startsWith('//') && /^\/\/[a-z0-9._-]+$/i.test(trimmed)) {
+            const joined = quasis.map(q => q.value?.cooked ?? q.value?.raw ?? '').join('${expr}');
+            const host = extractRemoteHost(`https:${joined}`, { allowWs, allowTemplateInterpolation: true });
+            if (host) networkHosts.add(host);
+          } else if ((allowWs ? /^(?:https?|wss?):\/\//i : /^https?:\/\//i).test(trimmed)) {
+            const joined = quasis.map(q => q.value?.cooked ?? q.value?.raw ?? '').join('${expr}');
+            const host = extractRemoteHost(joined, { allowWs, allowTemplateInterpolation: true });
+            if (host) networkHosts.add(host);
+          }
+        }
+        return;
+      }
+      if (expr.type === 'BinaryExpression' && expr.operator === '+') {
+        collectExprHosts(expr.left, allowWs, true);
+        return;
+      }
+      if (expr.type === 'ConditionalExpression') {
+        collectExprHosts(expr.consequent, allowWs, allowConcatPrefix);
+        collectExprHosts(expr.alternate, allowWs, allowConcatPrefix);
+        return;
+      }
+      if (expr.type === 'LogicalExpression') {
+        collectExprHosts(expr.left, allowWs, allowConcatPrefix);
+        collectExprHosts(expr.right, allowWs, allowConcatPrefix);
+        return;
+      }
+      if (expr.type === 'SequenceExpression' && expr.expressions?.length) {
+        collectExprHosts(expr.expressions[expr.expressions.length - 1], allowWs, allowConcatPrefix);
+      }
+    };
+
+    const pending: AstNode[] = [program as AstNode];
+    while (pending.length) {
+      const node = pending.pop()!;
+      if (
+        node.type === 'ImportDeclaration'
+        || node.type === 'ExportNamedDeclaration'
+        || node.type === 'ExportDefaultDeclaration'
+        || node.type === 'ExportAllDeclaration'
+        || node.type === 'ImportExpression'
+        || (node.type === 'MetaProperty' && node.meta?.name === 'import')
+      ) {
+        hasModuleSyntax = true;
+        if (node.source) collectExprHosts(node.source, false);
+      }
+      if (
+        (node.type === 'CallExpression' && node.callee?.type === 'Identifier' && (node.callee.name === 'eval' || node.callee.name === 'Function'))
+        || (node.type === 'NewExpression' && node.callee?.type === 'Identifier' && node.callee.name === 'Function')
+      ) {
+        usesDynamicEval = true;
+      }
+      if (node.type === 'CallExpression' || node.type === 'NewExpression') {
+        const args = node.arguments ?? [];
+        const callee = node.callee;
+        if (callee?.type === 'Identifier') {
+          const fn = callee.name;
+          if (node.type === 'CallExpression' && (fn === 'fetch' || fn === 'sendBeacon')) {
+            collectExprHosts(args[0], false);
+          } else if (fn === 'WebSocket') {
+            collectExprHosts(args[0], true);
+          } else if (fn === 'EventSource' || fn === 'Request') {
+            collectExprHosts(args[0], false);
+          } else if (node.type === 'NewExpression' && fn === 'URL') {
+            collectExprHosts(args[0], true);
+            collectExprHosts(args[1], true);
+          } else if (node.type === 'CallExpression' && fn === 'importScripts') {
+            for (const arg of args) collectExprHosts(arg, false);
+          }
+        } else if (callee?.type === 'MemberExpression') {
+          const prop = memberPropName(callee);
+          if (node.type === 'CallExpression' && prop === 'open' && args.length >= 2) {
+            collectExprHosts(args[1], false);
+          } else if (node.type === 'CallExpression' && prop === 'sendBeacon') {
+            collectExprHosts(args[0], false);
+          } else if (isGlobalReceiver(callee.object)) {
+            if (node.type === 'CallExpression' && prop === 'fetch') {
+              collectExprHosts(args[0], false);
+            } else if (prop === 'WebSocket') {
+              collectExprHosts(args[0], true);
+            } else if (prop === 'EventSource' || prop === 'Request') {
+              collectExprHosts(args[0], false);
+            } else if (node.type === 'NewExpression' && prop === 'URL') {
+              collectExprHosts(args[0], true);
+              collectExprHosts(args[1], true);
+            }
+          }
+        }
+      }
+      if (node.type === 'Literal' && typeof node.value === 'string' && /\burl\s*\(/i.test(node.value)) {
+        collectCssExternalHosts(node.value, networkHosts, { ignoreXmlNamespaces: true });
+      } else if (node.type === 'TemplateElement') {
+        const txt = (node.value as { cooked?: string | null; raw?: string } | undefined)?.cooked
+          ?? (node.value as { raw?: string } | undefined)?.raw
+          ?? '';
+        if (/\burl\s*\(/i.test(txt)) {
+          collectCssExternalHosts(txt, networkHosts, { ignoreXmlNamespaces: true });
+        }
+      }
+      for (const value of Object.values(node)) {
+        for (const child of Array.isArray(value) ? value : [value]) {
+          if (child && typeof child === 'object' && typeof (child as AstNode).type === 'string') {
+            pending.push(child as AstNode);
+          }
+        }
+      }
+    }
+  } else {
+    // Fallback scanner when JS fails to parse: strip comments outside strings/templates.
+    const stripped = source.replace(
+      /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|\/\*[\s\S]*?\*\/|\/\/[^\n]*/g,
+      match => (match.startsWith('/') ? ' ' : match),
+    );
+    for (const m of stripped.matchAll(/\b(?:fetch|WebSocket|EventSource|sendBeacon|URL|Request)\s*\(\s*(["'`])([^"'`]+)\1/gi)) {
+      const host = extractRemoteHost(m[2] ?? '', { allowWs: true });
+      if (host) networkHosts.add(host);
+    }
+    for (const m of stripped.matchAll(/\.open\s*\(\s*["'`][^"'`]+["'`]\s*,\s*(["'`])([^"'`]+)\1/gi)) {
+      const host = extractRemoteHost(m[2] ?? '', { allowWs: false });
+      if (host) networkHosts.add(host);
+    }
+    for (const m of stripped.matchAll(/\b(?:import|export)\s*(?:[^;\n]*\bfrom\s*)?(["'])([^"']+)\1|\bimport\s*\(\s*(["'`])([^"'`]+)\3/gi)) {
+      const host = extractRemoteHost(m[2] ?? m[4] ?? '', { allowWs: false });
+      if (host) networkHosts.add(host);
+    }
+  }
+
+  return {
+    es2017ScriptOk: es2017ScriptOk || (hasModuleSyntax && (() => {
+      try { parse(source, { ecmaVersion: 2017, sourceType: 'module' }); return true; } catch { return false; }
+    })()),
+    hasModuleSyntax,
+    usesDynamicEval,
+    networkHosts: [...networkHosts],
+  };
+}
+
+function collectSvgExternalHosts(svgText: string, hosts: Set<string>): void {
+  const noComments = svgText.replace(/<!--[\s\S]*?-->/g, ' ');
+  for (const pi of noComments.matchAll(/<\?xml-stylesheet\b([\s\S]*?)\?>/gi)) {
+    const href = readTagAttr(pi[1] ?? '', 'href');
+    const host = href ? extractRemoteHost(href, { ignoreXmlNamespaces: true }) : null;
+    if (host) hosts.add(host);
+  }
+  for (const styleMatch of noComments.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style\s*>/gi)) {
+    const css = (styleMatch[1] ?? '').replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1');
+    collectCssExternalHosts(css, hosts, { ignoreXmlNamespaces: true });
+  }
+  for (const scriptMatch of noComments.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi)) {
+    const attrs = scriptMatch[1] ?? '';
+    const body = (scriptMatch[2] ?? '').replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1');
+    if (
+      readTagAttr(attrs, 'src') === null
+      && readTagAttr(attrs, 'href') === null
+      && readTagAttr(attrs, 'xlink:href') === null
+      && body.trim()
+    ) {
+      for (const host of inspectXiaohongshuJs(body).networkHosts) hosts.add(host);
+    }
+  }
+  const markupOnly = noComments
+    .replace(/<script\b([^>]*)>[\s\S]*?<\/script\s*>/gi, '<script$1></script>')
+    .replace(/<style\b([^>]*)>[\s\S]*?<\/style\s*>/gi, '<style$1></style>');
+  for (const tag of markupOnly.matchAll(/<[a-zA-Z][^\s/>]*\s+((?:"[^"]*"|'[^']*'|[^>])*)\/?>/g)) {
+    const attrs = tag[1] ?? '';
+    for (const attr of attrs.matchAll(/([a-zA-Z_:][\w:.-]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>"']+))/g)) {
+      const name = attr[1].toLowerCase();
+      const value = (attr[2] ?? attr[3] ?? attr[4] ?? '').trim();
+      if (!value || name === 'xmlns' || name.startsWith('xmlns:')) continue;
+      if (name === 'href' || name === 'xlink:href' || name === 'src' || name === 'data' || name === 'poster') {
+        const host = extractRemoteHost(value, { ignoreXmlNamespaces: true });
+        if (host) hosts.add(host);
+      } else if (name === 'style' || /\burl\s*\(/i.test(value)) {
+        collectCssExternalHosts(value, hosts, { ignoreXmlNamespaces: true });
+      }
+    }
+  }
+}
+
+function collectHtmlExternalHosts(html: string, hosts: Set<string>): void {
+  const noComments = html.replace(/<!--[\s\S]*?-->/g, ' ');
+  for (const styleMatch of noComments.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style\s*>/gi)) {
+    collectCssExternalHosts(styleMatch[1] ?? '', hosts);
+  }
+  for (const scriptMatch of noComments.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi)) {
+    const attrs = scriptMatch[1] ?? '';
+    const body = scriptMatch[2] ?? '';
+    if (readTagAttr(attrs, 'src') !== null || !body.trim()) continue;
+    const type = (readTagAttr(attrs, 'type') ?? '').trim().toLowerCase();
+    if (!type || /^(?:text\/javascript|module|application\/javascript)$/i.test(type)) {
+      for (const host of inspectXiaohongshuJs(body).networkHosts) hosts.add(host);
+    } else if (type === 'application/json' || type === 'importmap') {
+      collectJsonExternalHosts(body, hosts);
+    }
+  }
+  const markupOnly = noComments
+    .replace(/<script\b([^>]*)>[\s\S]*?<\/script\s*>/gi, '<script$1></script>')
+    .replace(/<style\b([^>]*)>[\s\S]*?<\/style\s*>/gi, '<style$1></style>');
+  for (const tag of markupOnly.matchAll(/<([a-zA-Z][^\s/>]*)\s+((?:"[^"]*"|'[^']*'|[^>])*)\/?>/g)) {
+    const tagName = tag[1].toLowerCase();
+    const attrs = tag[2] ?? '';
+    for (const attr of attrs.matchAll(/([a-zA-Z_:][\w:.-]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>"']+))/g)) {
+      const name = attr[1].toLowerCase();
+      const value = (attr[2] ?? attr[3] ?? attr[4] ?? '').trim();
+      if (!value || name === 'xmlns' || name.startsWith('xmlns:')) continue;
+      if (
+        name === 'src'
+        || name === 'href'
+        || name === 'xlink:href'
+        || name === 'poster'
+        || name === 'data'
+        || name === 'action'
+        || name === 'formaction'
+      ) {
+        const host = extractRemoteHost(value, { ignoreXmlNamespaces: name === 'xlink:href' || tagName === 'svg' });
+        if (host) hosts.add(host);
+      } else if (name === 'srcset' || name === 'imagesrcset') {
+        for (const item of value.split(',')) {
+          const candidate = item.trim().split(/\s+/)[0] ?? '';
+          const host = extractRemoteHost(candidate);
+          if (host) hosts.add(host);
+        }
+      } else if (name === 'style') {
+        collectCssExternalHosts(value, hosts);
+      } else if (tagName === 'meta' && name === 'content') {
+        const directHost = extractRemoteHost(value);
+        if (directHost) {
+          hosts.add(directHost);
+        } else {
+          const refreshUrl = /(?:^|;)\s*url\s*=\s*([^\s;]+)/i.exec(value)?.[1];
+          const refreshHost = refreshUrl ? extractRemoteHost(refreshUrl) : null;
+          if (refreshHost) hosts.add(refreshHost);
+        }
+      } else if (/\burl\s*\(/i.test(value)) {
+        collectCssExternalHosts(value, hosts, { ignoreXmlNamespaces: true });
+      }
+    }
+  }
+}
+
+function xiaohongshuExternalHosts(sources: {
+  htmlTexts: readonly string[];
+  cssTexts: readonly string[];
+  svgTexts: readonly string[];
+  jsonTexts: readonly string[];
+  jsNetworkHosts: readonly string[];
+}): string[] {
+  const hosts = new Set<string>();
+  for (const html of sources.htmlTexts) collectHtmlExternalHosts(html, hosts);
+  for (const css of sources.cssTexts) collectCssExternalHosts(css, hosts);
+  for (const svg of sources.svgTexts) collectSvgExternalHosts(svg, hosts);
+  for (const json of sources.jsonTexts) collectJsonExternalHosts(json, hosts);
+  for (const host of sources.jsNetworkHosts) hosts.add(host);
+  return [...hosts];
+}
+
+function collectMissingRefsForXiaohongshu(entries: ReadonlyArray<{ name: string; data: Uint8Array | string }>): string[] {
+  const decoder = new TextDecoder('utf-8');
+  const fileSet = new Set(entries.map(e => e.name));
+  const missing = new Set<string>();
+  const checkRel = (fromFile: string, ref: string | null) => {
+    if (!ref || !isLocal(ref)) return;
+    const { pathPart } = splitUrlSuffix(ref);
+    const rel = resolveDirRelPath(fromFile, pathPart);
+    if (!rel || !fileSet.has(rel)) missing.add(rel ?? pathPart);
+  };
+  for (const entry of entries) {
+    const text = typeof entry.data === 'string' ? entry.data : null;
+    if (/\.html?$/i.test(entry.name)) {
+      const rawHtml = text ?? decoder.decode(entry.data as Uint8Array);
+      const htmlNoComments = rawHtml.replace(/<!--[\s\S]*?-->/g, ' ');
+      const htmlForTags = htmlNoComments
+        .replace(/<script\b([^>]*)>[\s\S]*?<\/script\s*>/gi, '<script$1></script>')
+        .replace(/<style\b([^>]*)>[\s\S]*?<\/style\s*>/gi, '<style$1></style>');
+      for (const m of htmlForTags.matchAll(/<(?:img|audio|video|source|track|script)\b([^>]*)>/gi)) {
+        checkRel(entry.name, readTagAttr(m[1] ?? '', 'src'));
+      }
+      for (const m of htmlForTags.matchAll(/<link\b([^>]*)>/gi)) {
+        const attrs = m[1] ?? '';
+        const relAttr = (readTagAttr(attrs, 'rel') ?? '').toLowerCase();
+        if (relAttr.includes('stylesheet') || relAttr.includes('icon')) {
+          checkRel(entry.name, readTagAttr(attrs, 'href'));
+        }
+      }
+      for (const m of htmlNoComments.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style\s*>/gi)) {
+        const css = (m[1] ?? '').replace(/\/\*[\s\S]*?\*\//g, ' ');
+        for (const u of css.matchAll(/url\(\s*(?:"([^"]*)"|'([^']*)'|([^)\s"']+))\s*\)/gi)) {
+          checkRel(entry.name, u[1] ?? u[2] ?? u[3] ?? null);
+        }
+      }
+    } else if (/\.css$/i.test(entry.name)) {
+      const css = (text ?? decoder.decode(entry.data as Uint8Array)).replace(/\/\*[\s\S]*?\*\//g, ' ');
+      for (const u of css.matchAll(/url\(\s*(?:"([^"]*)"|'([^']*)'|([^)\s"']+))\s*\)/gi)) {
+        checkRel(entry.name, u[1] ?? u[2] ?? u[3] ?? null);
+      }
+    }
+  }
+  return [...missing];
+}
+
+function evaluateXiaohongshuChecks(
+  entries: ReadonlyArray<{ name: string; data: Uint8Array | string }>,
+  compressedBytes: number,
+  missing: string[],
+  splitScriptCount: number,
+  inlinedCount: number,
+): { checks: GamePackageCheck[]; limitBytes: number } {
+  const encoder = new TextEncoder();
+  const decoder = new TextDecoder('utf-8');
+  const compressLimitBytes = XIAOHONGSHU_COMPRESS_LIMIT_MB * 1024 * 1024;
+  const uncompressedLimitBytes = XIAOHONGSHU_UNCOMPRESSED_LIMIT_MB * 1024 * 1024;
+  let uncompressedBytes = 0;
+  let totalTextBytes = 0;
+  let finalHtml = '';
+  const htmlTexts: string[] = [];
+  const cssTexts: string[] = [];
+  const svgTexts: string[] = [];
+  const jsonTexts: string[] = [];
+  const jsEntries: Array<{ name: string; code: string }> = [];
+  const oversizedTextFiles: string[] = [];
+  const unsupportedFiles: string[] = [];
+  let htmlEntryCount = 0;
+
+  for (const entry of entries) {
+    const byteLen = typeof entry.data === 'string' ? encoder.encode(entry.data).byteLength : entry.data.byteLength;
+    uncompressedBytes += byteLen;
+    if (/\.html?$/i.test(entry.name)) htmlEntryCount += 1;
+    if (XIAOHONGSHU_TEXT_BUDGET_RE.test(entry.name)) {
+      totalTextBytes += byteLen;
+      if (byteLen > XIAOHONGSHU_MAX_TEXT_FILE_BYTES) oversizedTextFiles.push(entry.name);
+    }
+    if (!XIAOHONGSHU_ALLOWED_EXT_RE.test(entry.name)) {
+      unsupportedFiles.push(entry.name);
+    }
+    if (/\.html?$/i.test(entry.name)) {
+      const htmlText = typeof entry.data === 'string' ? entry.data : decoder.decode(entry.data);
+      if (entry.name === 'index.html') finalHtml = htmlText;
+      htmlTexts.push(htmlText);
+    } else if (/\.(?:m?js|cjs)$/i.test(entry.name)) {
+      const code = typeof entry.data === 'string' ? entry.data : decoder.decode(entry.data);
+      jsEntries.push({ name: entry.name, code });
+    } else if (/\.css$/i.test(entry.name)) {
+      cssTexts.push(typeof entry.data === 'string' ? entry.data : decoder.decode(entry.data));
+    } else if (/\.svg$/i.test(entry.name)) {
+      svgTexts.push(typeof entry.data === 'string' ? entry.data : decoder.decode(entry.data));
+    } else if (/\.json$/i.test(entry.name)) {
+      jsonTexts.push(typeof entry.data === 'string' ? entry.data : decoder.decode(entry.data));
+    }
+  }
+
+  const checks: GamePackageCheck[] = [
+    {
+      label: 'Package size',
+      value: '{size} of {limit} MB',
+      vars: { size: formatBytes(compressedBytes), limit: XIAOHONGSHU_COMPRESS_LIMIT_MB },
+      ...(compressedBytes > compressLimitBytes
+        ? {
+          fix: 'Compress or remove large images, audio, or assets so the package stays under {limit} MB.',
+          fixVars: { limit: XIAOHONGSHU_COMPRESS_LIMIT_MB },
+        }
+        : {}),
+      tone: compressedBytes <= compressLimitBytes ? 'ok' : 'fail',
+    },
+  ];
+
+  if (compressedBytes > XIAOHONGSHU_RECOMMENDED_MB * 1024 * 1024 && compressedBytes <= compressLimitBytes) {
+    checks.push({
+      label: 'Cold start size',
+      value: '{size} exceeds the 2 MB recommended size for fast startup',
+      vars: { size: formatBytes(compressedBytes) },
+      fix: 'Downscale oversized images or re-encode audio to keep the ZIP under 2 MB when possible.',
+      tone: 'warn',
+      notice: true,
+    });
+  }
+
+  checks.push({
+    label: 'Uncompressed size',
+    value: uncompressedBytes > uncompressedLimitBytes
+      ? '{size} exceeds the {limit} MB uncompressed limit'
+      : '{size} of {limit} MB',
+    vars: { size: formatBytes(uncompressedBytes), limit: XIAOHONGSHU_UNCOMPRESSED_LIMIT_MB },
+    ...(uncompressedBytes > uncompressedLimitBytes
+      ? {
+        fix: 'Compress or remove oversized assets so uncompressed files stay under {limit} MB.',
+        fixVars: { limit: XIAOHONGSHU_UNCOMPRESSED_LIMIT_MB },
+      }
+      : {}),
+    tone: uncompressedBytes <= uncompressedLimitBytes ? 'ok' : 'fail',
+  });
+
+  if (oversizedTextFiles.length > 0 || totalTextBytes > XIAOHONGSHU_MAX_TOTAL_TEXT_BYTES) {
+    checks.push({
+      label: 'Text budget',
+      value: oversizedTextFiles.length > 0
+        ? '{files} exceeds the 2 MB per-file text budget'
+        : 'Combined text files ({size}) exceed the 5 MB limit',
+      vars: oversizedTextFiles.length > 0
+        ? { files: oversizedTextFiles.slice(0, 3).join(', ') }
+        : { size: formatBytes(totalTextBytes) },
+      fix: 'Keep each HTML/CSS/JS/JSON file under 2 MB and total text files under 5 MB; keep images as separate files instead of Base64 in JS.',
+      tone: 'fail',
+    });
+  }
+
+  const unsafePaths = entries
+    .filter(e => e.name.includes('\\') || e.name.startsWith('/') || e.name.split('/').includes('..'))
+    .map(e => e.name);
+  const hasSingleRootIndex = entries.some(e => e.name === 'index.html') && htmlEntryCount === 1;
+  checks.push(hasSingleRootIndex && !unsafePaths.length
+    ? { label: 'Entry', value: 'index.html at the root of the zip', tone: 'ok' }
+    : {
+      label: 'Entry',
+      value: !hasSingleRootIndex
+        ? 'index.html must sit at the root of the zip'
+        : 'Unsupported ZIP entry paths: {files}',
+      ...(unsafePaths.length ? { vars: { files: unsafePaths.slice(0, 3).join(', ') } } : {}),
+      fix: 'Keep exactly one index.html directly at the zip root with forward-slash relative paths only.',
+      tone: 'fail',
+    });
+
+  const hasVfsPacks = entries.some(e => /^_om_packs\//i.test(e.name) || /\.ompack$/i.test(e.name));
+  if (hasVfsPacks) {
+    checks.push({
+      label: 'Unsupported files',
+      value: 'VFS .ompack packs and vfs.js are not supported on Xiaohongshu',
+      fix: 'Export with ?bundle=es2017 (VFS disabled) and keep total files at 500 or fewer.',
+      tone: 'fail',
+    });
+  } else if (unsupportedFiles.length > 0) {
+    checks.push({
+      label: 'Unsupported files',
+      value: 'Builder Hub rejects unsupported file type(s): {files}',
+      vars: { files: unsupportedFiles.slice(0, 3).join(', ') },
+      fix: 'Use only .html, .css, .js, images (.png/.jpg/.webp/.gif/.svg), .woff/.woff2, and .json; convert audio to Web Audio synthesis or Base64 JS modules under 1 MB each.',
+      tone: 'fail',
+    });
+  }
+
+  if (entries.length > XIAOHONGSHU_MAX_FILES) {
+    checks.push({
+      label: 'File count',
+      value: '{count} files exceed the {limit} file limit',
+      vars: { count: entries.length, limit: XIAOHONGSHU_MAX_FILES },
+      fix: 'Merge small JSON or asset files so the package has 500 files or fewer.',
+      tone: 'fail',
+    });
+  }
+
+  let remainingInlineScripts = 0;
+  let hasModuleTag = false;
+  let hasImportMapTag = false;
+  for (const match of htmlScriptMatchesOutsideComments(finalHtml)) {
+    const attrs = match[1] ?? '';
+    const src = readTagAttr(attrs, 'src');
+    const type = (readTagAttr(attrs, 'type') ?? '').trim().toLowerCase();
+    if (type === 'importmap') {
+      hasImportMapTag = true;
+      continue;
+    }
+    if (type === 'module') hasModuleTag = true;
+    if (src === null && (!type || /^(?:text\/javascript|module|application\/javascript)$/i.test(type))) {
+      remainingInlineScripts += 1;
+    }
+  }
+  const hasModulePreload = /<link\b[^>]*rel\s*=\s*(?:"[^"]*\bmodulepreload\b[^"]*"|'[^']*\bmodulepreload\b[^']*'|modulepreload)/i.test(
+    stripHtmlCommentsAndContainers(finalHtml),
+  );
+  const inlineHandlers = countHtmlInlineHandlers(finalHtml);
+
+  checks.push(remainingInlineScripts > 0
+    ? {
+      label: 'Inline scripts',
+      value: '{count} inline script(s) left; Builder Hub rejects inline scripts',
+      vars: { count: remainingInlineScripts },
+      fix: 'Move every inline <script> block into an external .js file referenced by src.',
+      tone: 'fail',
+    }
+    : { label: 'Inline scripts', value: 'Moved {count} script(s) into files', vars: { count: splitScriptCount }, tone: 'ok' });
+
+  if (inlineHandlers > 0) {
+    checks.push({
+      label: 'Inline event handlers',
+      value: '{count} onclick-style attribute(s) left; Builder Hub may reject them',
+      vars: { count: inlineHandlers },
+      fix: 'Replace inline on* attributes (like onclick) with addEventListener in an external .js file.',
+      tone: 'fail',
+    });
+  }
+
+  const badEs2017: string[] = [];
+  const dynamicEvalFiles: string[] = [];
+  const jsNetworkHosts: string[] = [];
+  let hasModuleSyntax = false;
+  for (const js of jsEntries) {
+    const audit = inspectXiaohongshuJs(js.code);
+    if (!audit.es2017ScriptOk) badEs2017.push(js.name);
+    if (audit.hasModuleSyntax) hasModuleSyntax = true;
+    if (audit.usesDynamicEval) dynamicEvalFiles.push(js.name);
+    jsNetworkHosts.push(...audit.networkHosts);
+  }
+
+  const hasEsModules = hasModuleTag || hasImportMapTag || hasModulePreload || hasModuleSyntax;
+  checks.push(hasEsModules
+    ? {
+      label: 'ES modules',
+      value: 'Module scripts or import maps are not allowed in Xiaohongshu Mini Tools',
+      fix: 'Bundle ES modules and import maps into classic ES2017 scripts without type="module" or importmap.',
+      tone: 'fail',
+    }
+    : { label: 'ES modules', value: 'Classic script bundle', tone: 'ok' });
+
+  checks.push(badEs2017.length > 0
+    ? {
+      label: 'ES2017',
+      value: '{count} script(s) use syntax newer than ES2017: {files}',
+      vars: { count: badEs2017.length, files: badEs2017.slice(0, 3).join(', ') },
+      fix: 'Export through /export?bundle=es2017 or rewrite syntax like ?., ??, catch {}, and object spread to ES2017.',
+      tone: 'fail',
+    }
+    : { label: 'ES2017', value: 'Verified {count} ES2017 script(s)', vars: { count: jsEntries.length }, tone: 'ok' });
+
+  if (dynamicEvalFiles.length > 0) {
+    checks.push({
+      label: 'Dynamic code',
+      value: 'eval or new Function found in {files}',
+      vars: { files: dynamicEvalFiles.slice(0, 3).join(', ') },
+      fix: 'Replace eval() and new Function() with static functions or JSON data.',
+      tone: 'fail',
+    });
+  }
+
+  checks.push(missing.length
+    ? {
+      label: 'Local files',
+      value: '{count} file(s) could not be read: {files}',
+      vars: { count: missing.length, files: missing.slice(0, 3).join(', ') },
+      fix: 'Restore the missing file(s) or fix broken relative paths in index.html, then rebuild.',
+      tone: 'fail',
+    }
+    : { label: 'Local files', value: 'Inlined {count} file(s) into the package', vars: { count: inlinedCount }, tone: 'ok' });
+
+  const external = xiaohongshuExternalHosts({
+    htmlTexts,
+    cssTexts,
+    svgTexts,
+    jsonTexts,
+    jsNetworkHosts,
+  });
+  checks.push(external.length
+    ? {
+      label: 'External resources',
+      value: 'Still loads from {hosts}',
+      vars: { hosts: external.join(', ') },
+      fix: 'Move external scripts, fonts, or images into local game files so the package runs offline.',
+      tone: 'fail',
+    }
+    : { label: 'External resources', value: 'None', tone: 'ok' });
+
+  return { checks, limitBytes: compressLimitBytes };
+}
 
 function platformZipChecks(
   target: Exclude<GamePackageTarget, 'playable' | 'taptap-store'>,
@@ -1212,7 +2379,7 @@ function platformZipChecks(
   fileCount: number,
   missing: string[],
   splitInfo?: { scripts: number; inlineHandlers: number },
-  options: PlatformPackageOptions & { folder?: string } = {},
+  options: PlatformPackageOptions & { folder?: string; playgama?: PlaygamaZipMeta } = {},
 ): { checks: GamePackageCheck[]; limitBytes?: number } {
   const checks: GamePackageCheck[] = [];
   const limitMb = PLATFORM_LIMIT_MB[target];
@@ -1235,6 +2402,39 @@ function platformZipChecks(
     checks.push(options.orientation
       ? { label: 'Screen orientation', value: options.orientation === 'portrait' ? 'Portrait: choose portrait when uploading' : 'Landscape: choose landscape when uploading', tone: 'ok', notice: true }
       : { label: 'Screen orientation', value: 'Unknown: choose the one the game is built for when uploading', tone: 'warn', notice: true });
+  } else if (target === 'playgama') {
+    const pg = options.playgama;
+    checks.push(pg && !pg.configValid
+      ? {
+        label: 'Entry',
+        value: 'playgama-bridge-config.json is invalid JSON',
+        fix: 'Fix playgama-bridge-config.json so it is a valid JSON object, then rebuild.',
+        tone: 'fail',
+      }
+      : { label: 'Entry', value: 'index.html and playgama-bridge-config.json at the root of the zip', tone: 'ok' });
+    checks.push(pg?.bridgeSdkOk
+      ? { label: 'Playgama Bridge SDK', value: 'Injected Bridge SDK v2 and OpenGame adapter in <head>', tone: 'ok' }
+      : {
+        label: 'Playgama Bridge SDK',
+        value: 'Missing Playgama Bridge SDK script',
+        fix: 'Ensure index.html has a valid <head> tag and rebuild so Bridge SDK can be injected.',
+        tone: 'fail',
+      });
+    checks.push(pg && pg.nonAsciiPaths.length > 0
+      ? {
+        label: 'File names',
+        value: '{count} file(s) use non-ASCII names: {files}',
+        vars: { count: pg.nonAsciiPaths.length, files: pg.nonAsciiPaths.slice(0, 3).join(', ') },
+        fix: 'Rename non-ASCII file paths to Latin/ASCII characters, then rebuild.',
+        tone: 'fail',
+      }
+      : { label: 'File names', value: 'All file names use ASCII characters', tone: 'ok' });
+  } else if (target === 'openpaas' && (options.openpaasRuntime3Status === 'ready-port' || options.openpaasRuntime3Status === 'ready-root')) {
+    checks.push({ label: 'Entry', value: 'main.js at the root of the zip (Runtime 3)', tone: 'ok' });
+  } else if (target === 'openpaas' && options.openpaasFromPortDir) {
+    if (options.openpaasRuntime3Status !== 'missing-entry') {
+      checks.push({ label: 'Entry', value: 'main.js at the root of the zip (Runtime 3)', tone: 'ok' });
+    }
   } else {
     checks.push({ label: 'Entry', value: 'index.html at the root of the zip', tone: 'ok' });
   }
@@ -1245,6 +2445,17 @@ function platformZipChecks(
     }
     checks.push({ label: 'ES2017', value: 'Not converted; Builder Hub checks it on upload', tone: 'warn' });
   }
+  if (target === 'openpaas') {
+    const bridgeIncluded = Boolean(options.openpaasBridgeIncluded);
+    checks.push(bridgeIncluded
+      ? { label: 'OpenPaaS Ads bridge', value: 'openpaas-ads-bridge.js and publish/ads-config.json included', tone: 'ok' }
+      : { label: 'OpenPaaS Ads bridge', value: 'Missing openpaas-ads-bridge.js or publish/ads-config.json', tone: 'fail' });
+    checks.push(openPaaSRuntime3Check(options.openpaasRuntime3Status ?? 'missing-entry'));
+    const configuredCount = options.openpaasConfiguredCount ?? 0;
+    checks.push(configuredCount > 0
+      ? { label: 'OpenPaaS ad units', value: '{count} ad unit ID(s) bound', vars: { count: configuredCount }, tone: 'ok', notice: true }
+      : { label: 'OpenPaaS ad units', value: 'No adUnitId set yet: ad calls stay disabled until configured', tone: 'warn', notice: true });
+  }
   checks.push(missing.length
     ? {
       label: 'Local files',
@@ -1254,7 +2465,11 @@ function platformZipChecks(
       tone: 'fail',
     }
     : { label: 'Local files', value: 'Inlined {count} file(s) into the package', vars: { count: fileCount }, tone: 'ok' });
-  const external = externalHosts(html, []);
+  const external = target === 'playgama'
+    ? (options.playgama?.externalHosts ?? [])
+    : target === 'openpaas' && options.openpaasFromPortDir
+      ? (options.openpaasExternalHosts ?? [])
+      : [...new Set([...externalHosts(html, []), ...(options.openpaasExternalHosts ?? [])])];
   checks.push(external.length
     ? {
       label: 'External resources',
@@ -1263,20 +2478,43 @@ function platformZipChecks(
       ...(target === 'itch' || target === 'taptap' ? {} : { fix: 'Move external scripts, fonts, or images into local game files so the package runs offline.' }),
       tone: target === 'itch' || target === 'taptap' ? 'warn' : 'fail',
     }
-    : { label: 'External resources', value: 'None', tone: 'ok' });
+    : { label: 'External resources', value: target === 'playgama' ? 'None besides Playgama Bridge SDK' : 'None', tone: 'ok' });
+  if (target === 'playgama') {
+    checks.push(options.playgama?.hasAdHooks
+      ? { label: 'In-game ads', value: 'Interstitial or rewarded ad calls detected', tone: 'ok' }
+      : { label: 'In-game ads', value: 'No ad calls detected yet; add OpenDesignGameSDK.ads.showInterstitial() at pauses before submitting', tone: 'warn', notice: true });
+  }
   return { checks, limitBytes: limitMb ? limitMb * 1024 * 1024 : undefined };
 }
 
-export function buildPlatformZip(loaded: LoadedGameHtml, target: Exclude<GamePackageTarget, 'playable' | 'taptap' | 'taptap-store'>, slug: string): GamePackageResult {
-  let files: Array<{ name: string; data: string }> = [{ name: 'index.html', data: loaded.html }];
-  let splitInfo: { scripts: number; inlineHandlers: number } | undefined;
+export function buildPlatformZip(
+  loaded: LoadedGameHtml,
+  target: Exclude<GamePackageTarget, 'playable' | 'taptap' | 'taptap-store' | 'openpaas'>,
+  slug: string,
+  options?: { placements?: readonly GameAdPlacement[] },
+): GamePackageResult {
+  let html = loaded.html;
+  let files: Array<{ name: string; data: Uint8Array | string }> = [{ name: 'index.html', data: loaded.html }];
+  let splitCount = 0;
+  let playgama: PlaygamaZipMeta | undefined;
   if (target === 'xiaohongshu') {
     const split = splitInlineScripts(loaded.html);
+    html = split.html;
     files = [{ name: 'index.html', data: split.html }, ...split.scripts];
-    splitInfo = { scripts: split.scripts.length, inlineHandlers: split.inlineHandlers };
+    splitCount = split.scripts.length;
+  } else if (target === 'playgama') {
+    const prepared = preparePlaygamaZipEntries(loaded.html, new Map(), {
+      ...options,
+      gameId: slug,
+    });
+    html = prepared.html;
+    files = prepared.entries;
+    playgama = prepared.meta;
   }
   const data = zipStore(files);
-  const { checks, limitBytes } = platformZipChecks(target, data.length, loaded.html, loaded.inlined, loaded.missing, splitInfo);
+  const { checks, limitBytes } = target === 'xiaohongshu'
+    ? evaluateXiaohongshuChecks(files, data.length, loaded.missing, splitCount, loaded.inlined)
+    : platformZipChecks(target, data.length, html, loaded.inlined, loaded.missing, undefined, { playgama });
   return { fileName: `${slug}-${target}.zip`, bytes: data.length, limitBytes, checks, blob: new Blob([data], { type: 'application/zip' }) };
 }
 
@@ -1287,6 +2525,32 @@ export function buildPlatformZip(loaded: LoadedGameHtml, target: Exclude<GamePac
  */
 export interface PlatformPackageOptions {
   orientation?: 'portrait' | 'landscape';
+  placements?: readonly GameAdPlacement[];
+  openpaasUnits?: OpenPaaSExportUnits;
+  openpaasConfiguredCount?: number;
+  openpaasBridgeIncluded?: boolean;
+  openpaasRuntime3Status?: OpenPaaSRuntime3Status;
+  openpaasFromPortDir?: boolean;
+  openpaasExternalHosts?: string[];
+}
+
+async function loadGameAdsPlacements(gameId: string, fetchImpl: typeof fetch): Promise<readonly GameAdPlacement[]> {
+  try {
+    const res = await fetchImpl(`/motion-api/games/${encodeURIComponent(gameId)}`, { cache: 'no-store' });
+    if (!res.ok) return [];
+    interface GameMetaPayload {
+      ads?: { placements?: GameAdPlacement[] };
+      sdk?: { ads?: { placements?: GameAdPlacement[] } };
+    }
+    const data = await res.json() as GameMetaPayload & { game?: GameMetaPayload };
+    const placements = data?.sdk?.ads?.placements
+      ?? data?.ads?.placements
+      ?? data?.game?.sdk?.ads?.placements
+      ?? data?.game?.ads?.placements;
+    return Array.isArray(placements) ? placements : [];
+  } catch {
+    return [];
+  }
 }
 
 /** Folder name inside the TapTap zip: ASCII, as the upload preflight lists it. */
@@ -1310,44 +2574,239 @@ export async function buildPlatformPackage(
   fetchImpl: typeof fetch = fetch,
   options: PlatformPackageOptions = {},
 ): Promise<GamePackageResult> {
+  if (target === 'crazygames') {
+    let exported: LoadedGameDirectory | null;
+    try {
+      exported = await loadGameExport(gameId, fetchImpl);
+    } catch (error) {
+      if (error instanceof GameExportTooLargeError) {
+        throw new GameExportTooLargeError(
+          `Game export exceeds Studio’s ${CRAZYGAMES_STUDIO_EXPORT_LIMIT_MB} MiB export cap (CrazyGames Full Launch allows up to ${CRAZYGAMES_TOTAL_LIMIT_MB} MB total with <= ${CRAZYGAMES_INITIAL_LIMIT_MB} MB initial download). Compress large images, audio, or 3D models to export from Studio, or package the project directory externally.`,
+        );
+      }
+      throw error;
+    }
+    const loaded = exported ?? (await loadGameDirectory(gameId, fetchImpl)) ?? (await loadGameHtml(gameId, fetchImpl));
+    return buildCrazyGamesPackageFromLoaded(slug, loaded);
+  }
   const folder = target === 'taptap' ? taptapFolderName(slug) : undefined;
-  const checkOptions = { ...options, folder };
-  const directory = (await loadGameExport(gameId, fetchImpl)) ?? (await loadGameDirectory(gameId, fetchImpl));
+  let openpaasBundle: { bridgeJs: string; configJson: string; configuredCount: number } | undefined;
+  if (target === 'openpaas') {
+    const placements = await loadGameAdsPlacements(gameId, fetchImpl);
+    const config = buildOpenPaaSAdsConfig({ placements, ...(options.openpaasUnits ?? {}) });
+    openpaasBundle = {
+      bridgeJs: buildOpenPaaSBridgeScript({ placements, ...(options.openpaasUnits ?? {}) }),
+      configJson: `${JSON.stringify(config, null, 2)}\n`,
+      configuredCount: countConfiguredOpenPaaSUnits(config),
+    };
+  }
+  const checkOptions = {
+    ...options,
+    folder,
+    openpaasConfiguredCount: openpaasBundle?.configuredCount,
+    openpaasBridgeIncluded: Boolean(openpaasBundle),
+  };
+  if (openpaasBundle) {
+    const portDir = await loadOpenPaaSPortDirectory(gameId, fetchImpl);
+    if (portDir) {
+      const entries: Array<{ name: string; data: Uint8Array | string }> = [
+        { name: OPENPAAS_BRIDGE_SCRIPT_FILE, data: openpaasBundle.bridgeJs },
+        { name: OPENPAAS_ADS_CONFIG_FILE, data: openpaasBundle.configJson },
+      ];
+      for (const [rel, bytes] of portDir.files) {
+        const lower = rel.toLowerCase();
+        if (lower === OPENPAAS_BRIDGE_SCRIPT_FILE || lower === OPENPAAS_ADS_CONFIG_FILE) continue;
+        entries.push({ name: rel, data: bytes });
+      }
+      const { status, missingRequires, externalHosts: portExternalHosts } = classifyOpenPaaSRuntime3Port(portDir.files, portDir.smokePassed);
+      const entryNames = new Set(entries.map(item => item.name));
+      const verifiedPortOptions = {
+        ...checkOptions,
+        openpaasFromPortDir: true,
+        openpaasRuntime3Status: status,
+        openpaasExternalHosts: portExternalHosts,
+        openpaasBridgeIncluded: entryNames.has(OPENPAAS_BRIDGE_SCRIPT_FILE)
+          && entryNames.has(OPENPAAS_ADS_CONFIG_FILE),
+      };
+      const missing = [...new Set([...portDir.missing, ...missingRequires, ...findUnresolvedStudioUrls(entries)])];
+      const data = await zipDeflate(entries);
+      const { checks, limitBytes } = platformZipChecks(target, data.length, '', entries.length, missing, undefined, verifiedPortOptions);
+      return { fileName: `${slug}-${target}.zip`, bytes: data.length, limitBytes, checks, blob: new Blob([data], { type: 'application/zip' }) };
+    }
+  }
+  const exportOptions = target === 'xiaohongshu' ? { target, bundle: 'es2017' as const } : { target };
+  const directory = (await loadGameExport(gameId, fetchImpl, exportOptions)) ?? (await loadGameDirectory(gameId, fetchImpl));
   if (directory) {
-    const entries: Array<{ name: string; data: Uint8Array | string }> = [];
+    let entries: Array<{ name: string; data: Uint8Array | string }> = [];
     let html = directory.html;
-    let splitInfo: { scripts: number; inlineHandlers: number } | undefined;
+    let splitCount = 0;
+    let playgama: PlaygamaZipMeta | undefined;
     if (target === 'xiaohongshu') {
       const taken = new Set(directory.files.keys());
-      const split = splitInlineScripts(html, taken);
-      html = split.html;
+      const hasInline = htmlScriptMatchesOutsideComments(html).some(m => {
+        const attrs = m[1] ?? '';
+        if (readTagAttr(attrs, 'src') !== null) return false;
+        const type = (readTagAttr(attrs, 'type') ?? '').trim().toLowerCase();
+        return !type || /^(?:text\/javascript|module|application\/javascript)$/i.test(type);
+      });
+      if (hasInline) {
+        const split = splitInlineScripts(html, taken);
+        html = split.html;
+        entries.push({ name: 'index.html', data: html });
+        for (const script of split.scripts) entries.push({ name: script.name, data: script.data });
+        splitCount = split.scripts.length;
+      } else {
+        entries.push({ name: 'index.html', data: html });
+        splitCount = [...directory.files.keys()].filter(name => /^script-\d+\.js$/i.test(name)).length;
+      }
+      for (const [rel, bytes] of directory.files) {
+        if (rel === 'index.html') continue;
+        entries.push({ name: rel, data: bytes });
+      }
+    } else if (target === 'playgama') {
+      const needsPlaygamaMeta = !directory.files.has(PLAYGAMA_BRIDGE_CONFIG_FILE)
+        || !directory.files.has(PLAYGAMA_ADAPTER_SCRIPT_FILE);
+      const placements = options.placements ?? (
+        needsPlaygamaMeta ? await loadGameAdsPlacements(gameId, fetchImpl) : undefined
+      );
+      const prepared = preparePlaygamaZipEntries(
+        html,
+        directory.files,
+        {
+          gameId,
+          ...(placements && placements.length > 0 ? { placements } : {}),
+        },
+      );
+      html = prepared.html;
+      entries = prepared.entries;
+      playgama = prepared.meta;
+    } else if (openpaasBundle) {
+      // Restore loose CommonJS dependencies that the browser VFS pack optimizer moved into `_om_packs/`
+      // so a dual-runtime root `main.js` can still `require('./levels.json')` directly on Runtime 3.
+      if (directory.files.has('_om_packs/vfs.js') && directory.files.has('main.js') && !isModuleScriptForPath(html, './main.js')) {
+        const initialGraph = inspectOpenPaaSPortGraph(directory.files);
+        if (initialGraph && initialGraph.missingRequirePairs.length > 0) {
+          const rawDir = await loadGameDirectory(gameId, fetchImpl);
+          if (rawDir) restoreOpenPaaSVfsRequires(directory.files, rawDir.files, initialGraph);
+        }
+      }
+      html = injectOpenPaaSBridgeHtml(html);
       entries.push({ name: 'index.html', data: html });
-      for (const script of split.scripts) entries.push({ name: script.name, data: script.data });
-      splitInfo = { scripts: split.scripts.length, inlineHandlers: split.inlineHandlers };
+      entries.push({ name: OPENPAAS_BRIDGE_SCRIPT_FILE, data: openpaasBundle.bridgeJs });
+      entries.push({ name: OPENPAAS_ADS_CONFIG_FILE, data: openpaasBundle.configJson });
+      for (const [rel, bytes] of directory.files) {
+        const lower = rel.toLowerCase();
+        if (lower === 'index.html' || lower === OPENPAAS_BRIDGE_SCRIPT_FILE || lower === OPENPAAS_ADS_CONFIG_FILE) continue;
+        entries.push({ name: rel, data: bytes });
+      }
     } else {
       entries.push({ name: 'index.html', data: html });
+      for (const [rel, bytes] of directory.files) {
+        if (rel === 'index.html') continue;
+        entries.push({ name: rel, data: bytes });
+      }
     }
-    for (const [rel, bytes] of directory.files) {
-      if (rel === 'index.html') continue;
-      entries.push({ name: rel, data: bytes });
+    let openpaasRuntime3Status: OpenPaaSRuntime3Status | undefined;
+    let openpaasRootLoadsBridge = false;
+    let openpaasRootMissingRequires: string[] = [];
+    let openpaasRootExternalHosts: string[] = [];
+    if (target === 'openpaas') {
+      const rootMain = directory.files.get('main.js');
+      if (rootMain && !isModuleScriptForPath(html, './main.js')) {
+        const graph = inspectOpenPaaSPortGraph(directory.files);
+        if (
+          graph
+          && graph.mainCheck.validSyntax
+          && !graph.hasModuleSyntaxError
+          && !graph.mainCheck.hasEsmSyntax
+          && !graph.hasModuleEsmSyntax
+          && graph.loadsBridgeBeforeCanvas
+          && graph.usesSudApi
+        ) {
+          openpaasRootMissingRequires = graph.missingRequires;
+          openpaasRootExternalHosts = graph.externalHosts;
+          openpaasRuntime3Status = graph.missingRequires.length === 0 ? 'ready-root' : 'smoke-unverified';
+          openpaasRootLoadsBridge = true;
+        } else {
+          openpaasRuntime3Status = 'missing-entry';
+        }
+      } else {
+        openpaasRuntime3Status = 'missing-entry';
+      }
     }
-    const missing = [...new Set([...directory.missing, ...findUnresolvedStudioUrls(entries)])];
+    const entryNames = new Set(entries.map(item => item.name));
+    const verifiedCheckOptions = {
+      ...checkOptions,
+      playgama,
+      openpaasRuntime3Status,
+      openpaasExternalHosts: target === 'openpaas' ? openpaasRootExternalHosts : undefined,
+      openpaasBridgeIncluded: target === 'openpaas'
+        && entryNames.has(OPENPAAS_BRIDGE_SCRIPT_FILE)
+        && entryNames.has(OPENPAAS_ADS_CONFIG_FILE)
+        && hasExecutableBridgeScript(html, `./${OPENPAAS_BRIDGE_SCRIPT_FILE}`)
+        && (openpaasRuntime3Status !== 'ready-root' || openpaasRootLoadsBridge),
+    };
+    const missing = [
+      ...new Set([
+        ...directory.missing,
+        ...openpaasRootMissingRequires,
+        ...findUnresolvedStudioUrls(entries),
+        ...(target === 'xiaohongshu' ? collectMissingRefsForXiaohongshu(entries) : []),
+      ]),
+    ];
     const data = await zipDeflate(folder ? inTaptapFolder(entries, folder) : entries);
-    const { checks, limitBytes } = platformZipChecks(target, data.length, directory.html, directory.fileCount, missing, splitInfo, checkOptions);
+    const { checks, limitBytes } = target === 'xiaohongshu'
+      ? evaluateXiaohongshuChecks(entries, data.length, missing, splitCount, directory.fileCount)
+      : platformZipChecks(target, data.length, html, directory.fileCount, missing, undefined, verifiedCheckOptions);
     return { fileName: `${slug}-${target}.zip`, bytes: data.length, limitBytes, checks, blob: new Blob([data], { type: 'application/zip' }) };
   }
 
   const loaded = await loadGameHtml(gameId, fetchImpl);
-  let files: Array<{ name: string; data: string }> = [{ name: 'index.html', data: loaded.html }];
-  let splitInfo: { scripts: number; inlineHandlers: number } | undefined;
+  let html = loaded.html;
+  let files: Array<{ name: string; data: Uint8Array | string }> = [{ name: 'index.html', data: loaded.html }];
+  let splitCount = 0;
+  let playgama: PlaygamaZipMeta | undefined;
   if (target === 'xiaohongshu') {
     const split = splitInlineScripts(loaded.html);
+    html = split.html;
     files = [{ name: 'index.html', data: split.html }, ...split.scripts];
-    splitInfo = { scripts: split.scripts.length, inlineHandlers: split.inlineHandlers };
+    splitCount = split.scripts.length;
+  } else if (target === 'playgama') {
+    const placements = options.placements ?? await loadGameAdsPlacements(gameId, fetchImpl);
+    const prepared = preparePlaygamaZipEntries(
+      loaded.html,
+      new Map(),
+      {
+        gameId,
+        ...(placements.length > 0 ? { placements } : {}),
+      },
+    );
+    html = prepared.html;
+    files = prepared.entries;
+    playgama = prepared.meta;
+  } else if (openpaasBundle) {
+    html = injectOpenPaaSBridgeHtml(html);
+    files = [
+      { name: 'index.html', data: html },
+      { name: OPENPAAS_BRIDGE_SCRIPT_FILE, data: openpaasBundle.bridgeJs },
+      { name: OPENPAAS_ADS_CONFIG_FILE, data: openpaasBundle.configJson },
+    ];
   }
+  const fileNames = new Set(files.map(item => item.name));
+  const verifiedFallbackOptions = {
+    ...checkOptions,
+    playgama,
+    openpaasRuntime3Status: target === 'openpaas' ? ('missing-entry' as OpenPaaSRuntime3Status) : undefined,
+    openpaasBridgeIncluded: target === 'openpaas'
+      && fileNames.has(OPENPAAS_BRIDGE_SCRIPT_FILE)
+      && fileNames.has(OPENPAAS_ADS_CONFIG_FILE)
+      && hasExecutableBridgeScript(html, `./${OPENPAAS_BRIDGE_SCRIPT_FILE}`),
+  };
   const missing = [...new Set([...loaded.missing, ...findUnresolvedStudioUrls(files)])];
   const data = await zipDeflate(folder ? inTaptapFolder(files, folder) : files);
-  const { checks, limitBytes } = platformZipChecks(target, data.length, loaded.html, loaded.inlined, missing, splitInfo, checkOptions);
+  const { checks, limitBytes } = target === 'xiaohongshu'
+    ? evaluateXiaohongshuChecks(files, data.length, missing, splitCount, loaded.inlined)
+    : platformZipChecks(target, data.length, html, loaded.inlined, missing, undefined, verifiedFallbackOptions);
   return { fileName: `${slug}-${target}.zip`, bytes: data.length, limitBytes, checks, blob: new Blob([data], { type: 'application/zip' }) };
 }
 

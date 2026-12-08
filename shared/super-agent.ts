@@ -1,4 +1,5 @@
 import type { AudioKind } from './audio-kind.ts';
+import type { CatalogDimension } from './model-catalog.ts';
 import type { BrowserPickedElement, BrowserRect } from './browser.ts';
 import { findDesignScenario, type DesignScenarioId } from './design-project.ts';
 import type { ExternalMcpOrigin, SuperAgentExternalHandoff, SuperAgentExternalTaskSummary } from './external-mcp-origin.ts';
@@ -399,7 +400,7 @@ export type SuperAgentArtifact = {
   kind: SuperAgentArtifactKind;
   title: string;
   catalogQuery?: string;
-  catalogDimension?: '2d' | '3d';
+  catalogDimension?: CatalogDimension;
   subtitle?: string;
   playableAd?: boolean;
   projectId?: string;
@@ -968,7 +969,8 @@ export function artifactCanonicalAddress(artifact: SuperAgentArtifact): string {
     case 'workspace-file':
       return `file://${artifact.filePath ?? artifact.title}`;
     case 'model-catalog':
-      return `catalog://${artifact.catalogDimension === '2d' ? 'sprites' : 'models'}${artifact.catalogQuery ? `?q=${encodeURIComponent(artifact.catalogQuery)}` : ''}`;
+      const catalogHost = artifact.catalogDimension === '2d' ? 'sprites' : artifact.catalogDimension === 'texture' ? 'textures' : artifact.catalogDimension === 'audio' ? 'audio' : 'models';
+      return `catalog://${catalogHost}${artifact.catalogQuery ? `?q=${encodeURIComponent(artifact.catalogQuery)}` : ''}`;
     case 'web':
       return artifact.url || 'about:blank';
   }

@@ -13,7 +13,7 @@
   import {
     MaterialPreset, ForwardAxis, createMaterial, createRoundedBox,
     createSunLight, createFillLight, createSkyGradient, createWaterSurface,
-    createDistantRange, createCloudLayer, createContactShadow, prepareModel,
+    createDistantRange, createCloudLayer, createContactShadow, prepareModel, applySemanticPalette,
   } from './vendor/VisualKit.js';
 
   scene.add(createSkyGradient({ sunDirection: [0.3, 0.25, -1] }));
@@ -22,7 +22,11 @@
   const stoneMat = createMaterial(MaterialPreset.STONE, { color: 0x9b7a5e });
   const pillar = createRoundedBox({ width: 1.4, height: 5.5, depth: 1.4, radius: 0.08, material: stoneMat });
   const pool = createWaterSurface({ size: [10, 10], quality: 'standard' }); // tick with pool.userData.update(dt) & addRipple(x, z, strength)
-  prepareModel(importedGltf.scene, { height: 1.8, ground: true, forwardAxis: ForwardAxis.POSITIVE_Z });
+  prepareModel(importedGltf.scene, {
+    height: 1.8, ground: true, forwardAxis: ForwardAxis.POSITIVE_Z,
+    // Optional: restyle built-in semantic white-box props (`opengame-kits:*`) to match the game's theme
+    palette: { primary: 0x1e293b, secondary: 0x334155, trim: 0xf59e0b, accent: 0xf43f5e, emissive: 0x38bdf8, glass: 0x0ea5e9 },
+  });
   ```
 - **Pooled single-draw-call combat VFX & trails (`./vendor/VfxKit.js`) — use instead of per-particle `THREE.Sprite` arrays or ad-hoc shaders:**
   ```js
@@ -106,8 +110,9 @@ Check live capability discovery (`openmotion_capability_discover` `action: "desc
 | :---: | :--- | :--- | :--- |
 | **1** | **Rigged & animated GLB** (`3d-asset` `operation:"rig_retarget"` + `retarget`, or user/CC0 `.glb`) | Humanoid heroes, bosses, NPCs | `rig_retarget` chains up to 3 paid tasks (base → Mixamo rig → clip); reuse `rigTaskId` via 1-step `retarget` for additional clips. Drive via `HumanoidRigController.js` |
 | **2** | **Static PBR GLB** (`3d-asset` `image_to_model` / `text_to_model`, `rigPreset:"none"`) | Rigid objects: vehicles, weapons, instanced props/landmarks | Prefer `image_to_model` from 1 isolated concept. Never pass `quad:true` (returns FBX). Never use for articulated humanoids |
-| **3** | **Procedural PBR Three.js + 2D textures/skybox** | Arenas, terrain, modular architecture, non-humanoid rigs | Note: `3d-world` (`worldlabs-atlas`) is a multi-step pipeline (`atlasTextToImage` → `atlasGenerate` → `splats2Mesh` `.glb`; no runtime `.spz` renderer) — do not rely on a single `3d-world` call alone |
-| **4** | **Bundled CC0 fallback** (`templates/game-kits/characters/Mage.glb`, `Knight.glb`) | Stylized fantasy humanoids when live `3d-asset` is unavailable | Keep `LICENSE-KayKit.txt`; retint materials and attach props via `HumanoidRigController.js` |
+| **3** | **Built-in semantic white-box GLB kits** (search catalog with `{"action":"search_models","query":"opengame-kits"}` or prop keywords, follow `nextCursor` for more results, then acquire the selected `opengame-kits:*` ID) | 42 offline-ready props across vehicles, towers, weapons, environment, mechanisms, nature, obstacles, pickups, and characters | Acquiring returns a publish-safe `mediaUrl` (`/motion-api/assets/<assetId>/versions/<versionId>/file`), `semanticSlots`, and `movableNodes`. Embed `mediaUrl` directly, restyle to match the game's theme via `prepareModel(gltf.scene, { palette: { primary, secondary, trim, accent, emissive, glass } })`, and animate named sub-nodes (`turret_head`, `chest_lid`, `rotor_1`–`rotor_4`, etc.) |
+| **4** | **Procedural PBR Three.js + 2D textures/skybox** | Arenas, terrain, water, skyboxes, colliders, VFX | Note: `3d-world` (`worldlabs-atlas`) is a multi-step pipeline (`atlasTextToImage` → `atlasGenerate` → `splats2Mesh` `.glb`; no runtime `.spz` renderer) — do not rely on a single `3d-world` call alone |
+| **5** | **Bundled CC0 fallback** (`templates/game-kits/characters/Mage.glb`, `Knight.glb`) | Stylized fantasy humanoids when live `3d-asset` is unavailable | Keep `LICENSE-KayKit.txt`; retint materials and attach props via `HumanoidRigController.js` |
 
 **Timeout recovery & URLs:** On MCP timeout for `3d-asset`/`3d-world`, re-invoke `openmotion_capability_run` with the **identical `requestId` and arguments** to resume from the saved checkpoint without re-billing. Embed completed/imported GLBs by their literal `/motion-api/assets/<assetId>/versions/<versionId>/media` URL (never base64).
 

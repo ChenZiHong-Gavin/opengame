@@ -11,6 +11,7 @@ import { gatewayFor } from '../gateway/service.ts';
 import { pluginRoot } from '../hyperframes.ts';
 import { dispatchKernelTool } from '../kernel-dispatcher.ts';
 import { rpc } from '../mcp.ts';
+import { mcpHttpFor } from '../gateway/mcp-http.ts';
 import { Phase1Service } from '../phase1.ts';
 import {
   buildPlacementId,
@@ -295,9 +296,10 @@ test('HTTP MCP BALANCE_LOW status deduplicates per job.id while direct WebMCP ca
     assert.equal(upgradeEvents().length, 0);
 
     // 2. First Streamable HTTP /mcp poll records upgrade_link_result once with channel='mcp_http'.
+    const { token } = await mcpHttpFor(store).tokenStore.create('MCP tracking fixture', 'write', 'http://localhost:4173/mcp');
     const poll = (id: string) => http('/mcp', {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', Authorization: `Bearer ${token}` },
       body: JSON.stringify({
         jsonrpc: '2.0',
         id,

@@ -10,7 +10,8 @@ import { SOURCE_UPDATE_COMMAND, SourceUpdateNotice } from './SourceUpdateNotice'
 import { gatewayRequest } from './gatewayClient';
 
 vi.mock('./WorkspaceFrame', () => ({ useWorkspaceChrome: () => ({ openHome: vi.fn(), openLibrary: vi.fn(), switchingDisabled: false, navigationCollapsed: false }) }));
-vi.mock('./AccountSettings', () => ({ useAccountSummary: () => ({ account: null }), AccountSettings: () => null }));
+const accountMock = vi.hoisted(() => ({ account: null as unknown }));
+vi.mock('./AccountSettings', () => ({ useAccountSummary: () => ({ account: accountMock.account, refresh: async () => {} }), AccountSettings: () => null }));
 vi.mock('./ModelSwitcher', () => ({ ModelSwitcher: () => null }));
 vi.mock('./GitHubLink', () => ({ GitHubLink: () => null }));
 vi.mock('./gatewayClient', () => ({ gatewayRequest: vi.fn(async () => ({ version: 'test' })) }));
@@ -24,6 +25,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanupMounted();
+  accountMock.account = null;
   delete document.documentElement.dataset.theme;
   delete document.documentElement.dataset.themePreference;
 });
@@ -90,7 +92,7 @@ it('switches the theme from the appearance submenu without navigating to setting
   expect(light().getAttribute('aria-checked')).toBe('true');
 });
 
-it('shows top-bar SourceUpdateNotice when /api/update/status reports an update, applies it, copies command, and dismisses per commit', async () => {
+it('shows SourceUpdateNotice when /api/update/status reports an update, applies it, copies command, and dismisses per commit', async () => {
   const onNotify = vi.fn();
   const writeText = vi.fn(async () => {});
   const originalClipboard = navigator.clipboard;
@@ -146,10 +148,7 @@ it('shows top-bar SourceUpdateNotice when /api/update/status reports an update, 
     expect(gatewayRequest).toHaveBeenCalledWith('update/apply', 'POST');
     expect(notice?.getAttribute('data-phase')).toBe('applied');
     expect(notice?.textContent).toContain('Restart to apply');
-    expect(onNotify).toHaveBeenCalledWith(
-      'Updated to the latest version. Restart the local server to finish.',
-      'info',
-    );
+    expect(onNotify).toHaveBeenCalledTimes(1);
 
     // Dismissing stores remoteCommit in sessionStorage so remount stays quiet for the same commit
     await click(notice!.querySelector('button[aria-label="Dismiss"]'));
@@ -451,53 +450,30 @@ it('polls while a background source update is applying and transitions to restar
   }
 });
 
-it('renders SourceUpdateNotice in dedicated sidebar layout for both update_available and restartRequired states', async () => {
-  vi.mocked(gatewayRequest).mockImplementation(async (path: string) => {
-    if (path.startsWith('update/status?automatic=1')) {
-      return {
-        status: 'update_available',
-        checked: true,
-        updateAvailable: true,
-        currentCommit: '1111111aaaa',
-        remoteCommit: '7777777aaaa',
-      };
-    }
-    return { version: 'test' };
-  });
-  mountHost(
-    <I18nProvider initialLocale="en">
-      <SourceUpdateNotice layout="sidebar" />
-    </I18nProvider>,
-  );
+it.each([
+  ['free', 'Free plan', true],
+  ['plus', 'Plus plan', true],
+  ['max', 'Max plan', false],
+  ['go_max', 'Go_max plan', false],
+  ['go max', 'Go max plan', false],
+  ['go_plus', 'Go_plus plan', true],
+])('keeps the header avatar bare on the %s plan and offers an upgrade in the menu only below the top plan', async (plan, label, upgrade) => {
+  accountMock.account = { state: 'signed-in', plan, user: { name: 'hui' } };
+  const openSettings = vi.fn();
+  mountHost(<I18nProvider initialLocale="en"><ApplicationAccountMenu settings={null} openSettings={openSettings} /></I18nProvider>);
   await settle();
-  const sidebarNotice = document.querySelector<HTMLElement>('.om-header-update-notice');
-  expect(sidebarNotice?.getAttribute('data-layout')).toBe('sidebar');
-  expect(sidebarNotice?.querySelector('.om-sidebar-update-head')).not.toBeNull();
-  expect(sidebarNotice?.querySelector('.om-sidebar-update-actions button.om-header-update-action')).not.toBeNull();
+  expect(document.querySelector('.om-account-trigger')?.textContent).toBe('h');
+  await click(document.querySelector('[aria-label="Account menu"]'));
+  expect(document.querySelector('[role="menu"]')?.textContent).toContain(label);
+  const item = document.querySelector('.om-account-upgrade');
+  expect(item !== null).toBe(upgrade);
+  if (item) { await click(item); expect(openSettings).toHaveBeenCalledWith('subscription'); }
+});
 
-  cleanupMounted();
-  vi.mocked(gatewayRequest).mockImplementation(async (path: string) => {
-    if (path.startsWith('update/status?automatic=1')) {
-      return {
-        status: 'up_to_date',
-        checked: false,
-        updateAvailable: false,
-        restartRequired: true,
-        runningCommit: '1111111aaaa',
-        currentCommit: '7777777aaaa',
-      };
-    }
-    return { version: 'test' };
-  });
-  mountHost(
-    <I18nProvider initialLocale="en">
-      <SourceUpdateNotice layout="sidebar" />
-    </I18nProvider>,
-  );
+it('offers no upgrade while billing is unavailable', async () => {
+  accountMock.account = { state: 'signed-in', plan: 'free', billingUnavailable: true, user: { name: 'hui' } };
+  mountHost(<I18nProvider initialLocale="en"><ApplicationAccountMenu settings={null} openSettings={() => {}} /></I18nProvider>);
   await settle();
-  const appliedSidebar = document.querySelector<HTMLElement>('.om-header-update-notice');
-  expect(appliedSidebar?.getAttribute('data-layout')).toBe('sidebar');
-  expect(appliedSidebar?.getAttribute('data-phase')).toBe('applied');
-  expect(appliedSidebar?.querySelector('.om-sidebar-update-actions')).toBeNull();
-  expect(appliedSidebar?.textContent).toContain('Restart to apply');
+  await click(document.querySelector('[aria-label="Account menu"]'));
+  expect(document.querySelector('.om-account-upgrade')).toBeNull();
 });

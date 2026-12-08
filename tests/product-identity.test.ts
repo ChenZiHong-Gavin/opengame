@@ -16,7 +16,7 @@ import {
   productIdFromRepositoryRef,
   resolveNodeProductId,
 } from '../shared/product-identity.ts';
-import { clearEditorStaticCache, injectRuntimeProduct, serveEditorFile } from '../editor-server.ts';
+import { clearEditorStaticCache, detectRequestCountry, injectRuntimeCountry, injectRuntimeProduct, serveEditorFile } from '../editor-server.ts';
 
 const uuid = '7d1c6f4e-6a1f-4c55-9a43-0c7a4a0a8f11';
 
@@ -180,5 +180,53 @@ test('currentProductId honors dynamic OPENMOTION_PRODUCT overrides and injectRun
   } finally {
     if (previousEnv === undefined) delete process.env.OPENMOTION_PRODUCT;
     else process.env.OPENMOTION_PRODUCT = previousEnv;
+  }
+});
+
+test('detectRequestCountry and injectRuntimeCountry forward valid CDN IP country headers into Studio HTML and ETag', async () => {
+  assert.equal(detectRequestCountry({ headers: { 'cf-ipcountry': 'us' } } as unknown as http.IncomingMessage), 'US');
+  assert.equal(detectRequestCountry({ headers: { 'x-vercel-ip-country': 'CN' } } as unknown as http.IncomingMessage), 'CN');
+  assert.equal(detectRequestCountry({ headers: { 'cf-ipcountry': 'XX', 'x-country-code': 'JP' } } as unknown as http.IncomingMessage), 'JP');
+  assert.equal(detectRequestCountry({ headers: { 'cf-ipcountry': 'T1' } } as unknown as http.IncomingMessage), undefined);
+  assert.equal(detectRequestCountry({ headers: { 'cf-ipcountry': 'INVALID' } } as unknown as http.IncomingMessage), undefined);
+
+  const injected = injectRuntimeCountry('<!doctype html><html><head><title>Studio</title></head><body></body></html>', 'US');
+  assert.ok(injected.includes('<head><script>window.__OM_IP_COUNTRY__="US";</script><title>Studio</title>'));
+
+  if (existsSync(path.resolve('studio/build/index.html'))) {
+    clearEditorStaticCache();
+    const server = http.createServer(async (req, res) => {
+      const handled = await serveEditorFile(new URL(req.url ?? '/', 'http://127.0.0.1'), res, req);
+      if (!handled) { res.writeHead(404); res.end('Not found'); }
+    });
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    const address = server.address();
+    assert.ok(address && typeof address !== 'string');
+    const fetchWithHeaders = (headers: Record<string, string>) => new Promise<{ status: number; etag: string; vary: string; html: string }>((resolve, reject) => {
+      const req = http.get({ host: '127.0.0.1', port: address.port, path: '/', headers }, res => {
+        const chunks: Buffer[] = [];
+        res.on('data', chunk => chunks.push(chunk));
+        res.on('end', () => {
+          const raw = Buffer.concat(chunks);
+          const body = res.headers['content-encoding'] === 'gzip' ? gunzipSync(raw) : raw;
+          resolve({ status: res.statusCode ?? 0, etag: String(res.headers.etag ?? ''), vary: String(res.headers.vary ?? ''), html: body.toString('utf8') });
+        });
+      });
+      req.on('error', reject);
+    });
+    try {
+      const usRes = await fetchWithHeaders({ 'Accept-Encoding': 'gzip', 'CF-IPCountry': 'US' });
+      const cnRes = await fetchWithHeaders({ 'Accept-Encoding': 'gzip', 'CF-IPCountry': 'CN' });
+      const noneRes = await fetchWithHeaders({ 'Accept-Encoding': 'gzip' });
+      assert.equal(usRes.status, 200);
+      assert.ok(usRes.html.includes('window.__OM_IP_COUNTRY__="US";'));
+      assert.ok(cnRes.html.includes('window.__OM_IP_COUNTRY__="CN";'));
+      assert.ok(!noneRes.html.includes('__OM_IP_COUNTRY__'));
+      assert.notEqual(usRes.etag, cnRes.etag);
+      assert.notEqual(usRes.etag, noneRes.etag);
+      assert.ok(usRes.vary.includes('CF-IPCountry'));
+    } finally {
+      await new Promise<void>(resolve => server.close(() => resolve()));
+    }
   }
 });

@@ -3,6 +3,7 @@ import { createHash, createHmac } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import test from 'node:test';
+import { mcpHttpFor } from '../gateway/mcp-http.ts';
 import { TriggerService } from '../gateway/triggers.ts';
 import { startServer } from '../server.ts';
 import { MCP_HTTP_PATH } from '../shared/mcp-http.ts';
@@ -90,10 +91,11 @@ test('TriggerService webhook authentication, HMAC verification, and schedule tic
       const hmacResult = (await hmacFire.json()) as any;
       assert.equal(hmacResult.run.state, 'completed');
 
+      const { token } = await mcpHttpFor(store).tokenStore.create('Trigger administrator', 'admin', origin + MCP_HTTP_PATH);
       // Manage & execute schedule trigger via openmotion_assets_use action=trigger over /mcp
       const mcpCreate = await fetch(`${origin}${MCP_HTTP_PATH}`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
         body: JSON.stringify({
           jsonrpc: '2.0',
           id: 10,
@@ -122,7 +124,7 @@ test('TriggerService webhook authentication, HMAC verification, and schedule tic
 
       const mcpFire = await fetch(`${origin}${MCP_HTTP_PATH}`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
         body: JSON.stringify({
           jsonrpc: '2.0',
           id: 11,

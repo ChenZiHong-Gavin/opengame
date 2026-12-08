@@ -21,6 +21,51 @@
       "title": "霓虹天际跑者",
       "description": "左右拖动换道，躲避障碍、收集金币和加速道具，撞三次结束。",
       "controls": "左右拖动换道，躲障碍，三次碰撞结束"
+    },
+    "ja": {
+      "title": "ネオンの空を駆ける者",
+      "description": "加速するネオンのコースで車線を変え、コインとブーストを集めよう。",
+      "controls": "ドラッグで車線変更。3回ぶつかると終了します。"
+    },
+    "ko": {
+      "title": "네온 하늘 러너",
+      "description": "점점 빨라지는 네온 코스에서 차선을 바꾸고 동전과 부스트를 모으세요.",
+      "controls": "드래그로 차선을 바꿉니다. 세 번 충돌하면 종료됩니다."
+    },
+    "de": {
+      "title": "Neon-Himmelsläufer",
+      "description": "Wechsle Spuren, sammle Münzen und Boost auf einer immer schnelleren Neon-Strecke.",
+      "controls": "Ziehen zum Spurwechsel. Nach drei Treffern endet der Lauf."
+    },
+    "fr": {
+      "title": "Course dans le ciel néon",
+      "description": "Changez de voie, récoltez pièces et boost sur un parcours néon de plus en plus rapide.",
+      "controls": "Glissez pour changer de voie. Trois collisions terminent la course."
+    },
+    "ru": {
+      "title": "Бег по неоновому небу",
+      "description": "Меняйте полосы, собирайте монеты и ускорение на всё более быстрой неоновой трассе.",
+      "controls": "Перетаскивайте для смены полосы. Три столкновения завершают забег."
+    },
+    "es": {
+      "title": "Corredor del cielo neón",
+      "description": "Cambia de carril, recoge monedas e impulso en una pista de neón que se acelera.",
+      "controls": "Arrastra para cambiar de carril. Tres golpes terminan la partida."
+    },
+    "pt-br": {
+      "title": "Corredor do céu neon",
+      "description": "Troque de faixa, colete moedas e impulso em um percurso neon cada vez mais rápido.",
+      "controls": "Arraste para trocar de faixa. Três impactos encerram a corrida."
+    },
+    "it": {
+      "title": "Corridore del cielo neon",
+      "description": "Cambia corsia, raccogli monete e turbo su un percorso neon sempre più veloce.",
+      "controls": "Trascina per cambiare corsia. Tre urti terminano la corsa."
+    },
+    "tr": {
+      "title": "Neon gökyüzü koşucusu",
+      "description": "Hızlanan neon parkurda şerit değiştirin, para ve hız desteği toplayın.",
+      "controls": "Şerit değiştirmek için sürükleyin. Üç çarpışma koşuyu bitirir."
     }
   },
   "orientation": "portrait",
@@ -165,5 +210,15 @@
         }
       ]
     }
-  }
+  },
+  "genreId": "racing",
+  "tagIds": [
+    "platform-wechat",
+    "platform-douyin",
+    "genre-racing",
+    "mechanic-runner-parkour",
+    "format-3d",
+    "format-portrait",
+    "format-reskinnable"
+  ]
 }

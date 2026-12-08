@@ -10,6 +10,11 @@ const STARS_API = `https://api.github.com/repos/${OPENGAME_REPOSITORY_SLUG}`;
 const CACHE_KEY = 'opengame.github-stars';
 const CACHE_TTL = 5 * 60 * 1000;
 type StarsCache = { count: number; at: number };
+/**
+ * Last verified count, shown while GitHub cannot answer. Anonymous api.github.com calls share 60 per hour per IP,
+ * so offices and NATs behind one address often get 403; the count must not disappear from the header then.
+ */
+export const OPENGAME_STARS_SNAPSHOT = { count: 6144, verifiedAt: '2026-12-08T08:55:00Z' } as const;
 
 export function templateRepositoryUrl(template: GalleryTemplate): string {
   if (['product-promo', 'nyt-graph', 'decision-tree'].includes(template.id)) return `${GITHUB_REPOSITORY}/tree/main/template-library/${template.id}`;
@@ -18,18 +23,20 @@ export function templateRepositoryUrl(template: GalleryTemplate): string {
 }
 
 /** One public request shared by both headers; persisted successes survive reloads. */
-export function createRepositoryStarsReader() {
+export function createRepositoryStarsReader(): () => Promise<number> {
   let cached: StarsCache | undefined;
-  let pending: Promise<number | null> | undefined;
+  let pending: Promise<number> | undefined;
   let retryAt = 0;
-  return function readStars(): Promise<number | null> {
+  return function readStars(): Promise<number> {
     if (!cached) {
       try {
         const value = JSON.parse(localStorage.getItem(CACHE_KEY) ?? 'null') as StarsCache | null;
         if (value && Number.isSafeInteger(value.count) && value.count >= 0 && Number.isFinite(value.at) && value.at <= Date.now()) cached = value;
       } catch { /* Unavailable or invalid storage must not affect navigation. */ }
     }
-    if (Date.now() < retryAt) return Promise.resolve(null);
+    // A stale count beats none: GitHub failures fall back to the last count seen here, then to the verified snapshot.
+    const fallback = () => cached?.count ?? OPENGAME_STARS_SNAPSHOT.count;
+    if (Date.now() < retryAt) return Promise.resolve(fallback());
     if (cached && Date.now() - cached.at < CACHE_TTL) return Promise.resolve(cached.count);
     if (pending) return pending;
     pending = (async () => {
@@ -43,7 +50,7 @@ export function createRepositoryStarsReader() {
         return count as number;
       } catch {
         retryAt = Date.now() + 60_000;
-        return null;
+        return fallback();
       } finally { pending = undefined; }
     })();
     return pending;

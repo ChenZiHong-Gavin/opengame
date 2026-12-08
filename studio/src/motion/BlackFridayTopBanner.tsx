@@ -1,4 +1,4 @@
-import { useEffect, useState, type CSSProperties, type MouseEvent } from 'react';
+import { useEffect, useRef, useState, type CSSProperties, type MouseEvent } from 'react';
 import { Button } from 'open-design-ui/button';
 import { useI18n } from '../i18n/I18n';
 import flameArtUrl from './bf-dusk-flame.jpg';
@@ -11,8 +11,16 @@ import { routeUpgradeClick } from './upgradeRouting';
 
 export { COUNTDOWN_CYCLE_SECONDS, readBlackFridayCountdown };
 
+/** The "New: Happywan" line joins the banner copy from 2026-12-08 00:10 Beijing time, after the model launches. */
+export const HAPPYWAN_BANNER_STARTS_AT = Date.parse('2026-12-08T00:10:00+08:00');
+const HAPPYWAN_MODEL_NAME = 'Happywan';
+export const happywanBannerActive = (now = Date.now()) => now >= HAPPYWAN_BANNER_STARTS_AT;
+
 // One impression per page load: the banner remounts when the workspace frame does, which is not a new view.
 let impressionReported = false;
+/** Stage-level CSS variable carrying the visible campaign banner's height (unset when no banner is shown). */
+export const CAMPAIGN_BANNER_HEIGHT_VAR = '--om-campaign-banner-height';
+
 /** Test hook: start a fresh page load. */
 export function resetBlackFridayImpression() { impressionReported = false; }
 
@@ -20,6 +28,23 @@ export function resetBlackFridayImpression() { impressionReported = false; }
 export function BlackFridayTopBanner({ onClose, onExpire, trackingPage }: { onClose: () => void; onExpire?: () => void; trackingPage: CreativePage }) {
   const { locale, t } = useI18n();
   const [time, setTime] = useState(() => readBlackFridayCountdown());
+  const bannerRef = useRef<HTMLElement>(null);
+
+  // Publish the banner's rendered height on its stage so first-screen layouts below it (the Explore hero)
+  // can subtract it instead of overflowing the viewport. Removed again when the banner unmounts.
+  useEffect(() => {
+    const banner = bannerRef.current;
+    const stage = banner?.parentElement;
+    if (!banner || !stage) return;
+    const publish = () => stage.style.setProperty(CAMPAIGN_BANNER_HEIGHT_VAR, `${banner.offsetHeight}px`);
+    publish();
+    const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(publish);
+    observer?.observe(banner);
+    return () => {
+      observer?.disconnect();
+      stage.style.removeProperty(CAMPAIGN_BANNER_HEIGHT_VAR);
+    };
+  }, []);
 
   // The link's entry id is reported with the click and replaced afterwards, so each click is its own Pricing entry.
   const [entryId, setEntryId] = useState(newCampaignEntryId);
@@ -90,13 +115,14 @@ export function BlackFridayTopBanner({ onClose, onExpire, trackingPage }: { onCl
     timerLabel: t('Ends in'),
     offerBefore: t('Black Friday lowest of the year! '),
     offerHighlight: t('Unlimited Magi-2, Seedream 5.5, DeepSeek v4.1 Flash & more'),
+    offerNew: t(' · New: Happywan'),
     offerAfter: t(' · Up to 50% off'),
     bfCta: t('Claim offer'),
     closeLabel: t('Close campaign banner'),
   };
 
   return (
-    <aside className={styles.banner} aria-label={copy.aria} style={bannerStyle}>
+    <aside ref={bannerRef} className={styles.banner} aria-label={copy.aria} style={bannerStyle}>
       <div className={styles.content}>
         <div className={styles.countdown} role="timer" aria-live="off">
           <span className={styles.timerLabel}>{copy.timerLabel}</span>
@@ -111,6 +137,7 @@ export function BlackFridayTopBanner({ onClose, onExpire, trackingPage }: { onCl
         <p className={styles.offer}>
           {copy.offerBefore}
           <b>{copy.offerHighlight}</b>
+          {happywanBannerActive() && <HappywanLine text={copy.offerNew} />}
           {copy.offerAfter}
         </p>
         <a className={styles.cta} href={pricingHref} {...pricingLinkTargetProps()} onClick={claimOffer} onAuxClick={event => { if (event.button === 1) claimOffer(event); }}>
@@ -125,4 +152,11 @@ export function BlackFridayTopBanner({ onClose, onExpire, trackingPage }: { onCl
       </Button>
     </aside>
   );
+}
+
+/** Shows the translated "New: Happywan" line with the model name in the banner's orange highlight. */
+function HappywanLine({ text }: { text: string }) {
+  const at = text.indexOf(HAPPYWAN_MODEL_NAME);
+  if (at < 0) return <>{text}</>;
+  return <>{text.slice(0, at)}<b>{HAPPYWAN_MODEL_NAME}</b>{text.slice(at + HAPPYWAN_MODEL_NAME.length)}</>;
 }

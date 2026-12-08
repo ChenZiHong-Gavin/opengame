@@ -15,6 +15,7 @@
   "include": [
     "*.ts",
     "shared/**/*.ts",
+    "packages/opengame-sdk/src/**/*.ts",
     "gateway/**/*.ts",
     "tracking/**/*.ts",
     "scripts/**/*.ts",

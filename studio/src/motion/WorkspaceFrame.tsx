@@ -33,14 +33,17 @@ import { GITHUB_REPOSITORY } from './githubRepository';
 import { trackMotion } from './tracking';
 import { WorkspaceUtilityActions } from './ApplicationChrome';
 import { AppCollapsedTopBar, AppSidebar, DesktopWindowControls, preloadSidebarFlyoutMenus, type AppNavigationProps } from './AppSidebar';
+import { SourceUpdateNotice } from './SourceUpdateNotice';
 import { AgentTasksProvider } from '../super-agent/AgentTasksContext';
 import { BlackFridayTopBanner } from './BlackFridayTopBanner';
 import { lazyWithChunkReload } from '../utils/chunkReload';
 import { isMagi2ModalRouteSuppressed } from './magi2LaunchModalSuppression';
 import { MonetizationGateModal } from './monetization/MonetizationGateModal';
 import { dismissBannerToday, shouldShowBlackFridayBanner, useExploreCampaign, useMinuteCondition } from './campaignAttribution';
+import { useCheckoutReturnRefresh } from './entitlementAttribution';
 import type { McpEntry } from './pageTracking';
 import { WorkspaceProjectsButton } from './WorkspaceProjectsButton';
+import { getSuperAgentMotionEmbedConfig } from './superAgentMotionBridge';
 import { Skeleton } from '../components/ui/Skeleton';
 import { changesWorkspaceDestination, defaultDesignScene, isLegacyWorkspaceHref, isUnsettledModelHubHref, readWorkspacePage, unresolvedCreateSceneId, workspacePageHref, type SettingsSection, type SuperAgentRouteMode, type WorkspacePage, type WorkspacePagePatch } from './workspacePageRouting';
 import { peekCachedGateway } from './gatewayClient';
@@ -61,6 +64,9 @@ import { preloadAllWorkspacePages, preloadStudioRoute } from '../router/lazyPage
 import { scheduleIdleRouteWarmup } from '../router/routePrefetch';
 
 export type { WorkspaceSurfaceKey } from './WorkspaceChromeContext';
+
+// The home top bar pulls in the studio scene catalog, so it loads on demand instead of with the entry shell.
+const LazyHomeTopNav = lazyWithChunkReload(() => import('./HomeTopNav').then(m => ({ default: m.HomeTopNav })));
 
 const LazyMagi2LaunchModal = lazyWithChunkReload(() =>
   import('./Magi2LaunchModal').then(m => ({ default: m.Magi2LaunchModal })),
@@ -127,6 +133,8 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
   const detailOnly = Boolean(page.template) && !libraryRequested;
   const connectionsOpen = libraryRequested || detailOnly;
   const hostChrome = window.parent !== window && new URLSearchParams(routerLocation.search).get('hostChrome') === '1';
+  const superAgentEmbed = getSuperAgentMotionEmbedConfig(routerLocation.search);
+  const showProjectNavigation = !hostChrome || Boolean(superAgentEmbed);
   const templatesPage = libraryRequested && !hostChrome;
   // Resource pages cover the editor without unmounting it.
   const pageOpen = isWorkspacePageOpen(page, templatesPage);
@@ -257,9 +265,8 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
     collectionSkillTrigger.current = null;
   }, [page.templateCollection, page.skill]);
   const [narrow, setNarrow] = useState(() => window.innerWidth < 768);
-  const [sidebarOpen, setSidebarOpen] = useState(() => window.innerWidth >= 768);
+  const [sidebarOpen, setSidebarOpen] = useState(false);
   const [appSidebarOpen, setAppSidebarOpen] = useState(() => {
-    if (window.innerWidth < 768) return false;
     try {
       const saved = localStorage.getItem('openmotion.app-sidebar.open');
       if (saved === '0' || saved === 'false') return false;
@@ -267,6 +274,8 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
     } catch { /* Ignore unavailable storage. */ }
     return true;
   });
+  const [appSidebarDrawerOpen, setAppSidebarDrawerOpen] = useState(false);
+  useEffect(() => setAppSidebarDrawerOpen(false), [routerLocation.key]);
   const updateAppSidebarOpen = useCallback((next: boolean) => {
     setAppSidebarOpen(next);
     if (!narrow) {
@@ -276,7 +285,9 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
   const [bfBannerShown, setBfBannerShown] = useMinuteCondition(shouldShowBlackFridayBanner);
   const exploreCampaign = useExploreCampaign(lastExplore.current);
   const exploreShowsHero = exploreCampaign.showHero && page.explore && !templatesPage && !settings;
-  const bfBannerVisible = !hostChrome && bfBannerShown && !exploreShowsHero;
+  // Explore home carries its own Black Friday hero and card, so the top banner stays off there (other pages keep it).
+  const onExploreHome = page.explore && !templatesPage && !settings && !page.community && !page.medium;
+  const bfBannerVisible = !hostChrome && bfBannerShown && !onExploreHome;
   const closeBfBanner = useCallback(() => { dismissBannerToday(); setBfBannerShown(false); }, [setBfBannerShown]);
   const expireBfBanner = useCallback(() => setBfBannerShown(false), [setBfBannerShown]);
   const [projectQuery, setProjectQuery] = useState('');
@@ -292,7 +303,7 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
     navigationToast.showToast(currentError, 'error', 'feedback');
     workspace.clearError();
   }, [motionTemplatesOpen, workspace.errorSource, workspace.error, workspace.clearError, navigationToast.showToast]);
-  useEffect(() => setSidebarOpen(editorRoute && !narrow), [editorRoute, narrow]);
+  useEffect(() => setSidebarOpen(false), [editorRoute]);
   const navigationCollapsed = !editorActive;
   const toggleSidebar = useCallback(() => setSidebarOpen(open => !open), []);
   const openEditor = () => { navigatePage({ motion: false, templates: false }); if (narrow) setSidebarOpen(false); };
@@ -326,8 +337,8 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
       // Close the desktop list in the same render that enables the modal drawer.
       if (query.matches) {
         setSidebarOpen(false);
-        setAppSidebarOpen(false);
       }
+      setAppSidebarDrawerOpen(false);
       setNarrow(query.matches);
     };
     query.addEventListener('change', update); return () => query.removeEventListener('change', update);
@@ -409,16 +420,17 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
   const openAccountSettings = useCallback(() => openSettings('account'), [openSettings]);
   const openSubscriptionSettings = useCallback(() => openSettings('subscription'), [openSettings]);
   const effectiveSaveState = editorState?.saveState || saveState;
+  const [sourceUpdateAnchor, setSourceUpdateAnchor] = useState<HTMLElement | null>(null);
   const chromeAssetsOpen = assetsOpen && !settings && !templatesPage;
   const chromeSkillsOpen = skillsOpen && !settings;
   const chromeSettingsOpen = Boolean(settings) || pageOpen;
   const projectNavigation = useMemo(() => (
-    !hostChrome && editorActive ? <span className="motion-project-navigation-trigger" hidden={sidebarOpen && !narrow}>
+    showProjectNavigation && editorActive ? <span className="motion-project-navigation-trigger" hidden={sidebarOpen && !narrow}>
       <WorkspaceProjectsButton applicationRef={applicationRef} expanded={sidebarOpen} previewEnabled={!narrow && !sidebarOpen} onToggle={toggleSidebar}>
         {close => <WorkspaceSidebar archives={archives} currentId={projectId} close={close} expand={() => { close(); toggleSidebar(); }} onNavigate={close} query={projectQuery} setQuery={setProjectQuery} openSettings={openSettings} openTemplates={openMotionTemplates} />}
       </WorkspaceProjectsButton>
     </span> : null
-  ), [hostChrome, editorActive, sidebarOpen, narrow, toggleSidebar, archives, projectId, projectQuery, openSettings, openMotionTemplates]);
+  ), [showProjectNavigation, editorActive, sidebarOpen, narrow, toggleSidebar, archives, projectId, projectQuery, openSettings, openMotionTemplates]);
   const value: WorkspaceChrome = useMemo(() => ({
     workspace,
     switchingDisabled,
@@ -444,6 +456,7 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
     navigationCollapsed,
     projectNavigation,
     settingsOpen: chromeSettingsOpen,
+    setSourceUpdateAnchor,
   }), [
     workspace,
     switchingDisabled,
@@ -491,8 +504,10 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
   const openStudioFromPage = (studio: StudioDestination, seed?: string | AssetDraft) => openStudio(studio, seed, true);
   const chooseStudio = (entry: CreativeStudio, kind?: Modality, fromPage = false) => {
     if (entry.surface === 'techniques') navigatePage({ specialty: entry, skill: null, templates: false, ...lastExplore.current });
-    else if (entry.surface === 'editor') navigatePage({ motion: true, templates: false, ...lastExplore.current }, false, fromPage ? 'from-page' : undefined);
-    else if (entry.id === 'design' && !kind) navigatePage({ designScene: defaultDesignScene, templates: false, ...lastExplore.current }, false, fromPage ? 'from-page' : undefined);
+    // Motion Studio opens Super Agent in its motion mode directly (scenes + composer on top, templates below).
+    else if (entry.surface === 'editor') navigatePage({ superAgent: true, superAgentChat: null, superAgentMode: 'motion', settings: null, templates: false }, false, fromPage ? 'from-page' : undefined);
+    // Design Studio opens Super Agent in its design mode (prompt box on top, templates below), not the design landing.
+    else if (entry.id === 'design' && !kind) navigatePage({ superAgent: true, superAgentChat: null, superAgentMode: 'design', superAgentDesignModule: defaultDesignScene, settings: null, templates: false }, false, fromPage ? 'from-page' : undefined);
     else if (entry.id === 'cinema' && !kind) navigatePage({ cinemaLanding: true, templates: false, ...lastExplore.current }, false, fromPage ? 'from-page' : undefined);
     else if (!kind && hasStudioHome(entry)) openStudio({ ...studioDestination(entry, page.studio?.studio.id === entry.id ? page.studio.scene.id : null), home: true }, undefined, fromPage);
     else if (kind === 'audio') {
@@ -517,8 +532,8 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
   const openScenarioHub = useCallback((fromPage = false) => {
     navigatePage({ scenarioHub: true, scenarioCategory: null, templates: false, ...lastExplore.current }, false, fromPage ? 'from-page' : undefined);
   }, [navigatePage]);
-  const openScenario = useCallback((scenario: ScenarioId, runId?: string, fromPage = false) => {
-    navigatePage({ scenario, scenarioRun: runId ?? null, scenarioStep: null, templates: false, ...lastExplore.current }, false, fromPage ? 'from-page' : undefined);
+  const openScenario = useCallback((scenario: ScenarioId, runId?: string, fromPage = false, scenarioEntry?: WorkspacePage['scenarioEntry']) => {
+    navigatePage({ scenario, scenarioEntry, scenarioRun: runId ?? null, scenarioStep: null, templates: false, ...lastExplore.current }, false, fromPage ? 'from-page' : undefined);
   }, [navigatePage]);
   const visibleSettings = templatesPage || standaloneMcp ? null : settings;
   const superAgentActive = page.superAgent && !visibleSettings && !templatesPage;
@@ -533,8 +548,9 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
     else reportCreativePageView('creative_studio', hasProject, routeArrivalTarget(routeView, page));
     // Only an arrival counts; filter changes within Explore are reported as clicks.
   }, [routeView]);
-  // Where the top navigation is shown, so its clicks segment by the page the user was on.
   const navTrackingPage = resolveNavTrackingPage(page, { templatesPage, standaloneMcp });
+  // Keep listening for checkout returns after the sidebar drawer closes.
+  const markPricingCheckout = useCheckoutReturnRefresh(navTrackingPage, 'header_pricing', undefined, { enabled: !hostChrome });
   const returnToExplore = () => {
     if (source && fromExplore && restoreWorkspaceSource(source)) return;
     const filters = page.motion || page.cinemaLanding || page.modelOverview || page.modelHub || page.specialty || page.scenarioHub || page.scenario || page.studio || page.skills
@@ -644,15 +660,16 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
   const navStandaloneMcp = navPage.settings === 'mcp' && !navPage.mcpInSettings;
   const navSettings = navTemplatesPage || navStandaloneMcp ? null : navPage.settings;
   const navSuperAgentActive = navPage.superAgent && !navSettings && !navTemplatesPage;
-  const navCurrentPage = navTemplatesPage || navPage.explore || (navPage.skills && !navSettings) ? 'explore' : navStandaloneMcp ? 'mcp' : navSuperAgentActive ? 'agent' : null;
+  const navCurrentPage = navTemplatesPage || navPage.explore || ((Boolean(navPage.modelHub) || Boolean(navPage.modelOverview)) && !navSettings) || (navPage.skills && !navSettings) ? 'explore' : navStandaloneMcp ? 'mcp' : navSuperAgentActive ? 'agent' : null;
   const navEditorRoute = !navSettings && !isWorkspacePageOpen(navPage, navTemplatesPage);
   const navEditorActive = navEditorRoute && !navConnectionsOpen;
 
   const openNewAgentTask = useCallback(() => {
-    navigatePage({ superAgent: true, superAgentChat: null, superAgentMode: 'game', settings: null, assets: false, skills: false, templates: false, template: null });
+    navigatePage({ superAgent: true, superAgentChat: null, superAgentMode: null, settings: null, assets: false, skills: false, templates: false, template: null });
     setAgentHomeVisit(visit => visit + 1);
   }, [navigatePage]);
 
+  const navDesignWorkflow = navPage.scenarioEntry === 'design';
   const collapsedPageTitle = (() => {
     if (navSettings === 'brand-kit') return t('Library');
     if (navSettings) return t('Settings');
@@ -661,6 +678,7 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
     if (navPage.modelOverview) return t('Models');
     if (navCurrentPage === 'explore') return t('Explore');
     if (navCurrentPage === 'mcp') return 'MCP';
+    if (navDesignWorkflow) return t('Design Studio');
     if (navPage.scenario || navPage.scenarioHub) return t('Workflows');
     if (navPage.specialty) return t(navPage.specialty.title);
     if (navPage.motion || navEditorActive) return t('Motion Studio');
@@ -672,13 +690,55 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
     }
     if (navCurrentPage === 'agent') {
       if (navPage.superAgentChat) return undefined;
-      return navPage.superAgentMode === 'game' ? t('Game Studio') : t('Super Agent');
+      if (navPage.superAgentMode === 'game') return t('Game Studio');
+      if (navPage.superAgentMode === 'motion') return t('Motion Studio');
+      if (navPage.superAgentMode === 'design') return t('Design Studio');
+      return t('Super Agent');
     }
     return undefined;
   })();
   const isAgentOwnedHeader = navPage.superAgent && !navPage.settings && !navTemplatesPage;
   const isEditorSurface = navEditorActive || (!navSettings && !navTemplatesPage && Boolean(navPage.designScene));
-  const showTopHeader = !hostChrome && (!appSidebarOpen || narrow || (!isAgentOwnedHeader && !isEditorSurface));
+  const showTopHeaderBase = !hostChrome && (!appSidebarOpen || narrow || (!isAgentOwnedHeader && !isEditorSurface));
+  // Unified Option 1 navigation: persistent top bar across all desktop pages.
+  // Browse pages (Explore home, Community, MCP, Skills) and standalone media generators
+  // (Image, Video, Audio) keep full-bleed width; only Studios, Agent tasks, and Library
+  // dock the left workspace rail directly below the top bar.
+  const unifiedTopNav = !hostChrome && !narrow;
+  const isMediaToolPage = !navSettings && !navPage.designScene && !navPage.specialty && !navPage.cinemaLanding
+    && (Boolean(navPage.soundTab) || Boolean(navPage.studio?.scene.modality));
+  const isExploreBrowseTemplateLibrary = navTemplatesPage
+    && !navPage.community
+    && !navPage.medium
+    && !navPage.creators
+    && !navPage.motion
+    && !navPage.superAgent
+    && !navPage.specialty
+    && !navPage.designScene
+    && !navPage.cinemaLanding
+    && !navPage.scenario
+    && !navPage.scenarioHub
+    && !navPage.assets
+    && !navSettings;
+  const isBrowseFullWidth = isExploreBrowseTemplateLibrary
+    || (!navTemplatesPage
+      && ((navPage.explore && !navPage.community && !navPage.medium && !navSettings)
+        || ((Boolean(navPage.modelHub) || Boolean(navPage.modelOverview)) && !navSettings)
+        || navCurrentPage === 'mcp'
+        || (navPage.skills && !navSettings)
+        || isMediaToolPage));
+  const dockWorkspaceRail = unifiedTopNav && !isBrowseFullWidth;
+  const prevDockWorkspaceRailRef = useRef(dockWorkspaceRail);
+  useEffect(() => {
+    const wasDocked = prevDockWorkspaceRailRef.current;
+    prevDockWorkspaceRailRef.current = dockWorkspaceRail;
+    // Entering a Studio/workspace from a full-width page (e.g. Explore) always expands the workspace rail.
+    if (!wasDocked && dockWorkspaceRail && !appSidebarOpen) {
+      updateAppSidebarOpen(true);
+    }
+  }, [dockWorkspaceRail, appSidebarOpen, updateAppSidebarOpen]);
+  const showCollapsedWorkspaceBar = dockWorkspaceRail && !appSidebarOpen;
+  const showTopHeader = (showTopHeaderBase && !unifiedTopNav) || showCollapsedWorkspaceBar;
 
   const appNavProps: AppNavigationProps = {
     currentPage: navCurrentPage,
@@ -687,10 +747,12 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
     destination: navTemplatesPage ? null : navPage.studio,
     soundTab: navTemplatesPage ? null : navPage.soundTab ?? null,
     specialty: navPage.specialty,
-    motionActive: !navTemplatesPage && (navPage.motion || navEditorActive),
-    designActive: !navTemplatesPage && Boolean(navPage.designScene),
+    motionActive: !navTemplatesPage && (navPage.motion || navEditorActive || (navSuperAgentActive && !navPage.superAgentChat && navPage.superAgentMode === 'motion')),
+    designActive: !navTemplatesPage && (Boolean(navPage.designScene) || navDesignWorkflow || (navSuperAgentActive && !navPage.superAgentChat && navPage.superAgentMode === 'design')),
     cinemaActive: !navTemplatesPage && navPage.cinemaLanding,
-    scenarioActive: !navTemplatesPage && !navSettings ? (navPage.scenario ?? (navPage.scenarioHub ? 'hub' : null)) : null,
+    scenarioActive: !navTemplatesPage && !navSettings && !navDesignWorkflow
+      ? (navPage.scenario ?? (navPage.scenarioHub ? 'hub' : null))
+      : null,
     settings: navSettings,
     trackingPage: navTrackingPage,
     onNewTask: openNewAgentTask,
@@ -732,56 +794,78 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
     {archives.manager}
     <Dialog.Root open={sidebarOpen && narrow && editorActive} onOpenChange={setSidebarOpen}>
     <div ref={applicationRef} className="om-application" data-embedded={presentation.embedded} data-host-chrome={hostChrome} data-navigation-collapsed={navigationCollapsed}>
-      <div className="om-app-shell">
-        {!hostChrome && !narrow && (
-          <div
-            className="om-app-sidebar-slot"
-            data-collapsed={!appSidebarOpen || undefined}
-            aria-hidden={!appSidebarOpen || undefined}
-            inert={!appSidebarOpen || undefined}
-          >
-            <AppSidebar
+      <div className="om-app-shell" data-unified-nav={unifiedTopNav || undefined}>
+        {unifiedTopNav && (
+          <Suspense fallback={<div className="om-home-topnav-placeholder" aria-hidden="true" />}>
+            <LazyHomeTopNav
               {...appNavProps}
-              showPricing={!showTopHeader && !isAgentOwnedHeader}
-              onCollapse={() => updateAppSidebarOpen(false)}
+              sidebarDocked={dockWorkspaceRail}
+              sidebarOpen={dockWorkspaceRail ? appSidebarOpen : appSidebarDrawerOpen}
+              onOpenSidebar={() => {
+                if (dockWorkspaceRail) updateAppSidebarOpen(!appSidebarOpen);
+                else setAppSidebarDrawerOpen(open => !open);
+              }}
             />
-          </div>
+          </Suspense>
         )}
-        {!hostChrome && narrow && appSidebarOpen && (
-          <Dialog.Root open onOpenChange={setAppSidebarOpen}>
-            <Dialog.Portal>
-              <Dialog.Backdrop className="hf-overlay-backdrop" />
-              <Dialog.Popup
-                className="om-app-sidebar-drawer"
-                aria-label={t('Application navigation')}
-                onKeyDown={event => event.stopPropagation()}
-              >
-                <AppSidebar
-                  {...appNavProps}
-                  inDrawer
-                  onCollapse={() => setAppSidebarOpen(false)}
-                  onAfterNavigate={() => setAppSidebarOpen(false)}
-                />
-              </Dialog.Popup>
-            </Dialog.Portal>
-          </Dialog.Root>
+        {unifiedTopNav && bfBannerVisible && (
+          <BlackFridayTopBanner trackingPage={navTrackingPage} onClose={closeBfBanner} onExpire={expireBfBanner} />
         )}
-        <div className="om-app-stage">
-          {bfBannerVisible && <BlackFridayTopBanner trackingPage={navTrackingPage} onClose={closeBfBanner} onExpire={expireBfBanner} />}
-          <div className="om-app-stage-body">
-            {!hostChrome && !showTopHeader && <DesktopWindowControls floating />}
-            {showTopHeader && (
-              <AppCollapsedTopBar
+        <div className="om-app-shell-body">
+          {dockWorkspaceRail && (
+            <div
+              className="om-app-sidebar-slot"
+              data-collapsed={!appSidebarOpen || undefined}
+              aria-hidden={!appSidebarOpen || undefined}
+              inert={!appSidebarOpen || undefined}
+            >
+              <AppSidebar
                 {...appNavProps}
-                sidebarCollapsed={!appSidebarOpen || narrow}
-                variant={exploreShowsHero ? 'overlay' : 'bar'}
-                overDarkHero={exploreShowsHero}
-                hidePricing={isAgentOwnedHeader}
-                onExpand={() => updateAppSidebarOpen(true)}
-                pageTitle={collapsedPageTitle}
+                workspaceOnly
+                onPricingCheckout={markPricingCheckout}
+                onCollapse={() => updateAppSidebarOpen(false)}
               />
+            </div>
+          )}
+          {!hostChrome && (narrow || !dockWorkspaceRail) && (
+            <Dialog.Root open={appSidebarDrawerOpen} onOpenChange={setAppSidebarDrawerOpen}>
+              <Dialog.Portal>
+                <Dialog.Backdrop className="hf-overlay-backdrop" />
+                <Dialog.Popup
+                  className="om-app-sidebar-drawer"
+                  aria-label={t('Application navigation')}
+                  onKeyDown={event => event.stopPropagation()}
+                >
+                  <AppSidebar
+                    {...appNavProps}
+                    inDrawer
+                    workspaceOnly={unifiedTopNav}
+                    onPricingCheckout={markPricingCheckout}
+                    onCollapse={() => setAppSidebarDrawerOpen(false)}
+                    onAfterNavigate={() => setAppSidebarDrawerOpen(false)}
+                  />
+                </Dialog.Popup>
+              </Dialog.Portal>
+            </Dialog.Root>
+          )}
+          <div className="om-app-stage">
+            {!unifiedTopNav && bfBannerVisible && (
+              <BlackFridayTopBanner trackingPage={navTrackingPage} onClose={closeBfBanner} onExpire={expireBfBanner} />
             )}
-            <div className="motion-workspace">
+            <div className="om-app-stage-body">
+              {!hostChrome && !showTopHeader && !unifiedTopNav && <DesktopWindowControls floating />}
+              {showTopHeader && (
+                <AppCollapsedTopBar
+                  {...appNavProps}
+                  underTopNav={unifiedTopNav}
+                  sidebarCollapsed={!appSidebarOpen || narrow}
+                  variant={exploreShowsHero && !unifiedTopNav ? 'overlay' : 'bar'}
+                  overDarkHero={exploreShowsHero && !unifiedTopNav}
+                  onExpand={() => narrow ? setAppSidebarDrawerOpen(true) : updateAppSidebarOpen(true)}
+                  pageTitle={collapsedPageTitle}
+                />
+              )}
+              <div className="motion-workspace">
       {isRoutePending && <div className="motion-route-progress" role="progressbar" aria-hidden="true" />}
       <Dialog.Portal>
         <Dialog.Backdrop className="hf-overlay-backdrop motion-sidebar-backdrop" />
@@ -843,6 +927,8 @@ function WorkspaceFrameInner({ children, waitForSaves, projectId, sessionId, blo
         selectAssetRoute={selectAssetRoute}
       />
       <OverlayLayer {...overlaySharedProps} placement="in-workspace" />
+      {!hostChrome && <SourceUpdateNotice anchor={sourceUpdateAnchor} onNotify={appNavProps.onNotify} />}
+              </div>
             </div>
           </div>
         </div>

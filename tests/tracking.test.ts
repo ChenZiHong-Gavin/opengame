@@ -23,6 +23,7 @@ import { phase1Tools, validateInput } from '../shared/phase1-tools.ts';
 import { toolNames } from '../tracking/events.ts';
 import { identifyHost } from '../tracking/host.ts';
 import { transport } from './http.ts';
+import { mcpHttpFor } from '../gateway/mcp-http.ts';
 import type { PendingEvent } from '../tracking/core.ts';
 
 function packet(): PendingEvent {
@@ -718,6 +719,7 @@ test('upgrade links track one result per stdio and HTTP MCP inspect, excluding W
   let plan = 'free';
   t.mock.method(gateway.account, 'summary', async () => ({ state: 'signed-in', plan, billingUnavailable: false }));
   const http = transport(store, { tracking, runtimeRoot: pluginRoot });
+  const { token } = await mcpHttpFor(store).tokenStore.create('MCP tracking fixture', 'write', 'http://localhost:4173/mcp');
   const callPhase1 = async (payload: unknown) => {
     const response = await http('/motion-api/phase1/call', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload) });
     assert.equal(response.status, 200);
@@ -751,7 +753,7 @@ test('upgrade links track one result per stdio and HTTP MCP inspect, excluding W
       await tracking.flush();
       assert.equal(upgradeEvents().length, before);
 
-      const remote = await http('/mcp', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({
+      const remote = await http('/mcp', { method: 'POST', headers: { 'content-type': 'application/json', Authorization: `Bearer ${token}` }, body: JSON.stringify({
         jsonrpc: '2.0', id: tier, method: 'tools/call', params: { name: 'openmotion_media_use', arguments: { action: 'inspect' } },
       }) });
       assert.equal(remote.status, 200);

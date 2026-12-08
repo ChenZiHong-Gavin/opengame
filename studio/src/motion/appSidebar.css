@@ -12,6 +12,19 @@
   background: var(--motion-bg);
 }
 
+.om-app-shell[data-unified-nav='true'] {
+  flex-direction: column;
+}
+
+.om-app-shell-body {
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  width: 100%;
+  overflow: hidden;
+}
+
 .om-app-sidebar-slot {
   flex: 0 0 248px;
   width: 248px;
@@ -110,6 +123,29 @@
 .om-app-sidebar-primary {
   flex-shrink: 0;
   padding: var(--motion-space-8) var(--motion-space-8) var(--motion-space-4);
+}
+
+.om-app-sidebar-head-workspace {
+  padding: 0 var(--motion-space-8) 0 var(--motion-space-14);
+}
+
+.om-app-sidebar-drawer-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--motion-text-md);
+  font-weight: var(--motion-weight-semibold);
+  color: var(--motion-strong);
+}
+
+.om-app-sidebar[data-workspace-only='true'] .om-app-sidebar-primary {
+  padding-top: var(--motion-space-4);
+}
+
+.om-app-sidebar[data-workspace-only='true'] .om-app-sidebar-upgrade {
+  padding-bottom: var(--motion-space-12);
 }
 
 /* Scrollable nav + tasks body */
@@ -326,16 +362,6 @@
   align-items: center;
   padding: var(--motion-space-4) var(--motion-space-8) 0;
   background: var(--motion-panel);
-}
-
-.om-app-sidebar-update {
-  flex-shrink: 0;
-  padding: var(--motion-space-6) var(--motion-space-8) var(--motion-space-2);
-  background: var(--motion-panel);
-}
-
-.om-app-sidebar-update:empty {
-  display: none;
 }
 
 .om-app-sidebar-foot {
@@ -655,7 +681,7 @@
 }
 
 /* Desktop titlebar drag regions & macOS traffic-light inset alignment */
-[data-desktop='true'] .om-app-sidebar-head {
+[data-desktop='true'] .om-app-sidebar-head:not(.om-app-sidebar-head-workspace) {
   -webkit-app-region: drag;
   user-select: none;
   padding-inline-start: calc(var(--motion-space-12) + var(--om-desktop-inset-left, 0px));
@@ -666,7 +692,7 @@
   user-select: none;
 }
 
-[data-desktop='true'] .om-app-collapsed-bar {
+[data-desktop='true'] .om-app-collapsed-bar:not([data-under-top-nav='true']) {
   -webkit-app-region: drag;
   user-select: none;
   padding-inline-start: calc(var(--motion-space-10) + var(--om-desktop-inset-left, 0px));

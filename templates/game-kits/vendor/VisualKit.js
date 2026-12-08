@@ -842,6 +842,87 @@ export function alignWeaponModel(object, options = {}) {
 }
 
 /**
+ * Recolor a semantic white-box GLB (such as built-in `opengame-kits` props) by matching
+ * material slot names (`primary`, `secondary`, `trim`, `accent`, `emissive`, `glass`).
+ *
+ * Clones each matched material once per call so multiple instances of the same GLB can wear
+ * distinct themes without mutating shared GPU materials.
+ *
+ * @param {THREE.Object3D} object
+ * @param {Record<string, number | string | {
+ *   color?: number | string,
+ *   metalness?: number,
+ *   roughness?: number,
+ *   emissive?: number | string,
+ *   emissiveIntensity?: number,
+ *   opacity?: number,
+ *   transparent?: boolean,
+ * }>} palette
+ * @returns {THREE.Object3D}
+ */
+export function applySemanticPalette(object, palette) {
+  if (!object || !palette || typeof palette !== 'object') return object;
+  const slots = new Map();
+  for (const [slot, spec] of Object.entries(palette)) {
+    if (spec != null) slots.set(slot.trim().toLowerCase(), spec);
+  }
+  if (slots.size === 0) return object;
+
+  const cloned = new Map();
+  const restyle = (material) => {
+    if (!material || typeof material.name !== 'string') return material;
+    const slotKey = material.name.trim().toLowerCase();
+    if (!slots.has(slotKey)) return material;
+    if (cloned.has(material)) return cloned.get(material);
+
+    const spec = slots.get(slotKey);
+    const next = typeof material.clone === 'function' ? material.clone() : material;
+    const entry = typeof spec === 'object' ? spec : { color: spec };
+
+    if (entry.color !== undefined && next.color && typeof next.color.set === 'function') {
+      next.color.set(entry.color);
+    }
+    if (entry.metalness !== undefined && 'metalness' in next) {
+      next.metalness = Number(entry.metalness);
+    }
+    if (entry.roughness !== undefined && 'roughness' in next) {
+      next.roughness = Number(entry.roughness);
+    }
+    const emissiveColor = entry.emissive !== undefined
+      ? entry.emissive
+      : (slotKey === 'emissive' && entry.color !== undefined ? entry.color : undefined);
+    if (emissiveColor !== undefined && next.emissive && typeof next.emissive.set === 'function') {
+      next.emissive.set(emissiveColor);
+      if ('emissiveIntensity' in next) {
+        next.emissiveIntensity = entry.emissiveIntensity !== undefined ? Number(entry.emissiveIntensity) : 1.2;
+      }
+    } else if (entry.emissiveIntensity !== undefined && 'emissiveIntensity' in next) {
+      next.emissiveIntensity = Number(entry.emissiveIntensity);
+    }
+    if (entry.opacity !== undefined && 'opacity' in next) {
+      next.opacity = Number(entry.opacity);
+      if (entry.transparent === undefined && next.opacity < 1) next.transparent = true;
+    }
+    if (entry.transparent !== undefined && 'transparent' in next) {
+      next.transparent = Boolean(entry.transparent);
+    }
+    next.needsUpdate = true;
+    cloned.set(material, next);
+    return next;
+  };
+
+  object.traverse((child) => {
+    if (!child.isMesh && !child.isSkinnedMesh) return;
+    if (Array.isArray(child.material)) {
+      child.material = child.material.map(restyle);
+    } else if (child.material) {
+      child.material = restyle(child.material);
+    }
+  });
+  return object;
+}
+
+/**
  * Make a freshly loaded model behave like scene content.
  *
  * A glTF mesh does not cast or receive shadows until told to: the format
@@ -857,6 +938,7 @@ export function alignWeaponModel(object, options = {}) {
  * @param {{height?: number, ground?: boolean,
  *          castShadow?: boolean, receiveShadow?: boolean,
  *          envMapIntensity?: number, frustumCulled?: boolean,
+ *          palette?: Record<string, any>,
  *          forwardAxis?: string, runtimeForwardAxis?: string,
  *          yawOffsetDegrees?: number, pitchOffsetDegrees?: number,
  *          rollOffsetDegrees?: number, orientation?: object}} [options]
@@ -867,6 +949,7 @@ export function prepareModel(object, options = {}) {
   orientModel(object, options);
   if (options.height !== undefined) fitToHeight(object, options.height);
   if (options.ground) groundObject(object, { horizontal: false });
+  if (options.palette) applySemanticPalette(object, options.palette);
 
   const cast = options.castShadow !== false;
   const receive = options.receiveShadow !== false;

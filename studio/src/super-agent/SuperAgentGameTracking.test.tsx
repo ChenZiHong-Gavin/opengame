@@ -54,6 +54,8 @@ it('reports Super Agent game market open, filter, search, and remix events match
   document.body.appendChild(container);
   root = createRoot(container);
 
+  const onApplyTemplate = vi.fn();
+
   await act(async () => {
     root!.render(
       <I18nProvider>
@@ -65,7 +67,7 @@ it('reports Super Agent game market open, filter, search, and remix events match
           onPlayGame={onPlayGame}
           onRemixGame={onRemixGame}
           composer={<div />}
-          onApplyTemplate={() => {}}
+          onApplyTemplate={onApplyTemplate}
           onPickPrompt={() => {}}
           onOpenAllResources={() => {}}
           onClose={() => {}}
@@ -85,6 +87,7 @@ it('reports Super Agent game market open, filter, search, and remix events match
   const remixButton = container.querySelector<HTMLButtonElement>('.om-sa-game-tile-remix');
   expect(remixButton).toBeTruthy();
   await act(async () => { remixButton!.click(); });
+  expect(onApplyTemplate).toHaveBeenCalledWith({ remix: true });
 
   const tabs = Array.from(container.querySelectorAll<HTMLButtonElement>('.om-sa-showcase-tab'));
   const portraitTab = tabs.find(tab => tab.textContent?.includes('Portrait'));
@@ -132,9 +135,10 @@ it('reports Super Agent game market open, filter, search, and remix events match
     }),
   ]);
 
-  const [leaderboardTab, templatesTab] = container!.querySelectorAll<HTMLButtonElement>('.om-sa-game-showcase-tabs [role="tab"]');
-  expect(leaderboardTab?.textContent).toBe('Leaderboards');
-  expect(templatesTab?.textContent).toBe('Templates');
+  const showcaseTabs = [...container!.querySelectorAll<HTMLButtonElement>('.om-sa-game-showcase-tabs [role="tab"]')];
+  expect(showcaseTabs.map(tab => tab.textContent)).toEqual(['Leaderboards', 'Templates', 'News', 'Free assets']);
+  const leaderboardTab = showcaseTabs.find(tab => tab.textContent === 'Leaderboards');
+  const templatesTab = showcaseTabs.find(tab => tab.textContent === 'Templates');
   expect(templatesTab?.getAttribute('aria-selected')).toBe('true');
 
   // Visiting Leaderboards must not reset the template query or emit another search result.

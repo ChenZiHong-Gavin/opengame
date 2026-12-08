@@ -343,7 +343,11 @@ export function communityPost(item: CommunityFeedItem): CommunityPost {
     id: item.id,
     title: item.title,
     summary: item.summary,
-    keyPoints: item.keyPoints && Array.isArray(item.keyPoints.en) && Array.isArray(item.keyPoints['zh-CN']) ? item.keyPoints : null,
+    keyPoints: item.keyPoints && Array.isArray(item.keyPoints.en) && Array.isArray(item.keyPoints['zh-CN'])
+      && item.keyPoints.en.every(entry => typeof entry === 'string')
+      && item.keyPoints['zh-CN'].every(entry => typeof entry === 'string')
+      ? item.keyPoints
+      : null,
     sourceUrl: item.sourceUrl,
     sourceName: item.sourceName,
     sourceType: item.sourceType,
@@ -367,7 +371,8 @@ function searchableText(item: CommunityFeedItem): string {
   const tags = communityItemTags(item).flatMap(id => [id, gameTag(id)?.en, gameTag(id)?.['zh-CN']]);
   return [
     item.id, item.title.en, item.title['zh-CN'], item.summary.en, item.summary['zh-CN'], item.sourceName, item.genre,
-    ...(item.keyPoints?.en ?? []), ...(item.keyPoints?.['zh-CN'] ?? []),
+    ...(Array.isArray(item.keyPoints?.en) ? item.keyPoints.en.filter((entry): entry is string => typeof entry === 'string') : []),
+    ...(Array.isArray(item.keyPoints?.['zh-CN']) ? item.keyPoints['zh-CN'].filter((entry): entry is string => typeof entry === 'string') : []),
     communityGamePlatformLabels[item.gamePlatform], topic?.en, topic?.['zh-CN'], ...tags,
   ].filter(Boolean).join('\n').toLowerCase();
 }

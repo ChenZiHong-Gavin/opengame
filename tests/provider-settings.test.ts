@@ -87,7 +87,7 @@ function mediaTransport(directory: string) {
       }
       assert.ok(url.startsWith(`${productionApi}/api/v1/media/`), `unexpected URL: ${url}`);
       const apiPath = url.slice(`${productionApi}/api/v1/media`.length);
-      if (method === 'GET' && apiPath === '/models?include_audio=true&expand=schema') {
+      if (method === 'GET' && apiPath === '/models?include_audio=true') {
         const scenario = await readMode();
         if (['billing-free', 'billing-topup', 'billing-malformed', 'billing-go', 'billing-missing'].includes(scenario)) {
           return Response.json({ models: [] });
@@ -488,7 +488,7 @@ test('signed-in accounts expose built-in audio fallbacks when omitted by the rem
   // A live catalogue entry with enabled=false must suppress the built-in fallback.
   const disabled = new OpenDesignAccount(store.directory, {
     fetcher: (async (input: any) => {
-      assert.equal(String(input), `${productionApi}/api/v1/media/models?include_audio=true&expand=schema`);
+      assert.equal(String(input), `${productionApi}/api/v1/media/models?include_audio=true`);
       return Response.json({ models: [{ model: 'elevenlabs-music-v2', kind: 'audio_music', enabled: false }] });
     }) as Fetcher,
     run: async args => {
@@ -1516,7 +1516,7 @@ test('concurrent billing reads keep the latest plan and sync newly entitled acco
       if (billingReads === 2) return stale401.promise;
       return Response.json({ membershipTier: 'Plus', balanceUsd: '4.00' });
     }
-    assert.equal(url, `${productionApi}/api/v1/media/models?include_audio=true&expand=schema`);
+    assert.equal(url, `${productionApi}/api/v1/media/models?include_audio=true`);
     if (++catalogReads === 1) return staleCatalog.promise;
     return Response.json({ models: [{ model: 'new-plus-image', kind: 'image' }] });
   }) as Fetcher;
@@ -1610,6 +1610,8 @@ test('media inspection refreshes advisory billing without disabling account mode
   assert.equal(signedOut.available, false); assert.equal(Object.hasOwn(signedOut, 'mediaEntitlement'), false);
   assert.equal(signedOut.plan, undefined); assert.equal(signedOut.hasBalance, undefined);
   await signIn(account, productionApi);
+  // Let the initial billing read verify the sign-in catalog before changing the fixture plan.
+  await until(() => account.catalogVerifiedForPlan('pro'));
   for (const [mode, entitlement, plan, hasBalance] of [
     ['billing-free', 'not-included', 'free', false], ['billing-go', 'not-included', 'go', false],
     ['billing-plus', 'included', 'plus', undefined], ['', 'included', 'pro', undefined],
@@ -2053,7 +2055,7 @@ test('production account media discovery fetches /api/v1/media/models directly v
     fetcher: (async (input: any, init: any = {}) => {
       const url = String(input), method = (init.method ?? 'GET').toUpperCase();
       assert.equal(new Headers(init.headers).get('Authorization'), 'Bearer prod-control-key');
-      if (method === 'GET' && url === 'https://amr-api.open-design.ai/api/v1/media/models?include_audio=true&expand=schema') {
+      if (method === 'GET' && url === 'https://amr-api.open-design.ai/api/v1/media/models?include_audio=true') {
         return Response.json({
           models: [
             { model: 'future-video-v2', kind: 'video', enabled: true, capabilities: { durations: [4, 6], ratios: ['16:9'] } },
@@ -2429,7 +2431,7 @@ test('Go account unlocks live AMR-entitled models like magi-2 while keeping un-e
         balanceUsd: tier === 'plus' || tier === 'pro' ? '12.50' : '0.00',
       });
     }
-    if (url === `${productionApi}/api/v1/media/models?include_audio=true&expand=schema`) {
+    if (url === `${productionApi}/api/v1/media/models?include_audio=true`) {
       catalogFetches++;
       if (catalogFails) return new Response('upstream error', { status: 500 });
       if (tier === 'free') return Response.json({ models: [] });
@@ -2638,7 +2640,7 @@ test('failed post-login billing read never binds a later downgraded plan to the 
       if (failBilling) return new Response('unavailable', { status: 500 });
       return Response.json({ membershipTier: tier, balanceUsd: tier === 'pro' ? '10.00' : '0.00' });
     }
-    if (url === `${productionApi}/api/v1/media/models?include_audio=true&expand=schema`) {
+    if (url === `${productionApi}/api/v1/media/models?include_audio=true`) {
       return Response.json({
         models: tier === 'pro'
           ? [{ model: 'magi-2', kind: 'video', enabled: true }, { model: 'gpt-image-2.6-flare', kind: 'image', enabled: true }]
@@ -2678,7 +2680,7 @@ test('Free and Go entitlement gate blocks all five submission routes, refreshes 
       if (billingStatus === 401) return Response.json({ error: 'invalid_api_key' }, { status: 401 });
       return Response.json({ membershipTier: tier === 'free' ? null : tier, balanceUsd: tier === 'plus' ? '10.00' : '0.00' });
     }
-    if (url === `${productionApi}/api/v1/media/models?include_audio=true&expand=schema`) {
+    if (url === `${productionApi}/api/v1/media/models?include_audio=true`) {
       if (tier === 'free') return Response.json({ models: [] });
       if (tier === 'go') {
         return Response.json({

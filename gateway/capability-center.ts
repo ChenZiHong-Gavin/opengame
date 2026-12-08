@@ -73,7 +73,6 @@ import {
   preflightOpenDesign3dRequest,
   type OpenDesign3dDiscovery,
 } from './opendesign-3d.ts';
-import { extractSchemaParameterSummary } from './opendesign.ts';
 import { gatewayFor } from './service.ts';
 import { transcriptOperation } from './transcript-operations.ts';
 import { transcriptsFor } from './transcription.ts';
@@ -479,7 +478,6 @@ export async function capabilityDiscover(
         byProvider.set(live3d.provider, [
           ...(byProvider.get(live3d.provider) ?? []),
           ...live3d.models.map(item => {
-            const schemaParams = extractSchemaParameterSummary(item.inputSchema);
             const compatibleOps = filterGlbCompatible3dOperations(item);
             return {
               id: `${live3d.provider}:${item.modelId}`,
@@ -496,7 +494,7 @@ export async function capabilityDiscover(
               ...(item.recommendedCapabilities?.length ? { recommendedCapabilities: item.recommendedCapabilities } : {}),
               ...(compatibleOps?.length ? { operations: compatibleOps } : {}),
               ...(item.limits ? { limits: item.limits } : {}),
-              ...(schemaParams?.length ? { parameters: schemaParams } : {}),
+              ...(item.parameters?.length ? { parameters: item.parameters } : {}),
               ...(item.capabilities ? { nativeOptions: item.capabilities } : {}),
             };
           }),
@@ -505,28 +503,24 @@ export async function capabilityDiscover(
       if (liveWorld.available && liveWorld.provider && (!args.provider || liveWorld.provider === args.provider)) {
         byProvider.set(liveWorld.provider, [
           ...(byProvider.get(liveWorld.provider) ?? []),
-          ...liveWorld.models.map(item => {
-            // TODO(OPEND-5839): remove worldlabs-atlas guard once Admin replaces its Marble v1 parameters_schema with Atlas v2 fields (OPEND-6182).
-            const schemaParams = item.modelId === 'worldlabs-atlas' ? undefined : extractSchemaParameterSummary(item.inputSchema);
-            return {
-              id: `${liveWorld.provider}:${item.modelId}`,
-              provider: liveWorld.provider,
-              modelId: item.modelId,
-              label: item.label,
-              modality: '3d',
-              mode: 'text-to-world',
-              capabilityId: '3d-world',
-              source: 'live',
-              ...(item.tier ? { tier: item.tier } : {}),
-              ...(item.bestFor?.length ? { bestFor: item.bestFor } : {}),
-              ...(item.description ? { description: item.description } : {}),
-              ...(item.recommendedCapabilities?.length ? { recommendedCapabilities: item.recommendedCapabilities } : {}),
-              ...(item.operations?.length ? { operations: item.operations } : {}),
-              ...(item.limits ? { limits: item.limits } : {}),
-              ...(schemaParams?.length ? { parameters: schemaParams } : {}),
-              ...(item.capabilities ? { nativeOptions: item.capabilities } : {}),
-            };
-          }),
+          ...liveWorld.models.map(item => ({
+            id: `${liveWorld.provider}:${item.modelId}`,
+            provider: liveWorld.provider,
+            modelId: item.modelId,
+            label: item.label,
+            modality: '3d',
+            mode: 'text-to-world',
+            capabilityId: '3d-world',
+            source: 'live',
+            ...(item.tier ? { tier: item.tier } : {}),
+            ...(item.bestFor?.length ? { bestFor: item.bestFor } : {}),
+            ...(item.description ? { description: item.description } : {}),
+            ...(item.recommendedCapabilities?.length ? { recommendedCapabilities: item.recommendedCapabilities } : {}),
+            ...(item.operations?.length ? { operations: item.operations } : {}),
+            ...(item.limits ? { limits: item.limits } : {}),
+            ...(item.parameters?.length ? { parameters: item.parameters } : {}),
+            ...(item.capabilities ? { nativeOptions: item.capabilities } : {}),
+          })),
         ]);
       }
       if (byProvider.size === 0) {
@@ -776,11 +770,7 @@ export async function capabilityDiscover(
             const discovery = scriptId === 'opendesign-world' ? liveWorld : live3d;
             return discovery.available && discovery.provider
               ? discovery.models.map(m => {
-                  // TODO(OPEND-5839): remove worldlabs-atlas guard once Admin replaces its Marble v1 parameters_schema (OPEND-6182).
-                  const paramSummary = scriptId === 'opendesign-world' && m.modelId === 'worldlabs-atlas'
-                    ? undefined
-                    : extractSchemaParameterSummary(m.inputSchema);
-                  const parameterKeys = paramSummary?.map(p => p.key);
+                  const parameterKeys = m.parameters?.map(p => p.key);
                   const ops = scriptId === 'opendesign-3d' ? filterGlbCompatible3dOperations(m) : m.operations;
                   return {
                     id: `${discovery.provider}:${m.modelId}`,
@@ -1198,6 +1188,7 @@ export async function capabilityRun(
         if (!handler) throw new Error(`CAPABILITY_UNAVAILABLE: Script executor ${scriptId} is not registered`);
         if (isDryRun) {
           let selectedModel = `script:${scriptId}`;
+          let effectiveParameters: Record<string, unknown> | undefined;
           if (scriptId === 'opendesign-3d') {
             const preflight = await preflightOpenDesign3dRequest({
               store,
@@ -1210,6 +1201,10 @@ export async function capabilityRun(
                 : {},
             });
             selectedModel = `${preflight.provider}:${preflight.modelId}`;
+            effectiveParameters = {
+              operation: preflight.operation,
+              ...preflight.effectiveParameters,
+            };
           } else if (scriptId === 'opendesign-world') {
             const requestedModel = typeof args.model === 'string' && args.model.trim() ? args.model.trim() : undefined;
             const colon = requestedModel?.indexOf(':') ?? -1;
@@ -1238,7 +1233,14 @@ export async function capabilityRun(
             parameters: args.parameters ?? {},
             referenceCount: references.length,
           });
-          return { dryRun: true, capabilityId: cap.id, executorKind: 'script' as const, selectedModel, quote };
+          return {
+            dryRun: true,
+            capabilityId: cap.id,
+            executorKind: 'script' as const,
+            selectedModel,
+            ...(effectiveParameters ? { effectiveParameters } : {}),
+            quote,
+          };
         }
 
         const scriptModality = isMediaTelemetryModality(cap.modality) ? cap.modality : '3d';

@@ -1,9 +1,10 @@
 // @vitest-environment happy-dom
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
-  aiThemesFor, allParams, baseSkinId, changedParams, defaultSelection, gamePlayFileUrl, getRemixState, heroPreviewUrl, isOriginalSelection, lookFor, playQuery, readRemixSpec,
+  aiThemesFor, allParams, baseSkinId, buildRemixStateInput, changedParams, defaultSelection, flushPendingRemixSaves, gamePlayFileUrl, getRemixState, heroPreviewUrl, hydrateGameCopyFromServer, isOriginalSelection, lookFor, persistGameCopy, playQuery, readRemixSpec,
   finishAgentEdit, recordGameCopy, remixTemplateFor, resetGameSkinsForTest, saveAiTheme, setAiThemeThumb, setSkinSelection, startAgentEdit, updateGameCopy, type AiTheme,
 } from './gameSkins';
+import { gameApi } from './gameCatalog';
 
 const card = {
   id: 'demo', orientation: 'landscape' as const,
@@ -61,15 +62,7 @@ describe('game remix spec', () => {
     // A theme's thumbnail is a picture of a round in that theme: its scene with its own hero.
     expect(template.skins.every(skin => skin.thumb === `themes/${skin.id}.webp`)).toBe(true);
     expect(template.heroAi?.enabled).toBe(true);
-    expect(remixTemplateFor('tile-stack')?.skins.map(skin => skin.id)).toEqual([
-      'original', 'meme-doodle', 'tactile-toy', 'hyper-cartoon', 'cozy-handpainted',
-      'guochao-ink', 'spooky-toon', 'wasteland-comic', 'retro-pixel',
-    ]);
-    expect(remixTemplateFor('arrow-out-3d')?.skins.map(skin => skin.id)).toEqual([
-      'original', 'meme-doodle', 'tactile-toy', 'hyper-cartoon', 'cozy-handpainted',
-      'guochao-ink', 'spooky-toon', 'wasteland-comic', 'retro-pixel',
-    ]);
-    expect(remixTemplateFor('block-blast')).toBeNull();
+    expect(remixTemplateFor('haunted-dorm-clash')).toBeNull();
   });
 
   it('remembers the pick per template and what each copy was made with', () => {
@@ -202,5 +195,97 @@ describe('game remix spec', () => {
     expect(ids).toContain('ai-1');
     expect(ids.slice(0, 6)).toEqual(['ai-9', 'ai-8', 'ai-7', 'ai-6', 'ai-5', 'ai-4']);
     expect(ids).toHaveLength(7);
+  });
+
+  it('builds server-persistable remix payloads for built-in skins, heroes, and AI themes', () => {
+    const template = remixTemplateFor('gold-miner')!;
+    expect(buildRemixStateInput(template, { skinId: 'candy', params: { time: 120, hook: 1 }, hero: 'heroes/h6.png' })).toEqual({
+      skinId: 'candy',
+      params: { time: 120 },
+      hero: 'heroes/h6.png',
+      heroAsset: 'car',
+    });
+
+    saveAiTheme({
+      id: 'ai-candy',
+      templateId: 'gold-miner',
+      name: 'Candy',
+      prompt: 'Candy world',
+      assets: { bg: 'data:image/webp;base64,BG', sky: 'data:image/webp;base64,SKY', car: 'data:image/png;base64,CAR' },
+      createdAt: 1,
+    });
+    expect(buildRemixStateInput(template, { skinId: 'ai-candy', params: { hook: 2 } })).toEqual({
+      skinId: 'ai-candy',
+      params: { hook: 2 },
+      heroAsset: 'car',
+      assets: {
+        bg: { src: 'data:image/webp;base64,BG', fit: 'cover' },
+        sky: { src: 'data:image/webp;base64,SKY', fit: 'cover' },
+        car: { src: 'data:image/png;base64,CAR', fit: 'contain' },
+      },
+    });
+    expect(buildRemixStateInput(template, { skinId: 'ai-candy', params: {} }, { agentHero: true })).toEqual({
+      skinId: 'ai-candy',
+      heroAsset: 'car',
+      agentHero: true,
+      assets: {
+        bg: { src: 'data:image/webp;base64,BG', fit: 'cover' },
+        sky: { src: 'data:image/webp;base64,SKY', fit: 'cover' },
+      },
+    });
+  });
+
+  it('serializes rapid copy persistence calls and hydrates copies from server remixState', async () => {
+    const sent: Array<{ id: string; skinId?: string }> = [];
+    let releaseFirst!: () => void;
+    const firstGate = new Promise<void>(resolve => { releaseFirst = resolve; });
+    const spy = vi.spyOn(gameApi, 'saveRemixState').mockImplementation(async (id, payload) => {
+      sent.push({ id, skinId: payload.skinId });
+      if (sent.length === 1) await firstGate;
+      return { id, updatedAt: `2026-12-04T00:00:0${sent.length}.000Z` } as never;
+    });
+    try {
+      const p1 = persistGameCopy('copy-sync', { skinId: 'sea', params: {} });
+      void persistGameCopy('copy-sync', { skinId: 'space', params: {} });
+      void persistGameCopy('copy-sync', { skinId: 'candy', params: { time: 120 } });
+      releaseFirst();
+      await flushPendingRemixSaves('copy-sync');
+      await p1;
+      // First save ran immediately; the two intermediate updates coalesced to the latest ('candy').
+      expect(sent).toEqual([
+        { id: 'copy-sync', skinId: 'sea' },
+        { id: 'copy-sync', skinId: 'candy' },
+      ]);
+      expect(getRemixState().syncedVersions['copy-sync']).toContain('2026-12-04T00:00:02.000Z');
+    } finally {
+      spy.mockRestore();
+    }
+
+    hydrateGameCopyFromServer({
+      id: 'copy-hydrated',
+      remixOf: 'gold-miner',
+      remixState: {
+        skinId: 'ai-remote',
+        params: { time: 90 },
+        hero: 'remix-assets/hero-abc123.png',
+        heroAsset: 'car',
+        assets: { bg: { src: 'remix-assets/theme-bg-abc123.webp', fit: 'cover' } },
+      },
+    });
+    expect(getRemixState().copies['copy-hydrated']).toMatchObject({
+      templateId: 'gold-miner',
+      skinId: 'ai-remote',
+      params: { time: 90 },
+      hero: 'remix-assets/hero-abc123.png',
+    });
+    expect(getRemixState().aiThemes['ai-remote']?.assets.bg).toBe('remix-assets/theme-bg-abc123.webp');
+    // Copy-local hydrated AI themes stay scoped to their copy and are never leaked to localStorage or other games.
+    expect(aiThemesFor('gold-miner', getRemixState().aiThemes, 'copy-hydrated').map(t => t.id)).toEqual(['ai-remote']);
+    expect(aiThemesFor('gold-miner', getRemixState().aiThemes, 'other-copy')).toEqual([]);
+    expect(aiThemesFor('gold-miner', getRemixState().aiThemes)).toEqual([]);
+    expect(JSON.parse(localStorage.getItem('og.remix-flow.ai-themes.v1') || '{}')['ai-remote']).toBeUndefined();
+    // Switching away drops the copy-local hydrated entry so deleted disk files are never re-selected.
+    updateGameCopy('copy-hydrated', { skinId: 'candy', params: {} });
+    expect(getRemixState().aiThemes['ai-remote']).toBeUndefined();
   });
 });

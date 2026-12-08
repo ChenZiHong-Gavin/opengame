@@ -440,8 +440,8 @@ export function ConversationSidebar({
         aria-busy={loading}
       >
         {pinned.length > 0 && (
-          <section className="om-sa-chat-group" aria-label={t('Pinned')}>
-            <h2 className="om-sa-chat-group-title">{t('Pinned')}</h2>
+          <section className="om-sa-chat-group" aria-label={t('Pinned', undefined, 'sidebar')}>
+            <h2 className="om-sa-chat-group-title">{t('Pinned', undefined, 'sidebar')}</h2>
             {pinned.map(renderRow)}
           </section>
         )}

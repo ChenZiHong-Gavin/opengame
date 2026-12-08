@@ -35,6 +35,7 @@ describe('GameBuildWaitStage', () => {
       <GameBuildWaitStage startedAt={Date.now() - 65_000} onPlayWhileWaiting={onPlay} />,
     );
     expect(container.textContent).toContain('Building your game');
+    expect(container.querySelector('.om-sa-build-wait > p')?.textContent).toBe('We’ll let you know when your game is ready.');
     expect(container.querySelector('.om-sa-build-wait-elapsed')?.textContent).toMatch(/Waited 01:0\d/);
     const play = container.querySelector<HTMLButtonElement>('.om-sa-build-wait-play');
     expect(play).not.toBeNull();

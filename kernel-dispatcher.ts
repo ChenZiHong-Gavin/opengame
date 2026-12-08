@@ -9,6 +9,7 @@ import type { HostContext } from './tracking/host.ts';
 import type { McpCallerSurface } from './tracking/tool-fields.ts';
 import { buildProviderBillingHandoff, type McpChannel } from './gateway/media-use.ts';
 import { dispatchGameTool, gameProjectsFor } from './game-projects.ts';
+import { GAME_CHANNEL_EXPORT_FORMATS } from './gateway/playable-exporter.ts';
 import { designProjectsFor, dispatchDesignTool } from './design-projects.ts';
 import { DesignDeployService } from './gateway/design-deploy.ts';
 import { assetManage, capabilityDiscover, capabilityRun, jobManage } from './gateway/capability-center.ts';
@@ -37,6 +38,7 @@ export type KernelDispatchOptions = {
   mcpChannel?: McpChannel;
   callerSurface?: McpCallerSurface;
   attributeEntry?: boolean;
+  requireGameSelfTests?: boolean;
   emitUpgradeLinkResult?: boolean;
   /** Optional injectable capability executor override for isolated dryRun/billing tests. */
   capabilityRunExecutor?: typeof capabilityRun;
@@ -98,6 +100,7 @@ const FLAT_VERIFY_FIELDS = [
   'room',
   'movementThreshold',
   'expectedPhase',
+  'requireSelfTests',
   'waitForReadyMs',
   'query',
   'containerAudit',
@@ -634,8 +637,7 @@ export async function dispatchKernelTool(
       }
       // studio === 'design': verifier="verify" (or verifier="check" with headless/PPTX options) runs full headless verification.
       const hasDesignVerifyOptions =
-        params.entry !== undefined
-        || params.viewports !== undefined
+        params.viewports !== undefined
         || params.steps !== undefined
         || params.checkExportedPptx !== undefined
         || params.exportId !== undefined;
@@ -652,20 +654,15 @@ export async function dispatchKernelTool(
           verifier,
         };
       }
-      // Fast static design check
-      const detail: any = await dispatchDesignTool('motion_design_project', { action: 'get', projectId: args.projectId }, store.directory, origin);
-      const files: Array<{ path: string }> = detail.files ?? detail.project?.files ?? [];
-      const entry = detail.project?.entry ?? 'index.html';
-      const hasEntry = files.some(f => f.path === entry);
+      // Fast static design check (entry integrity + deterministic design system audit)
+      const checkResult = await designProjectsFor(store.directory).check(
+        args.projectId,
+        typeof params.entry === 'string' ? { entry: params.entry } : {},
+      );
       return {
         studio: 'design',
-        projectId: args.projectId,
         verifier: 'check',
-        ok: hasEntry,
-        entry,
-        fileCount: files.length,
-        revision: detail.revision ?? detail.project?.revision,
-        ...(hasEntry ? {} : { errors: [`Entry file "${entry}" is missing`] }),
+        ...checkResult,
       };
     }
 
@@ -889,6 +886,7 @@ export async function dispatchKernelTool(
               },
               store.directory,
               phase1.runtimeRoot,
+              { requireSelfTests: options.requireGameSelfTests },
             );
             return { ...(res as Record<string, unknown>), studio: 'game', filePolicy: spec.filePolicy };
           });
@@ -1002,13 +1000,15 @@ export async function dispatchKernelTool(
       }
       if (args.action === 'acquire_catalog') {
         const safeParams = rejectControlParams(params, 'opendesign_asset_write(action=acquire_catalog)');
+        const catalogId = args.catalogId ?? params.catalogId ?? safeParams.id;
         return phase1.runSerialized(() => assetManage(
           store,
           {
             ...safeParams,
             action: 'acquire_model',
             requestId: args.requestId,
-            catalogId: args.catalogId ?? params.catalogId,
+            id: catalogId,
+            catalogId,
             dimension: args.dimension ?? params.dimension,
           },
           (input, opts) => phase1.motion.importAssets(input, opts),
@@ -1066,13 +1066,14 @@ export async function dispatchKernelTool(
         if (action === 'export') {
           if (!args.projectId) throw new ToolInputError('projectId is required for game export', 'projectId', 'missing');
           const safeParams = rejectControlParams(params, 'opendesign_studio_action(studio=game, action=export)');
-          if (safeParams.format !== undefined && !['playable', 'douyin_minigame', 'taptap', 'zip'].includes(String(safeParams.format))) {
+          const supportedFormats = [...GAME_CHANNEL_EXPORT_FORMATS];
+          if (safeParams.format !== undefined && !(GAME_CHANNEL_EXPORT_FORMATS as readonly string[]).includes(String(safeParams.format))) {
             throw schemaRecoveryError(
-              `Unsupported export format "${String(safeParams.format)}". Use playable, douyin_minigame, taptap, or zip.`,
+              `Unsupported export format "${String(safeParams.format)}". Use ${supportedFormats.join(', ')}.`,
               'INVALID_ARGUMENT',
               {
                 expectedSchema: opSpec.inputSchema,
-                availableActions: ['playable', 'douyin_minigame', 'taptap', 'zip'],
+                availableActions: supportedFormats,
                 retrySafe: true,
               },
             );
@@ -1092,7 +1093,7 @@ export async function dispatchKernelTool(
                   code,
                   {
                     expectedSchema: opSpec.inputSchema,
-                    availableActions: ['playable', 'douyin_minigame', 'taptap', 'zip'],
+                    availableActions: supportedFormats,
                     retrySafe: true,
                   },
                 );
@@ -1102,7 +1103,7 @@ export async function dispatchKernelTool(
           });
         }
         if (action === 'tune') {
-          const tuneSubActions = ['get', 'apply_draft', 'propose_presets', 'commit', 'reset'];
+          const tuneSubActions = ['get', 'apply_draft', 'propose_presets', 'commit', 'reset', 'mechanic', 'mechanic_verify'];
           const inferredSub = inferGameTuneSubAction(params);
           const { value: sub, rest } = resolveValidatedSubAction(params, {
             allowedKeys: ['subAction', 'action'],

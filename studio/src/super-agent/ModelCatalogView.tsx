@@ -6,10 +6,13 @@ import { Skeleton } from '../components/ui/Skeleton';
 import { useI18n } from '../i18n/I18n';
 import { RemixIcon } from '../icons/RemixIcons';
 import { motionApi } from '../motion/useWorkspace';
-import { catalogDownloadPrompt, type CatalogModel } from '../../../shared/model-catalog';
+import { catalogDownloadPrompt, catalogUseInGamePrompt, type CatalogDimension, type CatalogModel } from '../../../shared/model-catalog';
 import './modelCatalog.css';
 
+export type { CatalogDimension };
+
 const modelQueries = [
+  ['Built-in Kits', 'opengame-kits'],
   ['Characters', 'character'], ['Animals', 'animal'], ['Vegetation', 'tree'],
   ['Buildings', 'building'], ['Furniture', 'furniture'], ['Vehicles', 'vehicle'], ['Props', 'crate'], ['Animation', 'animation'],
 ] as const;
@@ -19,11 +22,26 @@ const spriteQueries = [
   ['Tilesets', 'tileset'], ['UI icons', 'icon'], ['Backgrounds', 'background'],
 ] as const;
 
-export type CatalogDimension = '2d' | '3d';
+const textureQueries = [
+  ['Brick', 'brick'], ['Grass', 'grass'], ['Wood', 'wood'], ['Stone', 'stone'],
+  ['Metal', 'metal'], ['Sand', 'sand'], ['Asphalt', 'asphalt'], ['Snow ground', 'snow'],
+] as const;
+
+const audioQueries = [
+  ['UI sounds', 'ui'], ['Impacts', 'impact'], ['Arcade', 'digital'], ['Sci-Fi', 'sci-fi'],
+  ['RPG', 'rpg'], ['Casino', 'casino'], ['Jingles', 'jingles'],
+] as const;
+
+const dimensionTabs: readonly [CatalogDimension, string][] = [
+  ['2d', '2D'],
+  ['3d', '3D'],
+  ['texture', 'Textures'],
+  ['audio', 'Audio'],
+];
 
 const providersByHost: Record<string, string> = {
   '3dassets.dev': '3DAssets.dev', 'polyfork.dev': 'PolyFork', 'grab3d.com': 'Grab3D',
-  'polyhaven.com': 'Poly Haven', 'blenderkit.com': 'BlenderKit', 'blendkit.com': 'BlenderKit',
+  'polyhaven.com': 'Poly Haven', 'ambientcg.com': 'ambientCG', 'blenderkit.com': 'BlenderKit', 'blendkit.com': 'BlenderKit',
   'commons.wikimedia.org': 'Wikimedia Commons', 'opengameart.org': 'OpenGameArt',
   'app.gazebosim.org': 'Gazebo Fuel', 'kenney.nl': 'Kenney', 'itch.io': 'itch.io',
 };
@@ -35,12 +53,18 @@ function officialPage(model: CatalogModel) {
 }
 
 function providerName(model: CatalogModel) {
+  if (model.provider === 'opengame-kits') return 'OpenGame Kits';
   const source = officialPage(model);
   if (source?.hostname.endsWith('.itch.io')) return 'itch.io';
   return source && providersByHost[source.hostname.replace(/^www\./, '')] || model.provider;
 }
 
-function ModelThumbnail({ model, preview }: { model: CatalogModel; preview: boolean }) {
+function ModelThumbnail({ model, preview, audioPlaying, onToggleAudio }: {
+  model: CatalogModel;
+  preview: boolean;
+  audioPlaying?: boolean;
+  onToggleAudio?: () => void;
+}) {
   const { t } = useI18n();
   const [imageState, setImageState] = useState<'loading' | 'ready' | 'failed'>('loading');
   const ready = imageState === 'ready';
@@ -53,7 +77,12 @@ function ModelThumbnail({ model, preview }: { model: CatalogModel; preview: bool
         catch { setImageState('failed'); }
       }} onError={() => setImageState('failed')} />
     </> : <span className="om-model-image-fallback"><RemixIcon name="stack-line" size={24} />{t('Preview unavailable')}</span>}
-    {preview && ready && <Dialog.Root>
+    {model.audioPreviewUrl && onToggleAudio && <Button type="button" variant="secondary" size="sm" className="om-model-preview-button"
+      aria-pressed={Boolean(audioPlaying)} onClick={onToggleAudio}>
+      <RemixIcon name={audioPlaying ? 'pause-fill' : 'play-fill'} size={13} />
+      {audioPlaying ? t('Pause') : t('Listen')}
+    </Button>}
+    {preview && !model.audioPreviewUrl && ready && <Dialog.Root>
       <Dialog.Trigger render={<Button variant="secondary" size="sm" className="om-model-preview-button" />}>
         {t('Preview image')}
       </Dialog.Trigger>
@@ -95,7 +124,7 @@ export function ModelCatalogView({ query, dimension, conversationId, onAskAgent,
   onDimension: (dimension: CatalogDimension) => void;
   onQuery: (query: string) => void;
   reloadKey: number;
-  acquire: (id: string) => Promise<void>;
+  acquire: (id: string) => Promise<{ filePath?: string } | void>;
   notify?: Notify;
 }) {
   const { t, locale } = useI18n();
@@ -109,8 +138,45 @@ export function ModelCatalogView({ query, dimension, conversationId, onAskAgent,
   const [appendCount, setAppendCount] = useState(0);
   const [adding, setAdding] = useState<string | null>(null);
   const [failedImports, setFailedImports] = useState<Set<string>>(() => new Set());
+  const [playingAudioId, setPlayingAudioId] = useState<string | null>(null);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const stopAudio = () => {
+    const el = audioRef.current;
+    audioRef.current = null;
+    if (el) {
+      el.pause();
+      el.removeAttribute('src');
+      el.load();
+    }
+    setPlayingAudioId(null);
+  };
+  useEffect(() => stopAudio, [dimension, query]);
+  const toggleAudio = (model: CatalogModel) => {
+    if (!model.audioPreviewUrl) return;
+    if (playingAudioId === model.id) {
+      stopAudio();
+      return;
+    }
+    stopAudio();
+    const el = new Audio(model.audioPreviewUrl);
+    audioRef.current = el;
+    setPlayingAudioId(model.id);
+    el.addEventListener('ended', () => { if (audioRef.current === el) setPlayingAudioId(null); });
+    el.addEventListener('error', () => {
+      if (audioRef.current !== el) return;
+      audioRef.current = null;
+      setPlayingAudioId(null);
+      notify?.(t('Could not play audio preview'), 'error');
+    });
+    void el.play().catch(() => {
+      if (audioRef.current !== el) return;
+      audioRef.current = null;
+      setPlayingAudioId(null);
+      notify?.(t('Could not play audio preview'), 'error');
+    });
+  };
   const is2d = dimension === '2d';
-  const browseQueries = is2d ? spriteQueries : modelQueries;
+  const browseQueries = dimension === '2d' ? spriteQueries : dimension === 'texture' ? textureQueries : dimension === 'audio' ? audioQueries : modelQueries;
   useEffect(() => {
     const controller = new AbortController();
     const cards = new Map<string, CatalogModel>();
@@ -135,7 +201,10 @@ export function ModelCatalogView({ query, dimension, conversationId, onAskAgent,
           setAppendCount(columns + (columns - occupied % columns) % columns);
         }, 120);
       }
-      const path = `/model-catalog/search?q=${encodeURIComponent(query)}${is2d ? '&dimension=2d' : ''}`;
+      const dimParam = dimension === '3d' ? '' : `&dimension=${dimension}`;
+      const localizedSearch = Boolean(query) || dimension === 'texture' || dimension === 'audio';
+      const localeParam = localizedSearch && locale && locale !== 'en' ? `&locale=${encodeURIComponent(locale)}` : '';
+      const path = `/model-catalog/search?q=${encodeURIComponent(query)}${dimParam}${localeParam}`;
       try {
         const page = await motionApi<{ models: CatalogModel[]; nextCursor?: string | null }>(path + (cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''), { signal: controller.signal });
         if (controller.signal.aborted) return;
@@ -161,7 +230,7 @@ export function ModelCatalogView({ query, dimension, conversationId, onAskAgent,
     loadMore.current = () => { void load(); };
     void load(true);
     return () => { controller.abort(); clearTimeout(placeholderTimer); };
-  }, [query, is2d, attempt, reloadKey]);
+  }, [query, dimension, locale, attempt, reloadKey]);
 
   useEffect(() => {
     const target = sentinel.current;
@@ -206,14 +275,19 @@ export function ModelCatalogView({ query, dimension, conversationId, onAskAgent,
     else onQuery(next);
   }
 
-  async function add(id: string) {
-    setAdding(id);
-    try { await acquire(id); }
+  async function add(model: CatalogModel) {
+    setAdding(model.id);
+    let acquired;
+    try { acquired = await acquire(model.id); }
     catch {
-      setFailedImports(ids => new Set(ids).add(id));
+      setFailedImports(ids => new Set(ids).add(model.id));
       notify?.(t('Could not add asset'), 'error');
+      return;
     }
     finally { setAdding(null); }
+    if (conversationId) {
+      onAskAgent?.(conversationId, catalogUseInGamePrompt(model, { filePath: acquired?.filePath, locale }));
+    }
   }
 
   const category = browseQueries.find(([, term]) => query === term);
@@ -226,13 +300,13 @@ export function ModelCatalogView({ query, dimension, conversationId, onAskAgent,
       </div>
     </header>
     <div className="om-segmented om-model-dimensions" role="group" aria-label={t('Asset dimension')}>
-      {(['2d', '3d'] as const).map(value => <Button key={value} variant="plain" className="om-nav-item"
+      {dimensionTabs.map(([value, label]) => <Button key={value} variant="plain" className="om-nav-item"
         aria-pressed={dimension === value} onClick={() => {
           if (value === dimension) return;
           setDraft('');
           setResults('loading');
           onDimension(value);
-        }}>{value.toUpperCase()}</Button>)}
+        }}>{value === '2d' || value === '3d' ? label : t(label)}</Button>)}
     </div>
     <form className="om-control-row" onSubmit={event => {
       event.preventDefault();
@@ -249,12 +323,14 @@ export function ModelCatalogView({ query, dimension, conversationId, onAskAgent,
       {browseQueries.map(([label, term]) => <Button key={term} type="button" variant="plain" className="om-button om-filter-pill"
         aria-pressed={query === term} onClick={() => search(term)}>{t(label)}</Button>)}
     </div>
-    <h3 className="om-model-shelf-title">{category ? t(category[0]) : query ? t('Results for “{query}”', { query }) : is2d ? t('Featured assets') : t('Featured models')}</h3>
+    <h3 className="om-model-shelf-title">{category ? t(category[0]) : query ? t('Results for “{query}”', { query }) : dimension === 'texture' ? t('Featured textures') : dimension === 'audio' ? t('Featured audio') : is2d ? t('Featured assets') : t('Featured models')}</h3>
     <span className="sr-only" role="status">{(results === 'loading' || more === 'loading') && t('Loading…')}</span>
     {results === 'failed' ? <div role="status">{t('Could not load assets')} <Button type="button" variant="ghost" onClick={() => setAttempt(value => value + 1)}>{t('Retry')}</Button></div>
       : Array.isArray(results) && !results.length && more === 'end' ? <p role="status">{t('No assets found')}</p>
       : <ul ref={grid} className="om-model-grid" data-discovery={!query || undefined} aria-busy={results === 'loading' || more === 'loading'}>{Array.isArray(results) && results.map(model => <li key={model.id}>
-        <ModelThumbnail key={model.thumbnailUrl} model={model} preview={is2d} />
+        <ModelThumbnail key={model.thumbnailUrl} model={model} preview={is2d || dimension === 'texture' || model.provider === 'opengame-kits'}
+          audioPlaying={playingAudioId === model.id}
+          onToggleAudio={model.audioPreviewUrl ? () => toggleAudio(model) : undefined} />
         <div className="om-model-details">
         <strong>{model.title}</strong>
         <div className="om-model-credit">
@@ -263,11 +339,11 @@ export function ModelCatalogView({ query, dimension, conversationId, onAskAgent,
           {' · '}{model.license || t('License not specified')}
         </div>
         <div className="om-model-actions">
-          {model.downloadable && <Button type="button" size="sm" variant="ghost" loading={adding === model.id} disabled={adding !== null} onClick={() => void add(model.id)}>{t('Add to workspace')}</Button>}
+          {model.downloadable && <Button type="button" size="sm" variant="ghost" loading={adding === model.id} disabled={adding !== null} onClick={() => void add(model)}>{t('Add to workspace')}</Button>}
           {(!model.downloadable || failedImports.has(model.id)) && <Button type="button" variant="ghost" size="sm" disabled={!conversationId || !onAskAgent}
             onClick={() => {
-              if (conversationId) onAskAgent?.(conversationId, catalogDownloadPrompt({ ...model, sourceUrl: officialPage(model)?.href }, { dimension, conversationId, locale }));
-            }}>{t('Ask Agent to download')}</Button>}
+              if (conversationId) onAskAgent?.(conversationId, catalogDownloadPrompt({ ...model, sourceUrl: officialPage(model) ? model.sourceUrl : undefined }, { dimension, conversationId, locale }));
+            }}>{t('Use in chat')}</Button>}
         </div>
         </div>
       </li>)}<CatalogPlaceholders count={results === 'loading' ? 6 : appendCount} /></ul>}

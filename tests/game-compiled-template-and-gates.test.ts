@@ -573,11 +573,30 @@ function draw() {
 draw();
 addEventListener('keydown', e => { if (e.key === 'd' || e.key === 'D') { px += 2; draw(); } });
 window.__omGame = { getState: () => ({ selfId: 'p1', phase: 'playing', players: { p1: { connected: true, x: px, z: 0 } } }) };
+const selfTests = new URLSearchParams(location.search).get('selfTests');
+if (selfTests !== 'missing') {
+  window.__omGame.runSelfTests = () => ({ movement: { pass: selfTests !== 'failing', detail: 'Update the movement rule.' } });
+}
 </script></body></html>`,
       },
-    ]);
+    ], { requireSelfTests: true });
+
+    for (const [selfTests, message] of [
+      ['missing', /Define window\.__omGame\.runSelfTests/],
+      ['failing', /selfTest:movement.*Update the movement rule/],
+    ] as const) {
+      await assert.rejects(service.playtest(game.id, {
+        durationMs: 0,
+        scripts: [],
+        movementThreshold: 0,
+        query: { selfTests },
+        requireSelfTests: true,
+      }), { code: 'GAME_SELF_TEST_FAILED', message });
+      await assert.rejects(service.status(game.id, 'ready'), { code: 'GAME_SELF_TEST_FAILED' });
+    }
 
     const result = await service.playtest(game.id, {
+      requireSelfTests: true,
       clients: 1,
       durationMs: 250,
       scripts: [
@@ -588,6 +607,8 @@ window.__omGame = { getState: () => ({ selfId: 'p1', phase: 'playing', players: 
       ],
     });
     const client = result.clients[0];
+    assert.equal(client.assertions.find(check => check.name === 'selfTest:movement')?.passed, true);
+    await service.status(game.id, 'ready');
     const diagDir = service.playtestDiagnosticsDir(game.id);
     const gameDir = path.join(workspace, 'games', game.id);
 

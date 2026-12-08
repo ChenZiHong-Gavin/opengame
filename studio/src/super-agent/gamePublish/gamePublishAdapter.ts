@@ -13,6 +13,7 @@
  *  - itch.io `butler push`, Telegram bot creation, review-status callbacks.
  */
 import { webPublishClient, webPublishErrorKind } from '../../components/webPublishClient';
+import { flushPendingRemixSaves, hasPendingRemixSaves } from '../../motion/game/gameSkins';
 
 export interface GamePublishLinkTarget {
   /** Game ID used by the toolbar Share button. */
@@ -32,6 +33,9 @@ export async function publishGameLink(
   target: GamePublishLinkTarget,
   deployMode: 'publish' | 'resume' = 'publish',
 ): Promise<{ url: string; updated: boolean }> {
+  if (hasPendingRemixSaves(target.targetId)) {
+    await flushPendingRemixSaves(target.targetId);
+  }
   const published = await webPublishClient.publish('game', target.targetId, {
     filePath: target.filePath,
     embedUrl: target.embedUrl,

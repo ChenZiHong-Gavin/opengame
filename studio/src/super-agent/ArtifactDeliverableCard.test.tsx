@@ -215,6 +215,21 @@ describe('ArtifactDeliverableCard', () => {
     }
   });
 
+  it('labels an open Motion project as editable and shows the active action without an icon', () => {
+    const project: SuperAgentArtifact = {
+      id: 'motion:reel', kind: 'motion-project', title: 'Product Reel', projectId: 'reel',
+      createdAt: 1, updatedAt: 2,
+    };
+    const { container, root } = renderCard(project, { isActiveInViewer: true });
+    const action = container.querySelector('.om-sa-deliverable-btn[data-primary]');
+    expect(container.textContent).toContain('Editable project');
+    expect(action?.textContent).toBe('Editable project open');
+    expect(action?.hasAttribute('data-viewer-active')).toBe(true);
+    expect(action?.querySelector('svg')).toBeNull();
+    act(() => root.unmount());
+    container.remove();
+  });
+
   it('strips internal routing prefixes from model subtitles, frames portrait covers, and reflects active Viewer state', async () => {
     let allowManualError = false;
     const imgErrorSpy = vi.spyOn(HTMLImageElement.prototype, 'dispatchEvent').mockImplementation(function (this: HTMLImageElement, ev: Event) {
@@ -386,15 +401,13 @@ describe('ArtifactDeliverableCard', () => {
     expect(playSpy).toHaveBeenCalledTimes(1);
     expect(onOpenArtifactId).not.toHaveBeenCalled();
 
-    // Image card opens lightbox with cleaned model subtitle without invoking onOpenArtifactId
+    // The image card uses its cleaned model tooltip and opens the Viewer.
     const imgMain = container.querySelector<HTMLButtonElement>('.om-sa-visual-card[data-kind="asset-image"] .om-sa-visual-card-trigger')!;
     expect(imgMain.title).toContain('GPT Image 2');
     await act(async () => imgMain.click());
     await flush();
-    expect(document.querySelector('.om-sa-lightbox-popup')).toBeTruthy();
-    expect(document.querySelector('.om-sa-lightbox-sub')?.textContent).toContain('GPT Image 2');
-    expect(document.querySelector<HTMLImageElement>('.om-sa-lightbox-img')?.src).toContain('/motion-api/assets/bg-1/versions/v-1/media');
-    expect(onOpenArtifactId).not.toHaveBeenCalled();
+    expect(document.querySelector('.om-sa-lightbox-popup')).toBeNull();
+    expect(onOpenArtifactId).toHaveBeenCalledExactlyOnceWith(imgArtifact.id);
 
     act(() => root.unmount());
     expect(pauseSpy).toHaveBeenCalled();

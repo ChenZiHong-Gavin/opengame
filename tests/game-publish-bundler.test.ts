@@ -649,3 +649,180 @@ test('2D game cloud bundle compresses transparent RGBA PNG sprites to WebP witho
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test('game publish bundler es2017 mode bundles ESM/importmap to classic ES2017, externalizes inline scripts, injects polyfill, skips VFS and social meta, and isolates cache key', async () => {
+  clearPublishBundleCache();
+  const root = await mkdtemp(path.join(os.tmpdir(), 'om-bundler-es2017-'));
+  try {
+    const dataDir = path.join(root, 'data');
+    const gameDir = path.join(root, 'game');
+    await mkdir(path.join(gameDir, 'vendor'), { recursive: true });
+    await mkdir(path.join(gameDir, 'levels'), { recursive: true });
+
+    await writeFile(path.join(gameDir, 'vendor', 'engine.js'), 'export const greet = (cfg) => cfg?.label ?? "ok";\n');
+    await writeFile(
+      path.join(gameDir, 'main.js'),
+      [
+        'import { greet } from "engine";',
+        'const merged = { ...{ a: 1 }, label: greet({ label: "xhs" }) };',
+        'try { window.__xhsResult = merged.label; } catch { window.__xhsResult = "err"; }',
+      ].join('\n'),
+    );
+    await writeFile(
+      path.join(gameDir, 'extra.js'),
+      'window.__xhsExtra = (o) => o?.nested ?? 42;\n',
+    );
+    // Add 45 JSON files (> VFS threshold 40) to verify VFS stays disabled in es2017 mode.
+    for (let i = 1; i <= 45; i += 1) {
+      await writeFile(path.join(gameDir, 'levels', `l${i}.json`), JSON.stringify({ id: i }));
+    }
+    await writeFile(
+      path.join(gameDir, 'index.html'),
+      [
+        '<!doctype html>',
+        '<html><head><meta charset="utf-8">',
+        '<script type="importmap">{"imports":{"engine":"./vendor/engine.js"}}</script>',
+        '</head><body>',
+        '<script>window.__inlineVal = ({ a: 1 })?.a ?? 0;</script>',
+        '<script src="./extra.js"></script>',
+        '<script type="module" src="./main.js"></script>',
+        '</body></html>',
+      ].join('\n'),
+    );
+
+    const defaultBundle = await buildPublishBundle({
+      dataDirectory: dataDir,
+      kind: 'game',
+      targetId: 'xhs-es2017-game',
+      sourcePath: gameDir,
+      entryPath: 'index.html',
+    });
+    assert.ok(defaultBundle.files.some(f => f.file === '_om_packs/vfs.js'), 'default bundle should use VFS above 40 files');
+
+    const es2017Bundle = await buildPublishBundle({
+      dataDirectory: dataDir,
+      kind: 'game',
+      targetId: 'xhs-es2017-game',
+      sourcePath: gameDir,
+      entryPath: 'index.html',
+      bundleMode: 'es2017',
+    });
+
+    const fileMap = new Map(es2017Bundle.files.map(f => [f.file, f.data.toString('utf8')]));
+    assert.ok(!es2017Bundle.files.some(f => f.file.startsWith('_om_packs/') || f.file.endsWith('.ompack')), 'es2017 mode must disable VFS');
+    assert.ok(fileMap.has('_om_es2017_polyfill.js'), 'es2017 mode must inject polyfill');
+    assert.ok(fileMap.has('script-1.js'), 'es2017 mode must externalize classic inline script');
+
+    const html = fileMap.get('index.html')!;
+    assert.ok(html.includes('src="./_om_es2017_polyfill.js"'));
+    assert.ok(html.includes('src="./script-1.js"'));
+    assert.doesNotMatch(html, /type\s*=\s*["']module["']/i);
+    assert.doesNotMatch(html, /type\s*=\s*["']importmap["']/i);
+    assert.doesNotMatch(html, /property\s*=\s*["']og:image["']/i, 'es2017 mode must omit remote og:image meta');
+
+    const { parse } = await import('acorn');
+    for (const [file, code] of fileMap.entries()) {
+      if (!file.endsWith('.js')) continue;
+      assert.doesNotThrow(
+        () => parse(code, { ecmaVersion: 2017, sourceType: 'script' }),
+        `expected classic ES2017 script for ${file}`,
+      );
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('game publish bundler es2017 mode preserves importmap when zero module scripts were converted', async () => {
+  clearPublishBundleCache();
+  const root = await mkdtemp(path.join(os.tmpdir(), 'om-bundler-es2017-keep-im-'));
+  try {
+    const dataDir = path.join(root, 'data');
+    const gameDir = path.join(root, 'game');
+    await mkdir(gameDir, { recursive: true });
+    await writeFile(
+      path.join(gameDir, 'index.html'),
+      [
+        '<!doctype html><html><head>',
+        '<script type="importmap">{"imports":{"unused":"./unused.js"}}</script>',
+        '</head><body><script src="./app.js"></script></body></html>',
+      ].join('\n'),
+    );
+    await writeFile(path.join(gameDir, 'app.js'), 'window.ready = true;\n');
+
+    const bundle = await buildPublishBundle({
+      dataDirectory: dataDir,
+      kind: 'game',
+      targetId: 'xhs-keep-importmap',
+      sourcePath: gameDir,
+      entryPath: 'index.html',
+      bundleMode: 'es2017',
+    });
+    const html = bundle.files.find(f => f.file === 'index.html')!.data.toString('utf8');
+    assert.match(html, /type\s*=\s*["']importmap["']/i, 'importmap must remain intact when no module script was converted');
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('game publish bundler es2017 mode preserves non-local URLs in new URL(..., import.meta.url) without mangling while rewriting existing local assets', async () => {
+  clearPublishBundleCache();
+  const root = await mkdtemp(path.join(os.tmpdir(), 'om-bundler-es2017-import-meta-'));
+  try {
+    const dataDir = path.join(root, 'data');
+    const gameDir = path.join(root, 'game');
+    await mkdir(path.join(gameDir, 'src'), { recursive: true });
+
+    await writeFile(path.join(gameDir, 'src', 'sprite.png'), TINY_PNG_BYTES);
+    await writeFile(
+      path.join(gameDir, 'src', 'app.js'),
+      [
+        'window.__URLS = {',
+        '  local: new URL("./sprite.png?v=1", import.meta.url).href,',
+        '  https: new URL("https://cdn.example.com/x.png", import.meta.url).href,',
+        '  data: new URL("data:text/plain,hi", import.meta.url).href,',
+        '  protoRel: new URL("//cdn.example.com/x.png", import.meta.url).href,',
+        '};',
+      ].join('\n'),
+    );
+    await writeFile(
+      path.join(gameDir, 'index.html'),
+      '<!doctype html><html><head><meta charset="utf-8"></head><body><script type="module" src="./src/app.js"></script></body></html>',
+    );
+
+    const bundle = await buildPublishBundle({
+      dataDirectory: dataDir,
+      kind: 'game',
+      targetId: 'xhs-import-meta-urls',
+      sourcePath: gameDir,
+      entryPath: 'index.html',
+      bundleMode: 'es2017',
+    });
+
+    const appFile = bundle.files.find(f => f.file === 'src/app.js');
+    assert.ok(appFile, 'expected bundled src/app.js');
+    const code = appFile.data.toString('utf8');
+
+    // Non-local and special URLs must remain verbatim inside new URL(...), never mangled into ./src/https:/...
+    assert.ok(code.includes('"https://cdn.example.com/x.png"'), `expected verbatim https URL in ${code}`);
+    assert.ok(code.includes('"data:text/plain,hi"'), `expected verbatim data URL in ${code}`);
+    assert.ok(code.includes('"//cdn.example.com/x.png"'), `expected verbatim protocol-relative URL in ${code}`);
+    assert.doesNotMatch(code, /\.\/src\/(?:https?:|data:|cdn\.example\.com)/i, `must not mangle non-local URLs into local paths: ${code}`);
+    assert.doesNotMatch(code, /\bimport\.meta\b/, `must not leave raw import.meta in classic output: ${code}`);
+
+    // Existing local asset next to the module is still rewritten cleanly relative to the entry root.
+    assert.ok(code.includes('"./src/sprite.png?v=1"'), `expected local asset rewrite in ${code}`);
+
+    // Output must parse as valid ES2017 classic JS.
+    const { parse } = await import('acorn');
+    for (const file of bundle.files) {
+      if (!file.file.endsWith('.js')) continue;
+      assert.doesNotThrow(
+        () => parse(file.data.toString('utf8'), { ecmaVersion: 2017, sourceType: 'script' }),
+        `expected classic ES2017 script for ${file.file}`,
+      );
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});

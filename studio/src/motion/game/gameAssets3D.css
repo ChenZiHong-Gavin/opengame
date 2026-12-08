@@ -1,0 +1,18 @@
+/* Game Studio — 3D assets tab: category chips over a grid of the built-in 3D props */
+.om-game-assets { display: flex; flex-direction: column; gap: 14px; }
+.om-game-assets-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.om-game-assets-bar > .om-muted { flex-shrink: 0; }
+.om-game-assets-bar > .om-muted { font-size: 12px; }
+.om-game-assets-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.om-game-assets-chip { padding: 4px 12px; border-radius: 999px; font-size: 13px; color: var(--motion-muted); border: 1px solid var(--motion-border-subtle); }
+.om-game-assets-chip:hover { background: var(--motion-hover); }
+.om-game-assets-chip[aria-pressed='true'] { color: var(--motion-strong); background: var(--motion-hover); border-color: var(--motion-border-strong); }
+.om-game-assets-grid { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 12px; }
+.om-game-assets-grid > li > span[aria-hidden] { display: block; aspect-ratio: 1; border-radius: 12px; }
+.om-game-asset { display: flex; flex-direction: column; gap: 8px; width: 100%; padding: 8px; border-radius: 14px; text-align: left; }
+.om-game-asset:hover { background: var(--motion-hover); }
+.om-game-asset img { width: 100%; aspect-ratio: 1; object-fit: contain; border-radius: 10px; background: var(--motion-inset); }
+.om-game-asset span { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.om-game-asset strong { font-size: 13px; font-weight: 500; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.om-game-asset small { font-size: 12px; }
+.om-game-assets-empty { display: flex; align-items: center; gap: 12px; padding: 24px 0; }

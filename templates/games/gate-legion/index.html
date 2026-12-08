@@ -186,7 +186,8 @@
   }, 100);
 })();
 </script><link rel="icon" href="data:,"><title>Gate Legion</title><style>/* Standalone authored game artwork; independent of Studio chrome. */
-*{box-sizing:border-box}html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#090f1c;touch-action:none}body{display:flex;align-items:center;justify-content:center}canvas{display:block;width:min(100vw,56.25vh);height:min(100vh,177.77778vw);width:min(100vw,56.25dvh);height:min(100dvh,177.77778vw);touch-action:none;user-select:none;image-rendering:pixelated}</style></head><body><canvas aria-label="Gate Legion"></canvas><script>
+*{box-sizing:border-box}html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#090f1c;touch-action:none}body{display:flex;align-items:center;justify-content:center}canvas{display:block;width:min(100vw,56.25vh);height:min(100vh,177.77778vw);width:min(100vw,56.25dvh);height:min(100dvh,177.77778vw);touch-action:none;user-select:none;image-rendering:pixelated}</style></head><body><canvas aria-label="Gate Legion"></canvas><script type="module">
+import { armyPoints, battleReady, battleWon, runSelfTests } from "./logic.js";
 const META = { "id": "gate-legion", "title": "Gate Legion", "zh": "草原军团", "hint": "左右拖动带领军团", "enHint": "Drag left and right to choose gates." };
 const canvas = document.querySelector('canvas'), c = canvas.getContext('2d');
 const zh = navigator.language.toLowerCase().startsWith('zh'), T = (a, b) => zh ? a : b;
@@ -255,7 +256,9 @@ canvas.addEventListener('pointermove', e => { if (e.pointerId !== activePointer)
 for (const event of ['pointerup', 'pointercancel', 'lostpointercapture'])
     canvas.addEventListener(event, e => { if (e.pointerId === activePointer)
         activePointer = null; });
-window.__omGame = { state: () => ({ phase, score, elapsed: Number(elapsed.toFixed(2)), muted, assetsReady: art.filter(im => im.complete && im.naturalWidth).length, ...snapshot() }), start, restart };
+const omPhase = () => phase === 'won' ? 'win' : phase === 'lost' ? 'loss' : phase;
+const omState = () => { const s = snapshot(); return { phase: omPhase(), running: phase === 'playing', tick: Math.round(elapsed * 60), score, elapsed: Number(elapsed.toFixed(2)), muted, assetsReady: art.filter(im => im.complete && im.naturalWidth).length, selfId: 'player-1', players: { 'player-1': { connected: true, x: px, z: Number((elapsed * 92).toFixed(2)) } }, ...s }; };
+window.__omGame = { getState: omState, state: omState, getStats: () => ({ tick: Math.round(elapsed * 60), score, phase: omPhase() }), start, restart, runSelfTests };
 function frame(ms) {
     const dt = document.hidden ? 0 : Math.min(.033, Math.max(0, (ms - last) / 1000 || 0));
     last = ms;
@@ -335,7 +338,7 @@ function update(dt) { if (!battle) {
             g.done = true;
             let old = army, op = g.ops[runnerX < 180 ? 0 : 1];
             army = apply(op, army);
-            score = army;
+            score = armyPoints(army);
             pop(op + ' → ' + army, runnerX, 430);
             impact(runnerX, 475);
             if (army < old)
@@ -346,7 +349,7 @@ function update(dt) { if (!battle) {
             }
         }
     }
-    if (gates.every(g => g.done) && gates.at(-1).y > 640) {
+    if (battleReady(gates.every(g => g.done), gates.at(-1).y)) {
         battle = true;
         originalArmy = army;
         pop(T('终点对撞！', 'FINAL CLASH!'));
@@ -363,11 +366,11 @@ else {
         burst(180, 380, '#ffd58b', 3);
     }
     if (!army || !enemies) {
-        score = Math.max(0, army);
-        end(army > enemies, T('终点余兵 ', 'Survivors ') + army + ' : ' + enemies);
+        score = armyPoints(army);
+        end(battleWon(army, enemies), T('终点余兵 ', 'Survivors ') + army + ' : ' + enemies);
     }
     if (battleClock > 8)
-        end(originalArmy > targetEnemy, T('军团战结束', 'Battle complete'));
+        end(battleWon(originalArmy, targetEnemy), T('军团战结束', 'Battle complete'));
 } }
 function squad(n, x, y, color) { const red = color === '#be4e54', size = n > 180 ? 12 : 17; for (let i = 0; i < n; i++) {
     const a = i * 2.399963, rad = Math.sqrt(i) * 3.1, xx = Math.max(49, Math.min(311, x + Math.cos(a) * rad)), yy = y + Math.sin(a) * rad * .58;

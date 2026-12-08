@@ -743,3 +743,45 @@
     animation: none;
   }
 }
+
+/* Mobile QR code card inside published share popover */
+.om-web-publish-qr-card {
+  display: flex;
+  align-items: center;
+  gap: var(--motion-space-12);
+  padding: var(--motion-space-10);
+  border-radius: var(--motion-radius-md);
+  background: var(--motion-inset);
+}
+
+.om-web-publish-qr-img {
+  flex: 0 0 76px;
+  width: 76px;
+  height: 76px;
+  border-radius: var(--motion-radius-sm);
+  background: var(--motion-panel);
+  padding: 2px;
+  box-sizing: border-box;
+  image-rendering: pixelated;
+  display: block;
+}
+
+.om-web-publish-qr-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.om-web-publish-qr-copy strong {
+  font-size: var(--motion-text-xs);
+  font-weight: 600;
+  color: var(--motion-text);
+  line-height: 1.3;
+}
+
+.om-web-publish-qr-copy span {
+  font-size: 11px;
+  color: var(--motion-muted);
+  line-height: 1.4;
+}

@@ -39,7 +39,7 @@ try {
     assert.equal(new Headers(init.headers).get('Authorization'), 'Bearer synthetic-private-control-key');
     if (url === 'https://amr-api.open-design.ai/api/v1/billing/summary') return Response.json({ membershipTier: 'pro', balanceUsd: '12.50' });
     if (url === 'https://amr-api.open-design.ai/api/v1/workspaces') return Response.json({ items: [] });
-    if (url === 'https://amr-api.open-design.ai/api/v1/media/models?include_audio=true&expand=schema') {
+    if (url === 'https://amr-api.open-design.ai/api/v1/media/models?include_audio=true') {
       return Response.json({
         models: [
           ...['image', 'video', 'audio'].map(kind => ({ model: `fixture-${kind}`, kind: kind === 'audio' ? 'audio_speech' : kind, enabled: true, capabilities: kind === 'image' ? { edits: true, max_input_images: 4 } : {} })),

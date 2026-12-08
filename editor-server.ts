@@ -88,8 +88,36 @@ async function compressPayload(raw: Buffer, encoding: 'br' | 'gzip'): Promise<Bu
   return await gzipAsync(raw, { level: 6 });
 }
 
+const IP_COUNTRY_HEADERS = ['cf-ipcountry', 'x-vercel-ip-country', 'cloudfront-viewer-country', 'x-country-code'] as const;
+const ISO_COUNTRY_CODE_RE = /^[A-Z]{2}$/;
+const IGNORED_IP_COUNTRIES = new Set(['XX', 'T1']);
+
+/** Extracts a 2-letter ISO country code forwarded by a cloud CDN/proxy, ignoring unknown/Tor sentinels. */
+export function detectRequestCountry(req?: IncomingMessage): string | undefined {
+  if (!req?.headers) return undefined;
+  for (const name of IP_COUNTRY_HEADERS) {
+    const raw = req.headers[name];
+    const value = Array.isArray(raw) ? raw[0] : raw;
+    const normalized = typeof value === 'string' ? value.trim().toUpperCase() : '';
+    if (ISO_COUNTRY_CODE_RE.test(normalized) && !IGNORED_IP_COUNTRIES.has(normalized)) {
+      return normalized;
+    }
+  }
+  return undefined;
+}
+
 export function injectRuntimeProduct(html: string, product: ProductId): string {
   const tag = `<script>window.__OM_SOURCE_PRODUCT__=${JSON.stringify(product)};</script>`;
+  if (/<head(?:\s[^>]*)?>/i.test(html)) {
+    return html.replace(/<head(?:\s[^>]*)?>/i, match => `${match}${tag}`);
+  }
+  return `${tag}${html}`;
+}
+
+export function injectRuntimeCountry(html: string, country: string): string {
+  const normalized = country.trim().toUpperCase();
+  if (!ISO_COUNTRY_CODE_RE.test(normalized) || IGNORED_IP_COUNTRIES.has(normalized)) return html;
+  const tag = `<script>window.__OM_IP_COUNTRY__=${JSON.stringify(normalized)};</script>`;
   if (/<head(?:\s[^>]*)?>/i.test(html)) {
     return html.replace(/<head(?:\s[^>]*)?>/i, match => `${match}${tag}`);
   }
@@ -126,13 +154,17 @@ export async function serveEditorFile(url: URL, res: ServerResponse, req?: Incom
 
     const isStudioIndex = relative === 'studio/build/index.html';
     const runtimeProduct = isStudioIndex ? currentProductId() : undefined;
-    const etag = `W/"${info.size.toString(16)}-${Math.trunc(info.mtimeMs).toString(16)}${runtimeProduct ? `-${runtimeProduct}` : ''}"`;
+    const requestCountry = isStudioIndex ? detectRequestCountry(req) : undefined;
+    const etag = `W/"${info.size.toString(16)}-${Math.trunc(info.mtimeMs).toString(16)}${runtimeProduct ? `-${runtimeProduct}` : ''}${requestCountry ? `-${requestCountry}` : ''}"`;
     const cacheControl = resolveCacheControl(url.pathname, designFile);
+    const varyHeader = isStudioIndex
+      ? 'Accept-Encoding, CF-IPCountry, X-Vercel-IP-Country, CloudFront-Viewer-Country, X-Country-Code'
+      : 'Accept-Encoding';
     const baseHeaders: Record<string, string | number> = {
       'Content-Type': type,
       'Cache-Control': cacheControl,
       ETag: etag,
-      Vary: 'Accept-Encoding',
+      Vary: varyHeader,
       ...(designFile && /\.(?:ttf|woff2?)$/.test(designFile) ? { 'Access-Control-Allow-Origin': '*' } : {}),
     };
 
@@ -142,7 +174,7 @@ export async function serveEditorFile(url: URL, res: ServerResponse, req?: Incom
       res.writeHead(304, {
         'Cache-Control': cacheControl,
         ETag: etag,
-        Vary: 'Accept-Encoding',
+        Vary: varyHeader,
       });
       res.end();
       return true;
@@ -150,8 +182,11 @@ export async function serveEditorFile(url: URL, res: ServerResponse, req?: Incom
 
     const loadPayload = async (): Promise<Buffer> => {
       const raw = await readFile(fullPath);
-      if (!runtimeProduct) return raw;
-      return Buffer.from(injectRuntimeProduct(raw.toString('utf8'), runtimeProduct), 'utf8');
+      if (!runtimeProduct && !requestCountry) return raw;
+      let html = raw.toString('utf8');
+      if (runtimeProduct) html = injectRuntimeProduct(html, runtimeProduct);
+      if (requestCountry) html = injectRuntimeCountry(html, requestCountry);
+      return Buffer.from(html, 'utf8');
     };
 
     const encoding =

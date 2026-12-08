@@ -96,11 +96,11 @@ test('Cloud image editing uploads every library reference and submits their asse
   await gateway.close();
 }));
 
-test('OpenDesign image guards: Seedream 5.5 takes one reference, GPT Image 2.6 forwards a transparent background, references over 2 MiB upload cleanly while >30 MiB are rejected', () => fixture(async store => {
+test('OpenDesign image guards: server max_input_images is honored on Seedream 5.5, GPT Image 2.6 forwards a transparent background, references over 2 MiB upload cleanly while >30 MiB are rejected', () => fixture(async store => {
   const added = [
     { model: 'gpt-image-2.6-sunburst', kind: 'image', capabilities: { edits: true, max_input_images: 16, quality: { values: ['low', 'medium', 'high'], default: 'low' } } },
-    // A catalogue that overstates the limit still meets the measured cap of one.
-    { model: 'seedream-5.5', kind: 'image', capabilities: { edits: true, max_input_images: 4 } },
+    // Explicit server max_input_images=1 is still enforced locally before submitting.
+    { model: 'seedream-5.5', kind: 'image', capabilities: { edits: true, max_input_images: 1 } },
   ];
   catalogue.push(...added);
   const gateway = gatewayFor(store); gateway.options.detect = async () => []; gateway.options.pollMs = 1;
@@ -595,7 +595,7 @@ test('Cloud discovery replaces legacy and removed rows, preserves unknown versus
   ];
   let reads = 0;
   gateway.options.fetcher = (async (url, init) => {
-    assert.equal(String(url), 'https://cloud.example/api/v1/media/models?include_audio=true&expand=schema');
+    assert.equal(String(url), 'https://cloud.example/api/v1/media/models?include_audio=true');
     assert.equal(new Headers(init?.headers).get('Authorization'), 'Bearer catalogue-fixture-key'); reads++;
     return Response.json({ models: rows });
   }) as Fetcher;
@@ -759,7 +759,7 @@ test('Cloud catalogue filters disabled models, refreshes automatically after TTL
   ];
   let reads = 0;
   gateway.options.fetcher = (async (url) => {
-    assert.match(String(url), /\/api\/v1\/media\/models\?include_audio=true&expand=schema$/);
+    assert.match(String(url), /\/api\/v1\/media\/models\?include_audio=true$/);
     reads++;
     return Response.json({ models: rows });
   }) as Fetcher;
@@ -980,7 +980,7 @@ test('Cloud catalogue cache auto-refreshes once when pre-upgrade cloud-catalog.j
   gateway.options.detect = async () => [];
   let fetches = 0;
   gateway.options.fetcher = (async (url) => {
-    assert.match(String(url), /\/api\/v1\/media\/models\?include_audio=true&expand=schema$/);
+    assert.match(String(url), /\/api\/v1\/media\/models\?include_audio=true$/);
     fetches++;
     return Response.json({
       models: [
@@ -1010,13 +1010,14 @@ test('Cloud catalogue cache auto-refreshes once when pre-upgrade cloud-catalog.j
   await gateway.listModels({ provider: 'opendesign', refresh: true });
   assert.equal(fetches, 1);
 
-  // Strip schemaVersion to simulate a pre-upgrade cache written before Phase 1 expand=schema migration.
+  // Strip schemaVersion to simulate a pre-upgrade cache written before retiring expand=schema.
   const catalogPath = path.join(gateway.root, 'cloud-catalog.json');
   const savedRaw = await readFile(catalogPath, 'utf8');
   assert.equal(savedRaw.includes('inputSchema'), false, 'cloud-catalog.json must not persist raw inputSchema blobs');
+  assert.equal(savedRaw.includes('schemaVoices'), false, 'cloud-catalog.json must not persist retired schemaVoices');
   assert.equal(savedRaw.includes('mars_bigtts'), false, 'cloud-catalog.json must not persist broken OPEND-6182 TTS 1.0 voices');
   const saved = JSON.parse(savedRaw);
-  assert.equal(saved.schemaVersion, 2);
+  assert.equal(saved.schemaVersion, 4);
   delete saved.schemaVersion;
   saved.fetchedAt = Date.now();
   await writeFile(catalogPath, JSON.stringify(saved), 'utf8');
@@ -1025,8 +1026,11 @@ test('Cloud catalogue cache auto-refreshes once when pre-upgrade cloud-catalog.j
   assert.equal(fetches, 2, 'stale schemaVersion cache must trigger one automatic refresh');
   const speech = listed.find(m => m.modelId === 'future-speech-v2');
   assert.equal(speech?.limits?.max_prompt_length, 2048);
-  assert.deepEqual(speech?.schemaVoices, ['v_live_1']);
-  assert.equal(speech?.generationOptions?.fields.find(f => f.key === 'voice')?.default, 'v_live_1');
+  const voiceField = speech?.generationOptions?.fields.find(f => f.key === 'voice');
+  assert.equal(voiceField?.kind, 'text');
+  assert.equal(voiceField?.required, true);
   assert.equal('inputSchema' in (speech ?? {}), false);
+  const byteplus = listed.find(m => m.modelId === 'byteplus-tts-2');
+  assert.equal(byteplus?.generationOptions?.fields.find(f => f.key === 'voice')?.default, 'zh_female_vv_uranus_bigtts');
   await gateway.close();
 }));

@@ -1,4 +1,5 @@
 import { templateEntries } from '../shared/template-attribution.ts';
+import { isGameAssetCatalogKind } from '../shared/registries/types.ts';
 import { uuid } from './core.ts';
 import {
   actionSets,
@@ -241,7 +242,7 @@ export function resolveKernelToolStudioId(tool: string, input: unknown, result?:
     return undefined;
   }
   if (tool === 'opendesign_catalog') {
-    if (args.kind === 'models_2d' || args.kind === 'models_3d') return 'media';
+    if (isGameAssetCatalogKind(args.kind)) return 'media';
     if (args.kind === 'design_systems') return 'design';
     if (args.kind === 'community') return 'game';
     if (args.kind === 'workflows' && typeof args.id === 'string') {
@@ -322,7 +323,7 @@ export function resolveCanonicalMcpToolName(rawTool: string, input: unknown, res
     case 'opendesign_catalog': {
       if (kind === 'design_systems') return 'motion_design_catalog';
       if (kind === 'community') return 'motion_game_community';
-      if (kind === 'models_2d' || kind === 'models_3d') return 'motion_asset_manage';
+      if (isGameAssetCatalogKind(kind)) return 'motion_asset_manage';
       if (kind === 'templates') {
         if (studio === 'design') return 'motion_design_catalog';
         if (action === 'get') return 'motion_get_template';
@@ -567,12 +568,54 @@ function isTerminatedTransportText(lower: string): boolean {
   return trimmed === 'terminated' || /\b(?:stream|connection|socket)\s+terminated\b/.test(trimmed);
 }
 
+function isConnectTimeoutError(error: unknown): boolean {
+  let cur: unknown = error;
+  for (let depth = 0; depth < 4 && cur && typeof cur === 'object'; depth++) {
+    const rec = cur as { name?: unknown; code?: unknown; message?: unknown; cause?: unknown };
+    if (rec.code === 'UND_ERR_CONNECT_TIMEOUT' || rec.name === 'ConnectTimeoutError') return true;
+    if (typeof rec.message === 'string' && rec.message.toLowerCase().includes('connect timeout')) return true;
+    cur = rec.cause;
+  }
+  return typeof error === 'string' && error.toLowerCase().includes('connect timeout');
+}
+
+function isLowLevelNetworkError(
+  error: unknown,
+  lower: string,
+  causeKind: ReturnType<typeof inspectWrappedCause>,
+): boolean {
+  if (causeKind === 'network') return true;
+  const localCode = error && typeof error === 'object' && 'code' in error && typeof (error as { code?: unknown }).code === 'string'
+    ? (error as { code: string }).code
+    : '';
+  if (/^(?:ECONNRESET|ECONNREFUSED|ECONNABORTED|ETIMEDOUT|EPIPE|ENOTFOUND|EAI_AGAIN|ENETUNREACH|EHOSTUNREACH|ERR_TLS_|ERR_SSL_|UND_ERR_(?:CONNECT_TIMEOUT|HEADERS_TIMEOUT|BODY_TIMEOUT|SOCKET|CLOSED|DESTROYED))/.test(localCode)) {
+    return true;
+  }
+  return lower.includes('fetch failed')
+    || isTerminatedTransportText(lower)
+    || lower.includes('premature close')
+    || lower.includes('other side closed')
+    || lower.includes('econnreset')
+    || lower.includes('etimedout')
+    || lower.includes('enotfound')
+    || lower.includes('econnrefused')
+    || lower.includes('eai_again')
+    || lower.includes('socket hang up')
+    || lower.includes('public dns')
+    || lower.includes('check your connection');
+}
+
 function inspectWrappedCause(error: unknown): 'timeout' | 'worker_interrupted' | 'provider_unavailable' | 'local_storage' | 'network' | undefined {
   let cur: unknown = error && typeof error === 'object' && 'cause' in error ? (error as { cause?: unknown }).cause : undefined;
   for (let depth = 0; depth < 3 && cur && typeof cur === 'object'; depth++) {
     const rec = cur as { name?: unknown; code?: unknown; killed?: unknown; signal?: unknown; message?: unknown; cause?: unknown };
     const code = typeof rec.code === 'string' ? rec.code : '';
     const msg = typeof rec.message === 'string' ? rec.message.toLowerCase() : '';
+    if (
+      code === 'UND_ERR_CONNECT_TIMEOUT'
+      || rec.name === 'ConnectTimeoutError'
+      || msg.includes('connect timeout')
+    ) return 'network';
     if (
       rec.name === 'TimeoutError'
       || code === 'ETIMEDOUT'
@@ -697,6 +740,15 @@ export function mediaGenerationError(error: unknown, phase?: string): MediaGener
   if (lower.startsWith('save_not_available:')) return 'SAVE_UNAVAILABLE';
   if (lower.includes('asset_media_runtime_not_ready') || lower.includes('native_runtime_not_ready')) return 'NATIVE_RUNTIME_MISSING';
   if (upstreamCode === 'codex_network_error') return 'NETWORK_ERROR';
+  // Circuit-open messages embed the triggering failure code (e.g. "(timeout)"),
+  // so check the explicit circuit-open signal before loose timeout text matching.
+  if (upstreamCode === 'codex_circuit_open' || lower.startsWith('codex_image_circuit_open:')) {
+    return 'PROVIDER_UNAVAILABLE';
+  }
+  // TCP/TLS connect timeouts (before any HTTP exchange) are local/proxy network errors, not server/generation timeouts.
+  if (status === undefined && !upstreamCode && isConnectTimeoutError(error)) {
+    return 'NETWORK_ERROR';
+  }
   // Timeouts (local deadline, subprocess kill timeout, or remote timeout/expiry) take precedence over generic phase buckets.
   if (
     upstreamCode === 'timeout'
@@ -729,6 +781,9 @@ export function mediaGenerationError(error: unknown, phase?: string): MediaGener
   if (phase === 'uploading' && (source === 'storage' || lower.includes('reference upload storage') || lower.includes('reference image put failed'))) return 'UPLOAD_FAILED';
   if (phase === 'downloading' || source === 'download') {
     if (status === 401 && upstreamCode === 'unauthorized') return 'AUTH_REJECTED';
+    if (status === undefined && !upstreamCode && isLowLevelNetworkError(error, lower, causeKind)) {
+      return 'NETWORK_ERROR';
+    }
     return 'DOWNLOAD_FAILED';
   }
   if (
@@ -769,8 +824,6 @@ export function mediaGenerationError(error: unknown, phase?: string): MediaGener
     || upstreamCode === 'codex_forbidden'
     || upstreamCode === 'codex_tool_unsupported'
     || upstreamCode === 'codex_sandbox_error'
-    || upstreamCode === 'codex_circuit_open'
-    || lower.startsWith('codex_image_circuit_open:')
     || extractInvalidReason(error) === 'model_unavailable'
   ) return 'PROVIDER_UNAVAILABLE';
   if (upstreamCode === 'unauthorized' || upstreamCode === 'codex_proxy_auth_required' || upstreamCode === 'codex_auth_required' || status === 401) return 'AUTH_REJECTED';

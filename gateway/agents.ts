@@ -460,8 +460,11 @@ export async function generateCodexImage(
     signal.throwIfAborted();
     if (timedOut) {
       throw withErrorMeta(
-        new Error(codexImageFailure(failure || finalMessage, 'Codex image generation timed out; no automatic retry was made')),
-        { upstreamCode: 'timeout', errorSource: 'local' },
+        Object.assign(
+          new Error('Codex image generation timed out; no automatic retry was made'),
+          { code: 'GENERATION_TIMED_OUT' as const },
+        ),
+        { upstreamCode: 'timeout', errorSource: 'local', retryable: false },
       );
     }
     if (exitCode !== 0) {

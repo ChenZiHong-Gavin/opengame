@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { lstat, mkdir, readFile, readdir, writeFile, mkdtemp, rename, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { isMain } from '../shared/entry.ts';
-import { gameBundleUrl, maxGameBundleBytes, type GameBundle } from '../shared/hosted-game-templates.ts';
+import { gameBundleUrl, maxGameBundleBytes, resolveGameBundleUrl, type GameBundle } from '../shared/hosted-game-templates.ts';
 import { readProjectZip } from '../shared/project-zip.ts';
 import { downloadVerifiedBytes, mediaDigest } from '../shared/repository-media.ts';
 import { zip } from './zip.mjs';
@@ -35,9 +35,24 @@ async function tree(dir: string, prefix = '', files = new Map<string, Buffer>())
   return files;
 }
 
-async function baseFiles(id: string, lock: GameBundle) {
+async function baseFiles(id: string, lock: GameBundle, root: string) {
   assert(/^[a-f0-9]{64}$/.test(lock.sha256), 'Invalid source digest');
   assert(Number.isSafeInteger(lock.bytes) && lock.bytes > 0 && lock.bytes <= maxGameBundleBytes);
+  if (lock.format === 'html') {
+    const htmlBytes = await downloadVerifiedBytes(resolveGameBundleUrl(lock), { ...lock, credentials: 'omit' });
+    const cardBytes = await readFile(path.join(root, id, 'game.json'));
+    const card = JSON.parse(cardBytes.toString('utf8'));
+    assert.equal(card?.id, id);
+    const files = new Map<string, Buffer>([
+      ['game.json', cardBytes],
+      ['index.html', htmlBytes],
+    ]);
+    if (isLocalCoverPath(card.cover)) {
+      assertSafeRelativeCover(card.cover);
+      files.set(card.cover, await readFile(path.join(root, id, card.cover)));
+    }
+    return files;
+  }
   const files = readProjectZip(await downloadVerifiedBytes(gameBundleUrl(lock.sha256), lock));
   assert.equal(JSON.parse(files.get('game.json')!.toString()).id, id);
   return files;
@@ -68,7 +83,7 @@ export async function editedBundle(root: string, id: string): Promise<Buffer | u
   const dir = path.join(root, '..', 'game-edits', id);
   const edits: Edits | undefined = await optionalJson(path.join(dir, 'edits.json'));
   if (!edits) return;
-  const files = await baseFiles(id, edits.base);
+  const files = await baseFiles(id, edits.base, root);
   for (const name of edits.removed) assert(files.delete(name), 'Missing base file: ' + name);
   const changes = await tree(path.join(dir, 'files')).catch(error => {
     if (error.code !== 'ENOENT') throw error;
@@ -108,7 +123,7 @@ export async function edit(command: string, id: string, workspace: string, templ
     try {
       const bytes = await editedBundle(root, id);
       if (bytes) assert.equal(mediaDigest(bytes), lock.sha256);
-      const files = bytes ? readProjectZip(bytes) : await baseFiles(id, lock);
+      const files = bytes ? readProjectZip(bytes) : await baseFiles(id, lock, root);
       // Catalog copy and artwork in Git may be newer than the original hosted ZIP.
       const card = JSON.parse(await readFile(path.join(root, id, 'game.json'), 'utf8'));
       files.set('game.json', await readFile(path.join(root, id, 'game.json')));
@@ -125,7 +140,7 @@ export async function edit(command: string, id: string, workspace: string, templ
   const sessionFile = path.join(dest, '.opengame-edit.json');
   const session = await optionalJson(sessionFile);
   assert(session?.id === id && session.sha256 === lock.sha256, 'Source pin changed; reopen and reapply the edit');
-  const original = await baseFiles(id, base);
+  const original = await baseFiles(id, base, root);
   const current = await tree(dest);
   const bytes = archive(id, current);
   const card = JSON.parse(current.get('game.json')!.toString());

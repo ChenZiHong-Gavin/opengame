@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { dispatchGameTool } from '../game-projects.ts';
@@ -9,9 +9,10 @@ import { mcpRegistry, rpc } from '../mcp.ts';
 import { WorkspaceStore } from '../workspace.ts';
 import { gameTools } from '../shared/game-tools.ts';
 import { normalizeToolInput, validateInput } from '../shared/phase1-tools.ts';
-import { gameGenres } from '../shared/game-contract.ts';
+import { gameGenres, isListedGameTemplate } from '../shared/game-contract.ts';
 import {
-  GAME_TAG_ID_PATTERN, gameGenreTag, gameMechanicTag, gamePublishPlatformTag, gameTagDimensions, gameTags, gameTrendRegionTags, normalizeGameTags,
+  GAME_TAG_EXTRA_LOCALES, GAME_TAG_ID_PATTERN, gameBadge, gameBadges, gameGenreTag, gameMechanicTag, gamePublishPlatformTag,
+  gameTagDimensions, gameTagLabel, gameTags, gameTrendRegionTags, isGameBadgeId, isGameTagId, normalizeGameBadges, normalizeGameTags,
 } from '../shared/game-tags.ts';
 import {
   COMMUNITY_FEED_NOTICE, COMMUNITY_FEED_TYPES, CommunityFeedQueryError, communityGamePlatformLabels, communityHotPosts, communityHotTopics,
@@ -104,6 +105,9 @@ test('community search filters, pages and ranks with the Community tab logic', (
   assert.deepEqual(searchCommunityFeed({ query: 'merge steam' }, items).items, []);
   const pointed = [...items, item({ id: 'd', keyPoints: { en: ['Rewarded ads paid for the servers'], 'zh-CN': ['激励视频广告覆盖了服务器成本'] } })];
   assert.deepEqual(searchCommunityFeed({ query: '服务器' }, pointed).items.map(post => [post.id, post.keyPoints?.en[0]]), [['d', 'Rewarded ads paid for the servers']]);
+  const malformedKeyPoints = [item({ id: 'bad-kp', title: { en: 'Safe title', 'zh-CN': '安全标题' }, keyPoints: { en: 123 as any, 'zh-CN': ['ok'] } })];
+  const safeResult = searchCommunityFeed({ query: 'safe' }, malformedKeyPoints);
+  assert.deepEqual(safeResult.items.map(post => [post.id, post.keyPoints]), [['bad-kp', null]]);
 
   const page = searchCommunityFeed({ limit: 2 }, items);
   assert.deepEqual([page.total, page.items.length, page.nextOffset], [3, 2, 2]);
@@ -127,7 +131,15 @@ test('community search filters, pages and ranks with the Community tab logic', (
   }
 });
 
-test('openmotion_game_community is a read-only tool that serves the shipped feed', async () => {
+test('openmotion_game_community is a read-only tool that serves the shipped feed', async t => {
+  const previousUrl = process.env.OPENGAME_COMMUNITY_FEED_URL;
+  const previousOffline = process.env.OPENGAME_FEEDS_OFFLINE;
+  delete process.env.OPENGAME_COMMUNITY_FEED_URL;
+  delete process.env.OPENGAME_FEEDS_OFFLINE;
+  t.after(() => {
+    if (previousUrl === undefined) delete process.env.OPENGAME_COMMUNITY_FEED_URL; else process.env.OPENGAME_COMMUNITY_FEED_URL = previousUrl;
+    if (previousOffline === undefined) delete process.env.OPENGAME_FEEDS_OFFLINE; else process.env.OPENGAME_FEEDS_OFFLINE = previousOffline;
+  });
   assert.deepEqual(tool.annotations, { readOnlyHint: true, openWorldHint: false });
   for (const promise of ['sourceUrl', 'selfReported', 'never a promise of earnings', 'original art, names and levels', 'never opens a source page']) assert.ok(tool.description.includes(promise), promise);
   validateInput(tool.inputSchema, normalizeToolInput(tool.inputSchema, {}));
@@ -186,8 +198,13 @@ test('openmotion_game_community is a read-only tool that serves the shipped feed
 
 test('openmotion_game_community reads through the server loader, so a configured remote feed reaches the Agent', async t => {
   const previous = process.env.OPENGAME_COMMUNITY_FEED_URL;
+  const previousOffline = process.env.OPENGAME_FEEDS_OFFLINE;
+  delete process.env.OPENGAME_FEEDS_OFFLINE;
   process.env.OPENGAME_COMMUNITY_FEED_URL = 'https://community.invalid/mcp-feed.json';
-  t.after(() => { if (previous === undefined) delete process.env.OPENGAME_COMMUNITY_FEED_URL; else process.env.OPENGAME_COMMUNITY_FEED_URL = previous; });
+  t.after(() => {
+    if (previous === undefined) delete process.env.OPENGAME_COMMUNITY_FEED_URL; else process.env.OPENGAME_COMMUNITY_FEED_URL = previous;
+    if (previousOffline === undefined) delete process.env.OPENGAME_FEEDS_OFFLINE; else process.env.OPENGAME_FEEDS_OFFLINE = previousOffline;
+  });
   let calls = 0;
   t.mock.method(globalThis, 'fetch', async (url: string) => {
     calls++;
@@ -205,4 +222,107 @@ test('openmotion_game_community reads through the server loader, so a configured
   const wechat = await dispatchGameTool('openmotion_game_community', { tags: ['platform-wechat'] }, tmpdir()) as any;
   assert.deepEqual(wechat.items.map((post: any) => post.id), ['remote-wechat']);
   assert.equal(calls, 1, 'the five-minute cache is shared with the Community routes');
+
+  process.env.OPENGAME_FEEDS_OFFLINE = '1';
+  const offline = await dispatchGameTool('openmotion_game_community', { limit: 1 }, tmpdir()) as any;
+  assert.equal(offline.dataSource.kind, 'bundled');
+  assert.equal(calls, 1);
+
+  delete process.env.OPENGAME_FEEDS_OFFLINE;
+  process.env.OPENGAME_COMMUNITY_FEED_URL = 'off';
+  const disabled = await dispatchGameTool('openmotion_game_community', { limit: 1 }, tmpdir()) as any;
+  assert.equal(disabled.dataSource.kind, 'bundled');
+  assert.equal(calls, 1);
+});
+
+test('the expanded tag table and editorial badges provide complete 11-locale labels without CJK leaks', () => {
+  const cjk = /[\u4e00-\u9fff]/;
+  assert.equal(gameTagDimensions.length, 10);
+  assert.equal(gameTags.length, 105);
+  assert.equal(gameBadges.length, 5);
+
+  for (const entry of [...gameTagDimensions, ...gameTags, ...gameBadges]) {
+    assert.ok(entry.en.trim() && entry['zh-CN'].trim(), entry.id);
+    assert.equal(gameTagLabel(entry, 'en'), entry.en);
+    assert.equal(gameTagLabel(entry, 'zh-CN'), entry['zh-CN']);
+    for (const locale of GAME_TAG_EXTRA_LOCALES) {
+      const label = entry.i18n?.[locale];
+      assert.ok(label && label.trim(), `${entry.id} missing ${locale} label`);
+      assert.equal(gameTagLabel(entry, locale), label);
+      if (locale !== 'ja') assert.ok(!cjk.test(label), `${entry.id} has unexpected CJK in ${locale}: ${label}`);
+    }
+  }
+
+  assert.equal(gameBadge('top-earning')?.en, 'Top Earning');
+  assert.equal(isGameBadgeId('ai-remake'), true);
+  assert.equal(isGameBadgeId('unknown'), false);
+  assert.deepEqual(normalizeGameBadges(['ai-remake', 'nope', 'hot', 'ai-remake']), ['hot', 'ai-remake']);
+});
+
+test('every listed repository game template carries valid structured tags, badges, and 11-locale metadata', async () => {
+  const cjk = /[\u4e00-\u9fff]/;
+  const hangul = /[\uac00-\ud7af\u1100-\u11ff\u3130-\u318f]/;
+  const styleToFormatTag: Record<string, string> = {
+    '3d': 'format-3d', pixel: 'format-pixel', voxel: 'format-voxel', anime: 'format-anime', minimal: 'format-2d', ascii: 'format-2d',
+  };
+  const visualFormatTags = new Set(['format-2d', 'format-3d', 'format-pixel', 'format-voxel', 'format-anime']);
+  const requiredI18n = ['zh-CN', ...GAME_TAG_EXTRA_LOCALES];
+  const templatesDir = new URL('../templates/games/', import.meta.url);
+  const entries = (await readdir(templatesDir, { withFileTypes: true }))
+    .filter(entry => entry.isDirectory())
+    .map(entry => entry.name)
+    .sort();
+
+  let checked = 0;
+  for (const id of entries) {
+    if (!isListedGameTemplate(id)) continue;
+    const card = JSON.parse(await readFile(new URL(`../templates/games/${id}/game.json`, import.meta.url), 'utf8'));
+    if (card.status !== 'published') continue;
+    checked++;
+
+    assert.ok(typeof card.genreId === 'string' && isGameTagId(`genre-${card.genreId}`), `${id}: invalid genreId ${card.genreId}`);
+    assert.ok(Array.isArray(card.tagIds) && card.tagIds.length > 0, `${id}: missing tagIds`);
+    assert.deepEqual(card.tagIds, normalizeGameTags(card.tagIds), `${id}: tagIds must be valid, unique, and in table order`);
+    const expectedFormatTag = styleToFormatTag[card.style];
+    if (expectedFormatTag) {
+      const actualVisualTags = card.tagIds.filter((tag: string) => visualFormatTags.has(tag));
+      assert.deepEqual(actualVisualTags, [expectedFormatTag], `${id}: style=${card.style} must map to ${expectedFormatTag}`);
+    }
+    assert.equal(
+      card.tagIds.includes('format-reskinnable'),
+      card.remix !== undefined,
+      `${id}: format-reskinnable must match remix skin availability`,
+    );
+    if (card.badges !== undefined) {
+      assert.ok(Array.isArray(card.badges) && card.badges.length > 0, `${id}: badges must be a non-empty array when present`);
+      assert.deepEqual(card.badges, normalizeGameBadges(card.badges), `${id}: badges must be valid, unique, and in table order`);
+    }
+
+    for (const field of ['title', 'description', 'controls'] as const) {
+      assert.ok(typeof card[field] === 'string' && card[field].trim(), `${id}: missing English ${field}`);
+      assert.ok(!cjk.test(card[field]), `${id}: unexpected CJK in English ${field}`);
+      assert.ok(!hangul.test(card[field]), `${id}: unexpected Hangul in English ${field}`);
+    }
+
+    for (const locale of requiredI18n) {
+      const loc = card.i18n?.[locale];
+      assert.ok(loc && typeof loc === 'object', `${id}: missing i18n.${locale}`);
+      for (const field of ['title', 'description', 'controls'] as const) {
+        assert.ok(typeof loc[field] === 'string' && loc[field].trim(), `${id}: missing i18n.${locale}.${field}`);
+        assert.ok(!loc[field].includes('\ufffd'), `${id}: corrupted replacement character in i18n.${locale}.${field}`);
+        if (locale !== 'zh-CN' && locale !== 'ja') {
+          assert.ok(!cjk.test(loc[field]), `${id}: unexpected CJK in i18n.${locale}.${field}`);
+        }
+        if (locale !== 'ko') {
+          assert.ok(!hangul.test(loc[field]), `${id}: unexpected Hangul in i18n.${locale}.${field}`);
+        }
+      }
+    }
+    assert.notEqual(
+      card.i18n.ja.title,
+      card.i18n['zh-CN'].title,
+      `${id}: i18n.ja.title must be localized in Japanese rather than copying zh-CN`,
+    );
+  }
+  assert.ok(checked >= 270, `expected at least 270 active templates, checked ${checked}`);
 });

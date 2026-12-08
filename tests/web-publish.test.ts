@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { parseHTMLContent, RUNTIME_BOOTSTRAP_ATTR } from '@hyperframes/core/compiler/html-document';
 import { designProjectsFor } from '../design-projects.ts';
 import { GameProjects, gameProjectsFor } from '../game-projects.ts';
 import { AccountRequestError, OpenDesignAccount, type OpenDesignWorkspaceInfo } from '../gateway/account.ts';
@@ -33,6 +34,42 @@ import { fixture } from './fixtures.ts';
 
 const TINY_PNG_BASE64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==';
 
+test('Motion share bundles compile mounted scenes into a playable, sandboxed preview', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'om-motion-share-test-'));
+  try {
+    const source = path.join(root, 'project');
+    await mkdir(path.join(source, 'scenes'), { recursive: true });
+    const entryPath = path.join(source, 'index.html');
+    const authored = `<!doctype html><html lang="zh-CN"><head><title>Tea &amp; Milk</title></head><body>
+      <main data-composition-id="main" data-width="640" data-height="360" data-duration="4">
+        <div class="clip" data-composition-id="shot" data-composition-src="scenes/shot.html" data-start="0" data-duration="4" data-track-index="0"></div>
+      </main></body></html>`;
+    await writeFile(entryPath, authored);
+    await writeFile(path.join(source, 'scenes', 'shot.html'), `<!doctype html><html><body>
+      <section data-composition-id="shot" data-width="640" data-height="360" data-duration="4">Tea poured here</section>
+      </body></html>`);
+    await writeFile(path.join(source, '.env'), 'LOCAL_ONLY_SHARE_TEST=true');
+
+    const options = { dataDirectory: root, kind: 'motion' as const, targetId: 'tea', sourcePath: source, entryPath: 'index.html' };
+    const bundle = await buildPublishBundle(options);
+    const entry = bundle.files.find(file => file.file === 'index.html')!.data.toString('utf8');
+    const document = parseHTMLContent(entry);
+    const player = document.querySelector('hyperframes-player[controls][sandbox-origin="opaque"]');
+    assert.ok(player);
+    assert.equal(document.title, 'Tea & Milk');
+    assert.equal(document.documentElement.lang, 'zh-CN');
+    const composition = parseHTMLContent(player.getAttribute('srcdoc') ?? '');
+    assert.match(composition.body.textContent ?? '', /Tea poured here/);
+    assert.ok(composition.querySelector(`script[${RUNTIME_BOOTSTRAP_ATTR}]:not([src])`));
+    assert.ok(!entry.includes('LOCAL_ONLY_SHARE_TEST'));
+    assert.ok(!bundle.files.some(file => file.file === '.env'));
+    assert.equal(await readFile(entryPath, 'utf8'), authored);
+    assert.equal((await buildPublishBundle(options)).contentFingerprint, bundle.contentFingerprint);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 function createMockWebPublishAccount() {
   const stagedFilesByPush: Array<{ root: string; metadata: Record<string, unknown> }> = [];
   const catalogByProject = new Map<string, { schemaVersion: 1; revision: number; files: Array<Record<string, unknown>> }>();
@@ -52,6 +89,7 @@ function createMockWebPublishAccount() {
   ];
 
   const client: WebPublishAccountClient = {
+    async readLocalSessionState() { return { signedIn: true, identity: 'web-publish-test' }; },
     async isSignedIn() {
       return true;
     },
@@ -875,9 +913,15 @@ test('OpenDesignAccount Vela JSON error envelope parsing and signed-out workspac
 });
 
 test('WebPublish retries a new link without interrupting the old one and allows status and unpublish after local project deletion', () => fixture(async store => {
-  const { webPublishOperation } = await import('../gateway/web-publish-ops.ts');
+  const { webPublishOperation: dispatch } = await import('../gateway/web-publish-ops.ts');
+  const { approvePublishCall } = await import('./publish-approval-fixture.ts');
+  const webPublishOperation: typeof dispatch = (store, args, origin, service) =>
+    args?.command === 'publish' || args?.command === 'unpublish'
+      ? approvePublishCall(input => dispatch(store, input, origin, service), args, store.directory, 'web-publish-test')
+      : dispatch(store, args, origin, service);
   const { designProjectsFor } = await import('../design-projects.ts');
   const { client } = createMockWebPublishAccount();
+  const { localPublishApprovals } = await import('../gateway/publish-approval.ts');
   const calls: Array<{ args: string[]; workspaceId?: string }> = [];
   const origRun = client.runWithEnv.bind(client);
   let failSharePublish = false;
@@ -927,6 +971,12 @@ test('WebPublish retries a new link without interrupting the old one and allows 
   assert.equal(statusAfterFailure.active?.slug, firstSlug);
   assert.equal(statusAfterFailure.active?.status, 'published');
 
+  const stopArgs = { command: 'unpublish', targetKind: 'design', targetId: created.id };
+  const pendingStop = await dispatch(store, stopArgs, 'http://127.0.0.1:4173', service) as any;
+  assert.equal(pendingStop.code, 'PUBLISH_APPROVAL_REQUIRED');
+  assert.equal(await localPublishApprovals.decide(pendingStop.approvalId, {
+    user: 'web-publish-test', workspace: store.directory,
+  }, true), true);
   failSharePublish = false;
   const rotated = await rotate();
   assert.equal(rotated.publication.status, 'published');
@@ -935,6 +985,12 @@ test('WebPublish retries a new link without interrupting the old one and allows 
   assert.equal(rotated.publication.cloudProjectId, failedPublish[failedPublish.indexOf('--project-id') + 1]);
   assert.deepEqual(calls.slice(-2).map(c => c.args.slice(0, 2)), [['share', 'publish'], ['share', 'stop']]);
   assert.equal(calls.at(-1)?.args[2], firstSlug);
+
+  const staleStop = await dispatch(store, { ...stopArgs, approvalId: pendingStop.approvalId },
+    'http://127.0.0.1:4173', service) as any;
+  assert.equal(staleStop.code, 'PUBLISH_APPROVAL_REQUIRED');
+  assert.notEqual(staleStop.approvalId, pendingStop.approvalId);
+  assert.equal((await service.status({ kind: 'design', id: created.id, entryPath: 'index.html' })).active?.slug, rotated.publication.slug);
 
   // 3. Delete the local design project; status & unpublish must still succeed from persisted records
   await design.trash(created.id, 'wp-rot-del-trash');
@@ -964,7 +1020,12 @@ test('WebPublish retries a new link without interrupting the old one and allows 
 }));
 
 test('WebPublish deploys embeddable community games via an OpenDesign Cloud wrapper and rejects non-https embedUrl', () => fixture(async store => {
-  const { resolveWebPublishTarget, webPublishOperation } = await import('../gateway/web-publish-ops.ts');
+  const { resolveWebPublishTarget, webPublishOperation: dispatch } = await import('../gateway/web-publish-ops.ts');
+  const { approvePublishCall } = await import('./publish-approval-fixture.ts');
+  const webPublishOperation: typeof dispatch = (store, args, origin, service) =>
+    args?.command === 'publish' || args?.command === 'unpublish'
+      ? approvePublishCall(input => dispatch(store, input, origin, service), args, store.directory, 'web-publish-test')
+      : dispatch(store, args, origin, service);
   const { client } = createMockWebPublishAccount();
   const service = new WebPublishService(store.directory, client);
 
@@ -1548,3 +1609,220 @@ test('WebPublishService parses, caches, preserves, and resets share stats across
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test('buildPublishBundle injects silent Web Fallback SDK only when injectWebSdk=true on non-playableAd games, keeping exportZip untouched', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'om-web-sdk-fallback-'));
+  try {
+    const dataDir = path.join(root, 'data');
+    const games = new GameProjects(dataDir);
+    const regular = await games.create({ prompt: 'Regular share game', multiplayer: false });
+    await games.write(regular.game.id, [
+      { path: 'index.html', content: '<!doctype html><html><head><title>Regular</title></head><body><script src="./app.js"></script></body></html>' },
+      { path: 'app.js', content: 'console.log("ok");' },
+    ]);
+    const regularDir = (await games.locate(regular.game.id)).dir;
+
+    // Default buildPublishBundle leaves HTML without fallback SDK (and caches separately from injectWebSdk=true).
+    const plainBundle = await buildPublishBundle({
+      dataDirectory: dataDir,
+      kind: 'game',
+      targetId: regular.game.id,
+      sourcePath: regularDir,
+      entryPath: 'index.html',
+    });
+    const plainHtml = plainBundle.files.find(f => f.file === 'index.html')!.data.toString('utf8');
+    assert.equal(plainHtml.includes('data-om-game-sdk-fallback="1"'), false);
+    assert.equal(plainHtml.includes('og:image'), true);
+
+    const webSdkBundle = await buildPublishBundle({
+      dataDirectory: dataDir,
+      kind: 'game',
+      targetId: regular.game.id,
+      sourcePath: regularDir,
+      entryPath: 'index.html',
+      injectWebSdk: true,
+    });
+    const webSdkHtml = webSdkBundle.files.find(f => f.file === 'index.html')!.data.toString('utf8');
+    assert.equal(webSdkHtml.includes('data-om-game-sdk-fallback="1"'), true);
+    assert.ok(webSdkHtml.includes(`"og:${regular.game.id}:"`));
+    assert.notEqual(webSdkBundle.contentFingerprint, plainBundle.contentFingerprint);
+
+    // includeSocialMeta=false omits OG/Twitter meta tags and gets its own cache entry.
+    const noMetaBundle = await buildPublishBundle({
+      dataDirectory: dataDir,
+      kind: 'game',
+      targetId: regular.game.id,
+      sourcePath: regularDir,
+      entryPath: 'index.html',
+      includeSocialMeta: false,
+    });
+    const noMetaHtml = noMetaBundle.files.find(f => f.file === 'index.html')!.data.toString('utf8');
+    assert.equal(noMetaHtml.includes('og:image'), false);
+    assert.equal(noMetaHtml.includes('twitter:image'), false);
+    assert.equal(noMetaHtml.includes('data-om-game-sdk-fallback="1"'), false);
+
+    // exportZip remains free of the web fallback SDK.
+    const zipArchive = await games.exportZip(regular.game.id);
+    assert.equal(zipArchive.data.toString('latin1').includes('data-om-game-sdk-fallback'), false);
+
+    // playableAd games (portrait single-player) skip silent Web Fallback SDK even when injectWebSdk=true.
+    const playable = await games.create({
+      prompt: 'Playable ad creative',
+      multiplayer: false,
+      orientation: 'portrait',
+      playableAd: true,
+    });
+    assert.equal(playable.game.playableAd, true);
+    await games.write(playable.game.id, [
+      { path: 'index.html', content: '<!doctype html><html><head><title>Ad</title></head><body></body></html>' },
+    ]);
+    const playableDir = (await games.locate(playable.game.id)).dir;
+    const playableBundle = await buildPublishBundle({
+      dataDirectory: dataDir,
+      kind: 'game',
+      targetId: playable.game.id,
+      sourcePath: playableDir,
+      entryPath: 'index.html',
+      injectWebSdk: true,
+    });
+    const playableHtml = playableBundle.files.find(f => f.file === 'index.html')!.data.toString('utf8');
+    assert.equal(playableHtml.includes('data-om-game-sdk-fallback="1"'), false);
+
+    // WebPublishService.publish() stages the silent fallback SDK for regular games and keeps status() fresh.
+    let pushedHtml = '';
+    const mockAccount: WebPublishAccountClient = {
+      isSignedIn: async () => true,
+      listWorkspaces: async () => [{
+        workspaceId: 'ws-1',
+        workspaceName: 'Personal',
+        workspaceType: 'personal',
+        workspaceMemberId: 'mem-1',
+        isDefault: true,
+      }],
+      runWithEnv: async (args) => {
+        if (args[0] === 'team-projects' && args[1] === 'ensure-private') {
+          return JSON.stringify({ projectId: args[2] });
+        }
+        if (args[0] === 'team-projects' && args[1] === 'register-resource') {
+          return JSON.stringify({ ok: true });
+        }
+        if (args[0] === 'resource' && args[1] === 'push') {
+          pushedHtml = await readFile(path.join(args[4], 'index.html'), 'utf8');
+          return JSON.stringify({ id: 'ver-1' });
+        }
+        if (args[0] === 'team-projects' && args[1] === 'get') {
+          const cid = args[2];
+          return JSON.stringify({
+            projectId: cid,
+            workspaceId: 'ws-1',
+            ownerMemberId: 'mem-1',
+            resourceId: 'root-res-1',
+            metadata: {
+              _commentFiles: {
+                schemaVersion: 1,
+                revision: 1,
+                files: [{
+                  sourceFilePath: 'index.html',
+                  entryPath: 'index.html',
+                  sourceFileId: (mockAccount as any)._sfid ?? '',
+                  resourceId: (mockAccount as any)._rid ?? '',
+                  versionId: 'ver-1',
+                  retired: false,
+                }],
+              },
+            },
+          });
+        }
+        if (args[0] === 'team-projects' && args[1] === 'upsert') {
+          const metaIdx = args.indexOf('--metadata-json');
+          const meta = JSON.parse(args[metaIdx + 1]);
+          (mockAccount as any)._sfid = meta._commentFiles.files[0].sourceFileId;
+          (mockAccount as any)._rid = meta._commentFiles.resourceId;
+          return JSON.stringify({ ok: true });
+        }
+        if (args[0] === 'share' && args[1] === 'publish') {
+          const slug = args[args.indexOf('--slug') + 1];
+          const projectId = args[args.indexOf('--project-id') + 1];
+          const versionId = args[args.indexOf('--version-id') + 1];
+          return JSON.stringify({
+            status: 'published',
+            slug,
+            version: 1,
+            publishedAt: Date.now(),
+            url: `https://share.open-design.ai/artifact/${encodeURIComponent(projectId)}/${encodeURIComponent(slug)}`,
+            snapshot: { versionId },
+          });
+        }
+        return JSON.stringify({});
+      },
+    };
+    const svc = new WebPublishService(dataDir, mockAccount);
+    const pub = await svc.publish({
+      kind: 'game',
+      id: regular.game.id,
+      title: 'Regular',
+      entryPath: 'index.html',
+      sourceRevision: 'rev-1',
+      sourcePath: regularDir,
+    });
+    assert.equal(pushedHtml.includes('data-om-game-sdk-fallback="1"'), true);
+    assert.equal(pub.publication.contentFingerprint, webSdkBundle.contentFingerprint);
+    const st = await svc.status({
+      kind: 'game',
+      id: regular.game.id,
+      entryPath: 'index.html',
+      sourcePath: regularDir,
+    });
+    assert.equal(st.freshness, 'fresh');
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('Deploy approval binds the bundle and link state, and a changed account cannot publish', () => fixture(async store => {
+  const { webPublishOperation: dispatch, resolveWebPublishTarget } = await import('../gateway/web-publish-ops.ts');
+  const { localPublishApprovals } = await import('../gateway/publish-approval.ts');
+  const { client } = createMockWebPublishAccount();
+  let cloudCalls = 0;
+  let identity = 'web-publish-test';
+  let changeAccount = false;
+  const originalRun = client.runWithEnv.bind(client);
+  const originalList = client.listWorkspaces.bind(client);
+  client.readLocalSessionState = async () => ({ signedIn: true, identity });
+  client.listWorkspaces = async (...args) => {
+    cloudCalls++;
+    if (changeAccount) identity = 'different-account';
+    return originalList(...args);
+  };
+  client.runWithEnv = async (...args) => { cloudCalls++; return originalRun(...args); };
+  const service = new WebPublishService(store.directory, client);
+  const sourcePath = path.join(store.directory, 'source');
+  await mkdir(sourcePath, { recursive: true });
+  await writeFile(path.join(sourcePath, 'index.html'), '<!doctype html><script src="app.js"></script>');
+  await writeFile(path.join(sourcePath, 'app.js'), 'console.log("first")');
+  const origin = 'http://127.0.0.1:4173';
+  const args = { command: 'publish', targetKind: 'html', targetId: 'html-test', sourcePath, deployMode: 'new_link' };
+  const pending = async () => {
+    const result = await dispatch(store, args, origin, service) as { code: string; approvalId: string };
+    assert.equal(result.code, 'PUBLISH_APPROVAL_REQUIRED');
+    assert.equal(await localPublishApprovals.decide(result.approvalId, { user: identity, workspace: store.directory }, true), true);
+    return result.approvalId;
+  };
+  const staleContent = await pending();
+  await writeFile(path.join(sourcePath, 'app.js'), 'console.log("other")');
+  assert.equal((await dispatch(store, { ...args, approvalId: staleContent }, origin, service) as any).code, 'PUBLISH_APPROVAL_REQUIRED');
+  assert.equal(cloudCalls, 0);
+
+  const staleLink = await pending();
+  const target = await resolveWebPublishTarget(store, { ...args, targetKind: 'html' }, origin);
+  await service.publish(target);
+  const before = cloudCalls;
+  assert.equal((await dispatch(store, { ...args, approvalId: staleLink }, origin, service) as any).code, 'PUBLISH_APPROVAL_REQUIRED');
+  assert.equal(cloudCalls, before);
+  const fresh = await pending();
+  changeAccount = true;
+  await assert.rejects(dispatch(store, { ...args, approvalId: fresh }, origin, service), { code: 'PUBLISH_ACCOUNT_CHANGED', applied: false });
+  assert.equal(cloudCalls, before + 1);
+  await assert.rejects(dispatch(store, { ...args, deployMode: 'invalid' }, origin, service), /INVALID_ARGUMENT/);
+  await assert.rejects(dispatch(store, { ...args, filePath: 42 }, origin, service), /INVALID_ARGUMENT/);
+}));

@@ -165,6 +165,13 @@ it('refreshes Go on checkout return and updates providers only after the plan ch
   expect(billingReads()).toBe(1);
 });
 
+it('shows the available balance with two decimals on Subscription & usage', async () => {
+  const page = await open({ state: 'signed-in', user: { email: 'ada@example.test' }, plan: 'plus', balance: '75.0000' }, 'en', 'subscription');
+  const metrics = page.querySelector('.om-account-metrics')?.textContent ?? '';
+  expect(metrics).toContain('$75.00');
+  expect(metrics).not.toContain('$75.0000');
+});
+
 it('explains that account models still work when the plan and balance cannot be read', async () => {
   const page = await open({ state: 'signed-in', user: { email: 'ada@example.test' }, billingUnavailable: true }, 'zh-CN', 'subscription');
   expect(page.textContent).toContain('暂时无法读取订阅和余额。账户模型不受影响，可以照常使用。');

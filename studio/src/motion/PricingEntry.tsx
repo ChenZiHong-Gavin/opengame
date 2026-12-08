@@ -11,15 +11,17 @@ import styles from './PricingEntry.module.css';
 export function PricingEntry({
   trackingPage,
   layout = 'header',
+  onCheckout,
 }: {
   trackingPage: CreativePage;
   layout?: 'header' | 'sidebar';
+  onCheckout?: (entryId: string) => void;
 }) {
   const { locale, t } = useI18n();
   const gradientId = useId();
   // Each click is its own Pricing entry: its id is on the link and on the click event, then replaced.
   const [entryId, setEntryId] = useState(newCampaignEntryId);
-  const markCheckoutReturn = useCheckoutReturnRefresh(trackingPage, 'header_pricing');
+  const markCheckoutReturn = useCheckoutReturnRefresh(trackingPage, 'header_pricing', undefined, { enabled: !onCheckout });
   const href = campaignPricingUrl(locale, 'openmotion_header_pricing', entryId, { studioId: 'header', modality: 'all' });
   // Outside the campaign window the entry stays as plain Pricing: no badge, campaign label or campaign fields.
   const campaign = useBlackFridayActive();
@@ -30,7 +32,7 @@ export function PricingEntry({
 
   function open(event: MouseEvent<HTMLAnchorElement>) {
     const clickedEntryId = entryId;
-    markCheckoutReturn(clickedEntryId);
+    (onCheckout ?? markCheckoutReturn)(clickedEntryId);
     const interactionMethod = event.detail === 0 ? 'keyboard' as const : 'pointer' as const;
     // Stamp the click time on the address the browser is about to open, then replace the id for the next click.
     event.currentTarget.href = campaignPricingUrl(locale, 'openmotion_header_pricing', clickedEntryId, { studioId: 'header', modality: 'all' });

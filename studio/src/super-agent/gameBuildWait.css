@@ -1,4 +1,8 @@
 /* Play while you wait: building stage and the return banner over the community feed. */
+.om-sa-game-draft-stage.om-sa-build-wait > p {
+  font-size: var(--motion-text-xs);
+}
+
 .om-sa-build-wait-elapsed {
   font-size: var(--motion-text-sm);
   font-variant-numeric: tabular-nums;

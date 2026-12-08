@@ -450,42 +450,13 @@ div.om-remix-skins-note .om-remix-link { margin-top: 0; margin-left: auto; }
 .om-remix-edit dt { color: var(--motion-muted); }
 .om-remix-edit dd { margin: 0; }
 
-/* Look thumbnails on a template tile. */
+/* Direct 1-click reskin entry wrapper on a template tile (button inherits `.om-sa-game-tile-remix`). */
 .om-remix-strip {
-  position: absolute;
-  top: var(--motion-space-8);
-  left: var(--motion-space-8);
-  z-index: 3;
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  gap: var(--motion-space-4);
-  padding: var(--motion-space-4);
-  border-radius: var(--motion-radius-full);
-  background: var(--motion-raised);
-  box-shadow: var(--motion-shadow-md);
-}
-
-.om-remix-strip-item {
-  display: grid;
-  place-items: center;
-  width: 26px;
-  height: 26px;
-  padding: 2px;
-  border: 2px solid transparent;
-  border-radius: var(--motion-radius-full);
-  background: var(--motion-panel);
-  cursor: pointer;
-}
-
-.om-remix-strip-item:hover,
-.om-remix-strip-item[data-active] { border-color: var(--motion-accent); }
-
-.om-remix-strip-count {
-  padding-inline: var(--motion-space-4) var(--motion-space-6);
-  color: var(--motion-text);
-  font-size: var(--motion-text-xs);
-  font-weight: var(--motion-weight-semibold);
-  white-space: nowrap;
+  padding: 0;
+  background: transparent;
+  box-shadow: none;
 }
 
 @media (max-width: 900px) {
@@ -552,15 +523,6 @@ div.om-remix-skins-note .om-remix-link { margin-top: 0; margin-left: auto; }
 .om-remix-cleared p { margin: 0; color: var(--motion-muted); font-size: var(--motion-text-xs); }
 
 .om-remix-swap .om-button { align-self: flex-start; }
-
-.om-remix-strip > svg { margin-inline-start: var(--motion-space-4); color: var(--motion-accent); }
-
-.om-remix-strip-item img {
-  width: 100%;
-  height: 100%;
-  border-radius: var(--motion-radius-full);
-  object-fit: cover;
-}
 
 /* Hero options: the look's own hero, ready-made ones, the player's pictures, upload and AI. */
 .om-remix-heroes {
@@ -656,8 +618,6 @@ div.om-remix-skins-note .om-remix-link { margin-top: 0; margin-left: auto; }
 
 .om-remix-notice[role='status'] svg { animation: om-remix-spin 0.9s linear infinite; }
 
-.om-remix-strip-count strong { margin-inline-end: var(--motion-space-6); color: var(--motion-accent); font-weight: var(--motion-weight-semibold); }
-
 /* The Super Agent's sign-in / upgrade card, shown inside the hero row. */
 .om-remix-hero-gate {
   display: flex;
@@ -710,46 +670,6 @@ div.om-remix-skins-note .om-remix-link { margin-top: 0; margin-left: auto; }
 .om-remix-hero-popover .om-button[data-primary]:hover:not(:disabled) { background: var(--motion-accent-hover); }
 .om-remix-hero-popover .om-button:disabled { opacity: 0.55; cursor: default; }
 
-/* Folded, the tile shows only a small "1-click remix" entry; opened, it lists the looks and a fold button. */
-.om-remix-strip:not([data-open]) { padding: 0; background: transparent; box-shadow: none; }
-
-.om-remix-strip-toggle {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--motion-space-4);
-  padding: var(--motion-space-4) var(--motion-space-10);
-  border: 0;
-  border-radius: var(--motion-radius-full);
-  background: var(--motion-raised);
-  box-shadow: var(--motion-shadow-md);
-  color: var(--motion-accent);
-  font-size: var(--motion-text-xs);
-  cursor: pointer;
-}
-
-.om-remix-strip-toggle strong { font-weight: var(--motion-weight-semibold); }
-.om-remix-strip-toggle:hover { color: var(--motion-accent-hover); }
-
-.om-remix-strip-fold {
-  display: grid;
-  place-items: center;
-  width: 24px;
-  height: 24px;
-  padding: 0;
-  border: 0;
-  border-radius: var(--motion-radius-full);
-  background: var(--motion-panel);
-  color: var(--motion-text);
-  cursor: pointer;
-}
-
-.om-remix-strip-fold:hover { color: var(--motion-accent); }
-
-@media (max-width: 480px) {
-  .om-remix-strip[data-open] { right: var(--motion-space-8); flex-wrap: wrap; }
-  .om-remix-strip-count { display: none; }
-}
-
 .om-remix-hero-progress {
   display: flex;
   flex-direction: column;
@@ -778,23 +698,19 @@ div.om-remix-skins-note .om-remix-link { margin-top: 0; margin-left: auto; }
   border-radius: 0;
 }
 
-/* On a showcase tile the remix entry sits in the top-right action group, between share and remix.
-   It is always on screen; the two buttons beside it come in on hover; the open strip takes the row. */
-.om-sa-game-tile-actions .om-remix-strip { position: static; }
-.om-sa-game-tile-actions:has(.om-remix-strip) { opacity: 1; }
-/* The buttons keep their place while hidden, so the remix entry never moves under the pointer. */
-.om-sa-game-tile-actions:has(.om-remix-strip) > :not(.om-remix-strip) { opacity: 0; pointer-events: none; transition: opacity var(--motion-duration-fast) var(--motion-ease-out); }
-.om-sa-game-tile:is(:hover, :focus-within) .om-sa-game-tile-actions:has(.om-remix-strip:not([data-open])) > :not(.om-remix-strip) { opacity: 1; pointer-events: auto; }
-.om-sa-game-tile-actions:has(.om-remix-strip[data-open]) > :not(.om-remix-strip) { display: none; }
-
-/* On narrow tiles the open strip stays inside the card: the label gives way, the fold button never does. */
-.om-remix-strip { max-width: calc(100% - 2 * var(--motion-space-8)); }
-.om-remix-strip-item,
-.om-remix-strip-fold { flex-shrink: 0; }
-.om-remix-strip-count { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.om-sa-game-tile-actions .om-remix-strip-toggle { white-space: nowrap; }
-/* Opened on a tile, the strip shows only the looks and the fold button, so it stays clear of the TOP badge. */
-.om-sa-game-tile-actions .om-remix-strip-count { display: none; }
+/* On a showcase tile the 1-click reskin entry sits between share and remix and reveals on hover/focus
+   together with the rest of `.om-sa-game-tile-actions` (hidden when a selected tile rests unhovered). */
+.om-sa-game-tile-actions[data-visible] .om-remix-strip {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--motion-duration-fast) var(--motion-ease-out);
+}
+.om-sa-game-tile:hover .om-sa-game-tile-actions[data-visible] .om-remix-strip,
+.om-sa-game-tile:focus-within .om-sa-game-tile-actions[data-visible] .om-remix-strip {
+  opacity: 1;
+  pointer-events: auto;
+}
+.om-sa-game-tile-actions .om-remix-strip-toggle { cursor: pointer; }
 /* On hover the three actions need the whole top row, so the TOP badge steps aside until the pointer leaves. */
 .om-sa-game-tile:has(.om-remix-strip):is(:hover, :focus-within) .om-sa-game-top-badge { opacity: 0; }
 
@@ -809,3 +725,102 @@ div.om-remix-skins-note .om-remix-link { margin-top: 0; margin-left: auto; }
 }
 /* Out of the feed's own container its short-window rules no longer apply, so a short window scrolls the rail. */
 .om-remix-rail-slot > .om-gf-rail { align-self: flex-start; height: auto; min-height: 100%; }
+
+/* Stack the remix drawer below the preview whenever the split viewer pane is too narrow to keep both legible. */
+@container sa-viewer (max-width: 820px) {
+  .om-remix-layout { flex-direction: column; }
+  .om-remix-stage { flex: 1 1 64%; min-height: 360px; }
+  .om-remix-panel {
+    flex: 0 0 auto;
+    width: 100%;
+    max-height: 36%;
+    border-inline-start: 0;
+    border-top: 1px solid var(--motion-border);
+  }
+}
+
+.om-remix-presets {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--motion-space-4);
+  margin-top: var(--motion-space-8);
+}
+
+.om-remix-presets button,
+.om-remix-replay-restore {
+  padding: var(--motion-space-6) var(--motion-space-8);
+  border-radius: var(--motion-radius-md);
+  background: var(--motion-inset);
+  color: var(--motion-text);
+  font-size: var(--motion-text-xs);
+}
+
+.om-remix-presets button:hover,
+.om-remix-presets button[aria-pressed='true'],
+.om-remix-replay-restore:hover {
+  background: var(--motion-raised);
+}
+
+.om-remix-presets button[aria-pressed='true'] {
+  box-shadow: inset 0 -2px 0 var(--motion-muted);
+}
+
+.om-remix-replay {
+  display: grid;
+  justify-items: start;
+  gap: var(--motion-space-6);
+}
+
+.om-remix-replay-status {
+  width: fit-content;
+  margin: 0;
+  padding: var(--motion-space-4) var(--motion-space-8);
+  border-radius: var(--motion-radius-full);
+  font-size: var(--motion-text-xs);
+  font-weight: var(--motion-weight-semibold);
+}
+
+.om-remix-replay-status[data-tone='success'] {
+  background: color-mix(in srgb, var(--motion-success) 12%, var(--motion-inset));
+  color: var(--motion-success);
+}
+
+.om-remix-replay-status[data-tone='error'] {
+  background: color-mix(in srgb, var(--motion-danger) 12%, var(--motion-inset));
+  color: var(--motion-danger);
+}
+
+.om-remix-replay-details {
+  color: var(--motion-muted);
+  font-size: var(--motion-text-xs);
+}
+
+.om-remix-replay-details summary {
+  cursor: pointer;
+}
+
+.om-remix-replay ul {
+  display: grid;
+  gap: var(--motion-space-6);
+  margin: var(--motion-space-6) 0 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--motion-text-xs);
+}
+
+.om-remix-replay small {
+  display: block;
+  color: var(--motion-muted);
+  font-size: var(--motion-text-xs);
+}
+
+.om-remix-replay-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--motion-space-8);
+}
+
+.om-remix-replay-actions .om-remix-link {
+  margin: 0;
+}

@@ -5,9 +5,11 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { CommunityFeedLoader, CommunityStore, communityViewerId, parseCommunityFeed } from '../gateway/game-community.ts';
+import { CommunityFeedLoader, CommunityStore, communityViewerId, parseCommunityFeed, resolveCommunityFeedUrl } from '../gateway/game-community.ts';
 import { gameHttp, gameProjectsFor } from '../game-projects.ts';
 import { communityPresetLikes, communityPresetReactions } from '../shared/game-community-presets.ts';
+import { isAutomatedTestRuntime } from '../shared/remote-feed.ts';
+import { DEFAULT_COMMUNITY_FEED_URL } from '../shared/trend-board-feed.ts';
 
 async function bundledPreset(id: string) {
   const raw = JSON.parse(await readFile(new URL('../shared/game-community-feed.json', import.meta.url), 'utf8'));
@@ -22,11 +24,14 @@ const plus = (base: Record<string, number>, extra: Record<string, number>) => {
 
 beforeEach(t => {
   const remote = process.env.OPENGAME_COMMUNITY_FEED_URL;
+  const offline = process.env.OPENGAME_FEEDS_OFFLINE;
   const account = process.env.MOTION_ACCOUNT_DIR;
   delete process.env.OPENGAME_COMMUNITY_FEED_URL;
+  delete process.env.OPENGAME_FEEDS_OFFLINE;
   delete process.env.MOTION_ACCOUNT_DIR;
   t.after(() => {
     if (remote === undefined) delete process.env.OPENGAME_COMMUNITY_FEED_URL; else process.env.OPENGAME_COMMUNITY_FEED_URL = remote;
+    if (offline === undefined) delete process.env.OPENGAME_FEEDS_OFFLINE; else process.env.OPENGAME_FEEDS_OFFLINE = offline;
     if (account === undefined) delete process.env.MOTION_ACCOUNT_DIR; else process.env.MOTION_ACCOUNT_DIR = account;
   });
   // All remote responses are mocked. No test may access the network.
@@ -104,7 +109,32 @@ test('feed drops invalid fields, invalid calendar dates and duplicates while pre
     item('timestamped', '2026-12-01T00:00:00Z')];
   assert.deepEqual(parseCommunityFeed([valid, ...invalid, { ...valid, summary: { en: 'duplicate', 'zh-CN': '重复' } }, item('new', '2026-12-01')]),
     [item('new', '2026-12-01'), valid]);
+  assert.deepEqual(parseCommunityFeed([]), []);
+  assert.equal(parseCommunityFeed([{ id: 'wrong' }, { ...valid, verified: false }]), null);
   assert.equal(parseCommunityFeed({ items: [valid] }), null);
+
+  // Malformed optional fields are stripped instead of crashing Studio detail rendering or MCP search.
+  const sanitized = parseCommunityFeed([{
+    ...valid,
+    images: 'https://example.invalid/not-an-array.png',
+    keyPoints: { en: 123, 'zh-CN': ['ok'] },
+    excerpt: { text: 42, lang: 'en' },
+    engagement: 'bad',
+    tags: 'not-an-array',
+    sourceAvatar: 99,
+    topicId: ['bad'],
+    genre: { bad: true },
+    addedAt: 20261201,
+    presetLikes: Number.NaN,
+    presetReactions: ['bad'],
+  }, {
+    ...item('partial-images', '2026-12-02'),
+    images: ['http://insecure.invalid/a.png', 'https://good.invalid/b.png', 7],
+    tags: ['monetization-ads', 42],
+  }])!;
+  assert.deepEqual(sanitized.find(entry => entry.id === 'old'), valid);
+  assert.deepEqual(sanitized.find(entry => entry.id === 'partial-images')?.images, ['https://good.invalid/b.png']);
+  assert.deepEqual(sanitized.find(entry => entry.id === 'partial-images')?.tags, ['monetization-ads']);
 });
 
 test('bundled cache expires after five minutes and filters invalid snapshot entries', t => fixture(async workspace => {
@@ -167,11 +197,180 @@ test('remote failure falls back and is negatively cached for one minute before r
   assert.equal(calls, 2);
 });
 
+test('community feed URL defaults to hosted R2 outside automated tests and honors offline switches', async t => {
+  assert.equal(DEFAULT_COMMUNITY_FEED_URL, 'https://releases.open-design.ai/open-game/feeds/game-community-feed.json');
+  assert.equal(isAutomatedTestRuntime({}, []), false);
+  assert.equal(isAutomatedTestRuntime({ NODE_TEST_CONTEXT: 'child-v8' }, []), true);
+  assert.equal(isAutomatedTestRuntime({ VITEST: 'true' }, []), true);
+  assert.equal(isAutomatedTestRuntime({}, ['--test']), true);
+
+  // Non-test runtime defaults to the hosted R2 feed.
+  assert.equal(resolveCommunityFeedUrl({ env: {}, execArgv: [] }), DEFAULT_COMMUNITY_FEED_URL);
+  // Automated test runners isolate default network access unless explicitly configured.
+  assert.equal(resolveCommunityFeedUrl(), '');
+  assert.equal(resolveCommunityFeedUrl({ env: { NODE_TEST_CONTEXT: 'child-v8' }, execArgv: [] }), '');
+  assert.equal(resolveCommunityFeedUrl({ env: { VITEST: '1' }, execArgv: [] }), '');
+  assert.equal(resolveCommunityFeedUrl({ env: {}, execArgv: ['--test'] }), '');
+  assert.equal(
+    resolveCommunityFeedUrl({ env: { OPENGAME_COMMUNITY_FEED_URL: 'https://feeds.example.invalid/custom.json', NODE_TEST_CONTEXT: 'child-v8' }, execArgv: ['--test'] }),
+    'https://feeds.example.invalid/custom.json',
+  );
+
+  // Explicit opt-out values and global offline flag disable remote fetching.
+  for (const off of ['off', 'OFF', 'none', 'local', 'false', '0']) {
+    assert.equal(resolveCommunityFeedUrl({ env: { OPENGAME_COMMUNITY_FEED_URL: off }, execArgv: [] }), '');
+  }
+  for (const truthy of ['1', 'true', 'yes', 'on']) {
+    assert.equal(resolveCommunityFeedUrl({ env: { OPENGAME_FEEDS_OFFLINE: truthy }, execArgv: [] }), '');
+    assert.equal(
+      resolveCommunityFeedUrl({ env: { OPENGAME_FEEDS_OFFLINE: truthy, OPENGAME_COMMUNITY_FEED_URL: 'https://feeds.example.invalid/custom.json' }, execArgv: [] }),
+      '',
+    );
+  }
+
+  // Loader fetches DEFAULT_COMMUNITY_FEED_URL outside automated tests.
+  const requested: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    requested.push(url);
+    return new Response(JSON.stringify([item('r2-live', '2026-12-07')]));
+  });
+  const loader = new CommunityFeedLoader(undefined, () => resolveCommunityFeedUrl({ env: {}, execArgv: [] }));
+  const feed = await loader.load();
+  assert.equal(feed.source, 'remote');
+  assert.deepEqual(requested, [DEFAULT_COMMUNITY_FEED_URL]);
+  assert.equal(feed.items[0].id, 'r2-live');
+});
+
+test('remote refresh errors keep serving stale remote cache for the same URL until recovery or opt-out', async t => {
+  process.env.OPENGAME_COMMUNITY_FEED_URL = 'https://community.invalid/stale.json';
+  let now = 1000;
+  let mode: 'v1' | 'fail' | 'v2' = 'v1';
+  let calls = 0;
+  t.mock.method(Date, 'now', () => now);
+  t.mock.method(globalThis, 'fetch', async () => {
+    calls++;
+    if (mode === 'fail') return new Response('', { status: 503 });
+    return new Response(JSON.stringify([item(mode === 'v1' ? 'remote-v1' : 'remote-v2')]));
+  });
+  const loader = new CommunityFeedLoader();
+  const initial = await loader.load();
+  assert.equal(initial.source, 'remote');
+  assert.equal(initial.items[0].id, 'remote-v1');
+  assert.equal(calls, 1);
+
+  // Expire TTL and fail refresh: keep returning stale remote-v1 instead of flashing back to bundled.
+  now += 300001;
+  mode = 'fail';
+  const stale = await loader.load();
+  assert.equal(stale.source, 'remote');
+  assert.equal(stale.items[0].id, 'remote-v1');
+  assert.equal(calls, 2);
+
+  // During the 1-minute failure cooldown, keep returning stale remote-v1 without refetching.
+  now += 10000;
+  const cooling = await loader.load();
+  assert.equal(cooling.source, 'remote');
+  assert.equal(cooling.items[0].id, 'remote-v1');
+  assert.equal(calls, 2);
+
+  // Explicit offline switches must bypass stale remote cache and return bundled immediately.
+  process.env.OPENGAME_FEEDS_OFFLINE = '1';
+  assert.equal((await loader.load()).source, 'bundled');
+  delete process.env.OPENGAME_FEEDS_OFFLINE;
+  process.env.OPENGAME_COMMUNITY_FEED_URL = 'off';
+  assert.equal((await loader.load()).source, 'bundled');
+
+  // Switching to a different failing URL must not serve stale data from the previous URL.
+  process.env.OPENGAME_COMMUNITY_FEED_URL = 'https://community.invalid/other.json';
+  assert.equal((await loader.load()).source, 'bundled');
+  assert.equal(calls, 3);
+
+  // Back on the original URL after cooldown, recovery replaces stale cache with remote-v2.
+  process.env.OPENGAME_COMMUNITY_FEED_URL = 'https://community.invalid/stale.json';
+  now += 60001;
+  mode = 'v2';
+  const recovered = await loader.load();
+  assert.equal(recovered.source, 'remote');
+  assert.equal(recovered.items[0].id, 'remote-v2');
+  assert.equal(calls, 4);
+});
+
+test('non-empty all-invalid remote refresh preserves stale remote cache instead of storing an empty list', async t => {
+  process.env.OPENGAME_COMMUNITY_FEED_URL = 'https://community.invalid/schema-drift.json';
+  let now = 1000;
+  let broken = false;
+  t.mock.method(Date, 'now', () => now);
+  t.mock.method(globalThis, 'fetch', async () => new Response(JSON.stringify(broken ? [{ id: 'wrong' }] : [item('good-v1')])));
+  const loader = new CommunityFeedLoader();
+  assert.deepEqual((await loader.load()).items.map(entry => entry.id), ['good-v1']);
+  now += 300001;
+  broken = true;
+  const refreshed = await loader.load();
+  assert.equal(refreshed.source, 'remote');
+  assert.deepEqual(refreshed.items.map(entry => entry.id), ['good-v1']);
+});
+
+test('overlapping URL switches keep remote caches and failure cooldowns isolated per URL', async t => {
+  let now = 1000;
+  t.mock.method(Date, 'now', () => now);
+  let releaseA!: () => void;
+  const gateA = new Promise<void>(resolve => { releaseA = resolve; });
+  const counts: Record<string, number> = {};
+  let failMode = false;
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    counts[url] = (counts[url] ?? 0) + 1;
+    if (failMode) return new Response('', { status: 503 });
+    if (url.endsWith('/a.json')) {
+      await gateA;
+      return new Response(JSON.stringify([item('from-a')]));
+    }
+    return new Response(JSON.stringify([item('from-b')]));
+  });
+  const loader = new CommunityFeedLoader();
+  const urlA = 'https://community.invalid/a.json';
+  const urlB = 'https://community.invalid/b.json';
+
+  // Start slow A, switch to B and finish B, then let A complete: B's fresh cache must stay intact.
+  process.env.OPENGAME_COMMUNITY_FEED_URL = urlA;
+  const pendingA = loader.load();
+  process.env.OPENGAME_COMMUNITY_FEED_URL = urlB;
+  assert.equal((await loader.load()).items[0].id, 'from-b');
+  releaseA();
+  assert.equal((await pendingA).items[0].id, 'from-a');
+  assert.equal((await loader.load()).items[0].id, 'from-b');
+  assert.equal(counts[urlB], 1);
+
+  // Separate failure cooldowns: A fails, then B fails, switching back to A within 60s must not retry A.
+  now += 300001;
+  failMode = true;
+  process.env.OPENGAME_COMMUNITY_FEED_URL = urlA;
+  assert.equal((await loader.load()).items[0].id, 'from-a');
+  process.env.OPENGAME_COMMUNITY_FEED_URL = urlB;
+  assert.equal((await loader.load()).items[0].id, 'from-b');
+  process.env.OPENGAME_COMMUNITY_FEED_URL = urlA;
+  assert.equal((await loader.load()).items[0].id, 'from-a');
+  assert.equal(counts[urlA], 2);
+  assert.equal(counts[urlB], 2);
+});
+
 test('unsafe remote URLs never fetch and remote URL changes bypass unrelated caches', async t => {
   let calls = 0;
   t.mock.method(globalThis, 'fetch', async () => { calls++; return new Response(JSON.stringify([item('remote')])); });
   const loader = new CommunityFeedLoader();
-  for (const url of ['http://example.invalid', 'https://user:password@example.invalid', 'https://example.invalid:444/feed', 'invalid']) {
+  for (const url of [
+    'http://example.invalid',
+    'https://user:password@example.invalid',
+    'https://example.invalid:444/feed',
+    'https://127.0.0.1/feed.json',
+    'https://localhost/feed.json',
+    'https://10.0.0.1/feed.json',
+    'https://feed.internal/feed.json',
+    'off',
+    'none',
+    'false',
+    '0',
+    'invalid',
+  ]) {
     process.env.OPENGAME_COMMUNITY_FEED_URL = url;
     assert.equal((await loader.load()).source, 'bundled');
   }

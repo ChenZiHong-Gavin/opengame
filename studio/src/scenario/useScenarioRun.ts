@@ -80,6 +80,7 @@ export type UseScenarioRunOptions = {
   onToast: Pick<ReturnType<typeof useToast>, 'showToast'>['showToast'];
   onNewPoolItems?: (ids: string[]) => void;
   briefSaveRef?: BriefSaveRef;
+  resumeLatest?: boolean;
 };
 
 export type UseScenarioRunResult = ScenarioRunApi & {
@@ -111,6 +112,7 @@ export function useScenarioRun({
   onToast,
   onNewPoolItems,
   briefSaveRef,
+  resumeLatest = true,
 }: UseScenarioRunOptions): UseScenarioRunResult {
   const scenario = useMemo(
     () => findScenario(scenarioId) ?? scenarioDefinitions[0],
@@ -118,7 +120,7 @@ export function useScenarioRun({
   );
 
   const [run, setRunState] = useState<ScenarioRun | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(Boolean(runId) || resumeLatest);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<ReadonlySet<string>>(() => new Set());
   const [reloadToken, setReloadToken] = useState(0);
@@ -222,6 +224,13 @@ export function useScenarioRun({
 
   // Initial load & runId changes.
   useEffect(() => {
+    if (!runId && !resumeLatest) {
+      applyRun(null, false);
+      setError(null);
+      setLoading(false);
+      return;
+    }
+
     let cancelled = false;
 
     // Skip redundant fetch if the requested runId is already loaded for this scenario.
@@ -289,7 +298,7 @@ export function useScenarioRun({
     return () => {
       cancelled = true;
     };
-  }, [applyRun, reloadToken, runId, scenarioId]);
+  }, [applyRun, reloadToken, resumeLatest, runId, scenarioId]);
 
   const ensureRun = useCallback(async (): Promise<ScenarioRun> => {
     if (runRef.current && runRef.current.scenarioId === scenarioId) {

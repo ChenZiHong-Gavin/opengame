@@ -17,17 +17,52 @@ export const compatibleProvider: ProviderAdapter = {
     }
     await context.progress('submitting');
     if (job.modality === 'audio') {
-      const audioSignal = AbortSignal.any([context.signal, AbortSignal.timeout(COMPATIBLE_AUDIO_TIMEOUT_MS)]);
-      const init: RequestInit = { method: 'POST', headers, redirect: 'error', signal: audioSignal,
-        body: JSON.stringify({ ...parameters, model: job.model.modelId, input: job.prompt }) };
-      const response = fetcher === publicProviderFetch
-        ? await publicProviderFetch(context.baseUrl + '/audio/speech', init, COMPATIBLE_AUDIO_TIMEOUT_MS)
-        : await fetcher(context.baseUrl + '/audio/speech', init);
-      if (!response.ok) {
-        const upstreamCode = await readUpstreamErrorCode(response);
-        throw new ProviderError(`Provider HTTP ${response.status}`, response.status, upstreamCode, 'api');
+      const body = JSON.stringify({ ...parameters, model: job.model.modelId, input: job.prompt });
+      if (fetcher === publicProviderFetch) {
+        let downloadingProgress: Promise<void> | undefined;
+        try {
+          const response = await publicProviderFetch(
+            context.baseUrl + '/audio/speech',
+            { method: 'POST', headers, redirect: 'error', signal: context.signal, body },
+            COMPATIBLE_AUDIO_TIMEOUT_MS,
+            undefined,
+            status => {
+              if (status >= 200 && status < 300) {
+                downloadingProgress = context.progress('downloading').catch(() => {});
+              }
+            },
+          );
+          await downloadingProgress;
+          if (!response.ok) {
+            const upstreamCode = await readUpstreamErrorCode(response);
+            throw new ProviderError(`Provider HTTP ${response.status}`, response.status, upstreamCode, 'api');
+          }
+          if (!downloadingProgress) await context.progress('downloading');
+          return [Buffer.from(await response.arrayBuffer())];
+        } finally {
+          await downloadingProgress;
+        }
       }
-      return [Buffer.from(await response.arrayBuffer())];
+      const headerController = new AbortController();
+      const onContextAbort = () => headerController.abort(context.signal.reason);
+      if (context.signal.aborted) headerController.abort(context.signal.reason);
+      else context.signal.addEventListener('abort', onContextAbort, { once: true });
+      const headerTimer = setTimeout(() => headerController.abort(new Error('Provider request timed out')), COMPATIBLE_AUDIO_TIMEOUT_MS);
+      try {
+        const response = await fetcher(context.baseUrl + '/audio/speech', {
+          method: 'POST', headers, redirect: 'error', signal: headerController.signal, body,
+        });
+        clearTimeout(headerTimer);
+        if (!response.ok) {
+          const upstreamCode = await readUpstreamErrorCode(response);
+          throw new ProviderError(`Provider HTTP ${response.status}`, response.status, upstreamCode, 'api');
+        }
+        await context.progress('downloading');
+        return [Buffer.from(await response.arrayBuffer())];
+      } finally {
+        clearTimeout(headerTimer);
+        context.signal.removeEventListener('abort', onContextAbort);
+      }
     }
     if (job.modality !== 'image') throw new Error('This compatible provider supports image generation and speech only');
     const result = await apiJson(fetcher, context.baseUrl + '/images/generations', { method: 'POST', headers, signal: context.signal,

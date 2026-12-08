@@ -25,10 +25,6 @@ export type MediaModelLimits = {
   motion_max_prompt_length?: number;
   by_modality?: Partial<Record<'image' | 'video' | 'audio', MediaModalityLimit>>;
 };
-export type MediaModelEndpoint = {
-  method: 'GET' | 'POST';
-  path: string;
-};
 export type Model = {
   id: string; provider: ProviderId; modelId: string; label: string; modality: Modality;
   source: 'builtin' | 'live' | 'custom'; mode: string;
@@ -43,10 +39,8 @@ export type Model = {
   maxInputImages?: number;
   /** Provider-published native options (durations, resolutions, ratios, quality, sizes) shown during discovery. */
   nativeOptions?: Record<string, unknown>;
-  /** Server-published input limits from `expand=schema` (prompt length, upload byte cap, allowed MIME types). */
+  /** Optional model input limits (prompt length, upload byte cap, allowed MIME types). */
   limits?: MediaModelLimits;
-  /** Compact server-published speech voice IDs extracted from `expand=schema` for newly onboarded speech models. */
-  schemaVoices?: string[];
   /** Maintained, provider-native controls, shared by Studio and MCP discovery. */
   generationOptions?: GenerationOptions;
 };
@@ -144,14 +138,16 @@ export function isModelRunnableOnProvider(
 /** Effective adapter input contract, shared by service validation and existing Studio controls. */
 export function modelReferenceLimit(model: Model): number {
   if (model.modality === 'image' && model.supportsImageReference) {
+    if (model.maxInputImages === 0 || model.nativeOptions?.max_input_images === 0) return 0;
     if (model.provider === 'codex') return 1;
     const cap = ['opendesign', 'account'].includes(model.provider) ? openDesignImageReferenceCap(model.modelId) : undefined;
     // Earlier Cloud syncs persisted a synthetic maxInputImages: 1 when nativeOptions omitted max_input_images.
     const syntheticCloudFallback = model.provider === 'opendesign' && model.maxInputImages === 1
       && Boolean(model.nativeOptions) && !(Number.isInteger(model.nativeOptions?.max_input_images) && (model.nativeOptions!.max_input_images as number) > 0);
     const declared = syntheticCloudFallback ? undefined : model.maxInputImages;
-    // OpenDesign catalogues without an explicit max_input_images fall back to the measured limit (unknown models stay at 1).
-    return Math.min(declared ?? cap ?? 1, cap ?? Infinity);
+    // OpenDesign catalogues without an explicit max_input_images fall back to the registry default (unknown models stay at 1).
+    // Explicit server-published limits always win so backend upgrades take effect without a client release.
+    return declared ?? cap ?? 1;
   }
   return model.modality === 'video' ? Math.min(model.maxInputImages ?? 0, 1) : 0;
 }

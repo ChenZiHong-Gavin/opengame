@@ -72,6 +72,12 @@ jobs:
       - name: Install locked dependencies
         if: steps.scope.outputs.full == 'true'
         run: npm ci --no-audit --no-fund
+      - name: Install dependencies for deterministic template checks
+        if: steps.scope.outputs.full != 'true' && steps.scope.outputs.gameRules == 'true'
+        run: npm ci --no-audit --no-fund
+      - name: Check game template rules
+        if: steps.scope.outputs.full == 'true' || steps.scope.outputs.gameRules == 'true'
+        run: node --test tests/game-template-selftest.test.ts
       - name: Check source and Studio types
         if: steps.scope.outputs.full == 'true'
         run: |
@@ -107,6 +113,29 @@ jobs:
       - name: Check composition, discovery and install attribution
         if: steps.scope.outputs.full == 'true'
         run: node --test tests/composition-canvas.test.ts tests/short-form-discovery.test.ts tests/install-attribution-worker.test.ts
+      - name: Check and build SDK capability ledger site when relevant paths change
+        if: steps.scope.outputs.full == 'true'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          should_run=true
+          if [[ "$GITHUB_EVENT_NAME" == "pull_request" ]]; then
+            base="$(git rev-parse HEAD^1)"
+            if [[ -z "$(git diff --name-only "$base" HEAD -- docs-site packages/opengame-sdk shared/game-sdk studio/src/super-agent/gamePublish .github/workflows/ci.yml)" ]]; then
+              should_run=false
+            fi
+          elif [[ "$GITHUB_EVENT_NAME" == "push" && "$BASE_SHA" =~ ^[a-f0-9]{40}$ && ! "$BASE_SHA" =~ ^0+$ ]] && git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
+            if [[ -z "$(git diff --name-only "$BASE_SHA" HEAD -- docs-site packages/opengame-sdk shared/game-sdk studio/src/super-agent/gamePublish .github/workflows/ci.yml)" ]]; then
+              should_run=false
+            fi
+          fi
+          if [[ "$should_run" == "true" ]]; then
+            npm --prefix docs-site ci --no-audit --no-fund
+            npm --prefix docs-site run check:drift
+            npm --prefix docs-site run build
+          else
+            echo "Skipping docs-site check (no SDK, publish, or docs-site changes)."
+          fi
 
   windows-agent-launch:
     name: Windows Agent launch
@@ -303,24 +332,35 @@ jobs:
             tests/byok.test.ts tests/transcription.test.ts tests/transcription-transport.test.ts tests/generation-options.test.ts tests/asset-library.test.ts \
             tests/gateway.test.ts tests/capability-center.test.ts tests/media-wait-timeout-policy.test.ts tests/mcp-onboarding.test.ts tests/media-use.test.ts tests/product-identity.test.ts \
             tests/provider-settings.test.ts tests/local-agents.test.ts tests/agent-cmd-shim.test.ts tests/host-default-agent.test.ts tests/agent-runtimes.test.ts tests/super-agent-adapters.test.ts \
-            tests/web-publish.test.ts tests/game-publish-bundler.test.ts tests/content-batch.test.ts tests/design-deploy.test.ts tests/e2e-deploy-game-chain.test.ts tests/mcp-http.test.ts \
-            tests/wechat-minigame.test.ts tests/original-remake.test.ts tests/game-community.test.ts tests/game-community-mcp.test.ts tests/local-game-preview.test.ts tests/game-playtest-reliability.test.ts tests/game-tuning.test.ts tests/game-skill-fusion-e2e.test.ts tests/game-compiled-template-and-gates.test.ts tests/workspace-json-preview.test.ts \
-            tests/model-catalog.test.ts tests/model-catalog-pagination.test.ts tests/catalog-download-guide.test.ts \
+            tests/web-publish.test.ts tests/publish-approval.test.ts tests/game-publish-bundler.test.ts tests/game-remix-persist.test.ts tests/content-batch.test.ts tests/design-deploy.test.ts tests/e2e-deploy-game-chain.test.ts tests/mcp-http.test.ts tests/mcp-http-authorization.test.ts \
+            tests/wechat-minigame.test.ts tests/original-remake.test.ts tests/game-community.test.ts tests/game-community-mcp.test.ts tests/local-game-preview.test.ts tests/game-playtest-reliability.test.ts tests/game-tuning.test.ts tests/game-mechanics.test.ts tests/game-skill-fusion-e2e.test.ts tests/game-compiled-template-and-gates.test.ts tests/workspace-json-preview.test.ts \
+            tests/model-catalog.test.ts tests/model-catalog-pagination.test.ts tests/catalog-download-guide.test.ts tests/prop-kit-skill.test.ts \
             tests/performance-lifecycle.test.ts tests/triggers.test.ts tests/mcp-registry.test.ts tests/public-names.test.ts tests/mcp-runtime.test.ts \
             tests/mcp-upgrade.test.ts tests/preview.test.ts tests/editor-urls.test.ts tests/workspace-studio.test.ts tests/preview-fonts.test.ts \
             tests/studio-render-attempts.test.ts tests/sync.test.ts tests/phase1.test.ts tests/project-archive.test.ts tests/project-management.test.ts \
-            tests/design-catalog.test.ts tests/design-mcp.test.ts tests/design-import-asset.test.ts tests/design-verify-and-export.test.ts tests/scenario-content.test.ts tests/scenario-runs.test.ts \
+            tests/design-catalog.test.ts tests/design-mcp.test.ts tests/design-import-asset.test.ts tests/design-verify-and-export.test.ts tests/design-system-verification.test.ts tests/scenario-content.test.ts tests/scenario-runs.test.ts \
             tests/scenario-bundle.test.ts tests/font-catalog.test.ts tests/font-import.test.ts tests/font-specimen.test.ts tests/studio-fonts.test.ts \
             tests/webmcp.test.ts tests/preview-handoff.test.ts tests/adapters.test.ts tests/template-delivery.test.ts tests/library-install.test.mjs \
             tests/recreate-measure.test.ts tests/workflow.test.ts tests/catalog.test.ts tests/prism-templates.test.ts tests/prism-game-templates.test.ts tests/hosted-game-templates.test.ts tests/fuzzy-search.test.ts \
             tests/inline-video.test.ts tests/extension-boundary.test.ts tests/connections.test.ts tests/readme-resources.test.ts \
             tests/motion-design-remix.test.ts tests/motion-package.test.ts tests/account-quota.test.ts tests/explore-preview.test.ts \
-            tests/opendesign-kernel-unit.test.ts tests/opendesign-kernel-security.test.ts tests/opendesign-kernel-e2e.test.ts tests/kernel-v2-game-parity.test.ts
+            tests/opendesign-kernel-unit.test.ts tests/opendesign-kernel-security.test.ts tests/opendesign-kernel-e2e.test.ts tests/kernel-v2-game-parity.test.ts \
+            tests/opengame-sdk.test.ts tests/opengame-sdk-multiplatform.test.ts tests/opengame-sdk-analytics.test.ts tests/minigame-export-bridge.test.ts tests/game-sdk-ads-adapters.test.ts tests/game-sdk-lint.test.ts tests/game-sdk-preview.test.ts tests/playgama-export.test.ts tests/openpaas-sdk.test.ts
       - name: Game model sourcing adapter regression
         if: steps.scope.outputs.full == 'true' && matrix.suite == 'runtime'
         run: |
+          python3 -B tests/test_local_3d_generate.py
+          python3 -B tests/test_local_3d_inspection.py
+          python3 -B tests/test_local_3d_patch.py
+          python3 -B tests/test_project_atlas.py
+          python3 -B tests/test_stitch_part.py
           python3 -B tests/test_game_model_tools.py
           python3 -B tests/test_game_template_dev_delivery.py
+      - name: Local workspace read ownership
+        if: steps.scope.outputs.full == 'true' && matrix.suite == 'runtime'
+        run: |
+          node --test tests/local-read-ownership.test.ts
+          node --test --test-name-pattern='comment reads isolate workspaces' tests/review-comments.test.ts
       - name: Application diagnostics
         if: steps.scope.outputs.full == 'true' && matrix.suite == 'runtime'
         run: node --test --test-skip-pattern="^CLI works without a running app" tests/diagnostics.test.ts
@@ -341,6 +381,10 @@ jobs:
       - name: Built-in template playback and export regression
         if: steps.scope.outputs.full == 'true' && matrix.suite == 'runtime'
         run: node --experimental-strip-types --test tests/decision-tree.test.ts
+      - name: Verify sandboxed Chromium in Docker Compose
+        if: steps.scope.outputs.full == 'true' && matrix.suite == 'runtime'
+        timeout-minutes: 12
+        run: bash tests/compose-chromium-sandbox.sh
       - name: Validate Design Studio projects and comment previews
         if: steps.scope.outputs.full == 'true' && matrix.suite == 'rendering'
         # Keep Chrome startup separate from the parallel installation and packaging tests.

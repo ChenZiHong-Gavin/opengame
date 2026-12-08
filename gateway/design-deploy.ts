@@ -13,6 +13,7 @@ import {
   webPublishFor,
   WebPublishService,
   type WebPublishAccountClient,
+  type PublishAuthorization,
 } from './web-publish.ts';
 
 export type DesignDeployAccountClient = WebPublishAccountClient;
@@ -72,6 +73,7 @@ export class DesignDeployService {
       workspaceId?: string;
       mode?: DesignDeployMode;
       name?: string;
+      authorization?: PublishAuthorization;
     } = {},
   ): Promise<{ deployment: DesignDeploymentRecord; url: string | null; updated: boolean }> {
     const result = await this.webPublish.publish(
@@ -94,7 +96,7 @@ export class DesignDeployService {
 
   async unpublish(
     project: Pick<DesignProject, 'id' | 'entry'>,
-    options: { filePath?: string } = {},
+    options: { filePath?: string; authorization?: PublishAuthorization } = {},
   ): Promise<{ deployment: DesignDeploymentRecord }> {
     const result = await this.webPublish.unpublish(
       {

@@ -86,6 +86,8 @@ export interface GameRankingsResponse {
 
 export const LEADERBOARD_SIZE = 10;
 export const H5_LEADERBOARD_SIZE = 24;
+/** Minimum number of verified external H5 games required to keep `h5_playable` as a standalone sub-tab. */
+export const MIN_STANDALONE_H5_BOARD_SIZE = 8;
 
 /**
  * Games whose name, characters or art imitate a commercial game or film stay in the template grid but are kept off every
@@ -322,6 +324,40 @@ export function buildGameLeaderboards(
     { id: 'hot', data: 'mock', entries: ranked(hot, (_, index) => ({ value: Math.round(1280 * 0.78 ** index), unit: 'remixers' })) },
     { id: 'remix', data: 'mock', entries: ranked(remix, (_, index) => ({ value: Math.max(3, Math.round(64 * 0.74 ** index)), unit: 'remixes' })) },
   ];
+}
+
+/**
+ * When strict external H5 quality gating leaves fewer than `MIN_STANDALONE_H5_BOARD_SIZE` verified games,
+ * fold them into the `social` board instead of showing a sparse standalone H5 sub-tab.
+ * Automatically restores the standalone `h5_playable` sub-tab once external H5 supply reaches the threshold.
+ */
+export function resolvePlayableBoardsForDisplay(
+  boardsById: ReadonlyMap<GameLeaderboard['id'], GameLeaderboard>,
+): {
+  boardsById: Map<GameLeaderboard['id'], GameLeaderboard>;
+  h5MergedIntoSocial: boolean;
+} {
+  const next = new Map(boardsById);
+  const h5 = next.get('h5_playable');
+  if (!h5 || h5.entries.length === 0 || h5.entries.length >= MIN_STANDALONE_H5_BOARD_SIZE) {
+    return { boardsById: next, h5MergedIntoSocial: false };
+  }
+  const social = next.get('social');
+  const existingIds = new Set((social?.entries ?? []).map(entry => entry.game.id));
+  const mergedEntries: LeaderboardEntry[] = [
+    ...(social?.entries ?? []),
+    ...h5.entries.filter(entry => !existingIds.has(entry.game.id)),
+  ].map((entry, index) => ({ ...entry, rank: index + 1 }));
+  next.set('social', {
+    id: 'social',
+    data: social?.data ?? 'live',
+    entries: mergedEntries,
+  });
+  next.set('h5_playable', {
+    ...h5,
+    entries: [],
+  });
+  return { boardsById: next, h5MergedIntoSocial: true };
 }
 
 /**

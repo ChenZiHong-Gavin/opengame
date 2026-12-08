@@ -2,8 +2,6 @@ import { gameAssetInstructions, gameGenreLabels, gameGenres, gameSettings, gameS
 import type { CapabilityResourceRef } from '../../../../shared/capability-hub';
 import type { GameCard, GameEditableKind, GameGenre, GameSetting, GameStyle } from '../../../../shared/game-contract';
 import {
-  normalizeOpenMotionToolName,
-  resolveCanonicalGameToolAction,
   type SuperAgentArtifact,
   type SuperAgentContextTag,
   type SuperAgentResourceAttachment,
@@ -325,122 +323,6 @@ export const GAME_STUDIO_QUICK_IDEAS: readonly GameQuickIdea[] = [
     prompt: 'Build a neon night-time 3D street racing game with smooth drifting, nitro boost pads, and lap time records.',
   },
 ];
-
-/** Ordered steps shown while an Agent edits a copied game that stays playable. */
-export const GAME_EDIT_STEPS = ['Reading the game', 'Applying your changes', 'Testing the game', 'Finishing up'] as const;
-export type GameEditStep = typeof GAME_EDIT_STEPS[number];
-
-const gameEditToolSteps: ReadonlyArray<[RegExp, number]> = [
-  [/game_(?:capture_cover|set_status|publish)|present_artifact|opendesign_(?:present|publish)$/, 3],
-  [/game_(?:validate|playtest|simulate)|opendesign_verify$/, 2],
-  [/game_(?:write_files|update_meta|tune)|assets_use|media_use|opendesign_(?:file_write|capability_run|project_write|asset_write)$/, 1],
-  [/game_(?:get|read_file)|read_workflow|opendesign_(?:project_read|file_read|catalog|discover|asset_read)$/, 0],
-];
-
-function parseToolEventArgs(inputPreview?: string): Record<string, unknown> | undefined {
-  if (!inputPreview) return undefined;
-  try {
-    const parsed = JSON.parse(inputPreview);
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
-      ? parsed as Record<string, unknown>
-      : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-function gameEditStepForToolEvent(toolEvent: {
-  tool: string;
-  progressKey?: string;
-  operation?: string;
-  inputPreview?: string;
-}): number | undefined {
-  const args = parseToolEventArgs(toolEvent.inputPreview);
-  const canonical = resolveCanonicalGameToolAction(toolEvent.tool, args ?? {});
-  if (canonical) {
-    if (canonical === 'capture_cover' || canonical === 'set_status' || canonical === 'publish' || canonical === 'present') {
-      return 3;
-    }
-    if (canonical === 'validate' || canonical === 'playtest' || canonical === 'simulate') {
-      return 2;
-    }
-    if (canonical === 'write_files' || canonical === 'update_meta' || canonical === 'tune') {
-      return 1;
-    }
-    if (canonical === 'get' || canonical === 'list' || canonical === 'read_file') {
-      return 0;
-    }
-  }
-  const normalized = normalizeOpenMotionToolName(toolEvent.tool);
-  const op = toolEvent.operation ?? '';
-  if (normalized === 'opendesign_project_write' && op === 'set_status') return 3;
-  if (normalized === 'opendesign_studio_action' && op === 'capture_cover') return 3;
-  const progressKey = toolEvent.progressKey ?? '';
-  if (
-    progressKey === 'studio_action:capture_cover'
-    || progressKey === 'project_write:set_status'
-    || progressKey === 'publish:local_market'
-    || progressKey === 'present:artifact'
-  ) {
-    return 3;
-  }
-  if (progressKey.startsWith('verify:')) return 2;
-  if (
-    progressKey === 'file_write:write'
-    || progressKey === 'project_write:update_meta'
-    || progressKey === 'studio_action:tune'
-    || progressKey === 'capability_run'
-    || progressKey.startsWith('asset_write:')
-  ) {
-    return 1;
-  }
-  if (
-    progressKey.startsWith('project_read:')
-    || progressKey === 'file_read'
-    || progressKey.startsWith('catalog:')
-    || progressKey.startsWith('discover:')
-  ) {
-    return 0;
-  }
-  const match = gameEditToolSteps.find(([pattern]) => pattern.test(normalized));
-  return match?.[1];
-}
-
-/**
- * The furthest edit step reached by the current turn, judged from its tool calls.
- * Returns 0 before the Agent touches the game so the first step reads as in progress.
- */
-export type GameEditProgress = { step: number; gameIds: string[] };
-
-/**
- * Progress of the running turn's edit, scoped to the games its user message attached.
- * Returns null when the turn attached no game project, so no copy shows an edit strip.
- */
-export function gameEditProgress(
-  messages: ReadonlyArray<{
-    role: string;
-    toolEvent?: { tool: string; progressKey?: string; operation?: string; inputPreview?: string };
-    attachments?: ReadonlyArray<{ kind: string; id: string }>;
-  }>,
-): GameEditProgress | null {
-  let lastUser = -1;
-  for (let i = messages.length - 1; i >= 0; i--) {
-    if (messages[i].role === 'user') { lastUser = i; break; }
-  }
-  if (lastUser < 0) return null;
-  const gameIds = (messages[lastUser].attachments ?? [])
-    .filter(attachment => attachment.kind === 'game-project')
-    .map(attachment => attachment.id);
-  if (gameIds.length === 0) return null;
-  let step = 0;
-  for (const message of messages.slice(lastUser + 1)) {
-    const toolEvent = message.role === 'tool' ? message.toolEvent : undefined;
-    if (!toolEvent?.tool) continue;
-    const matchedStep = gameEditStepForToolEvent(toolEvent);
-    if (matchedStep !== undefined) step = Math.max(step, matchedStep);
-  }
-  return { step, gameIds };
-}
 
 /** A remix copy already holds the source game's runnable files, so it can be played while the Agent edits it. */
 export function isPlayableGameCopy(game: Pick<GameCard, 'source' | 'remixOf' | 'status'> | null | undefined): boolean {

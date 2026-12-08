@@ -6,7 +6,7 @@ import { I18nProvider } from '../i18n/I18n';
 import { studioEvents } from '../../../tracking/events.ts';
 import { validProperties } from '../../../tracking/core.ts';
 import { attributedEntryId, currentProductId } from '../../../shared/product-identity';
-import { BlackFridayTopBanner, resetBlackFridayImpression } from './BlackFridayTopBanner';
+import { BlackFridayTopBanner, HAPPYWAN_BANNER_STARTS_AT, resetBlackFridayImpression } from './BlackFridayTopBanner';
 import { ExploreBlackFridayHero, resolveExploreHeroCopy } from './ExploreBlackFridayHero';
 import campaignUi from '../i18n/campaign-ui.json';
 import { BLACK_FRIDAY_ENDS_AT, BLACK_FRIDAY_HERO_ENDS_AT, BLACK_FRIDAY_HERO_STARTS_AT, BLACK_FRIDAY_STARTS_AT, bannerDismissedToday, blackFridayActive, blackFridayHeroActive, campaignPlansAttribution, campaignPricingUrl, dismissBannerToday, readBlackFridayCountdown, resetBannerDismissal } from './campaignAttribution';
@@ -199,7 +199,8 @@ it('keeps the Pricing entry with localized Free credits badge before the campaig
     expect(container.textContent).toContain(campaignUi[locale]['Free credits']);
   }
 });
-it('repeats a 12-hour countdown anchored at 2026-11-21 18:00 +08:00 and expires after 2026-12-04 23:59:59 +08:00', async () => {
+
+it('repeats a 12-hour countdown anchored at 2026-11-21 18:00 +08:00 and expires after 2026-12-11 23:59:59 +08:00', async () => {
   expect(readBlackFridayCountdown(Date.parse('2026-11-21T18:00:00+08:00'))).toEqual({
     hours: '11', minutes: '59', seconds: '59', datetime: 'PT11H59M59S',
   });
@@ -215,15 +216,15 @@ it('repeats a 12-hour countdown anchored at 2026-11-21 18:00 +08:00 and expires 
   expect(readBlackFridayCountdown(Date.parse('2026-11-22T18:00:00+08:00'))).toEqual({
     hours: '11', minutes: '59', seconds: '59', datetime: 'PT11H59M59S',
   });
-  expect(readBlackFridayCountdown(Date.parse('2026-12-04T18:00:00+08:00'))).toEqual({
+  expect(readBlackFridayCountdown(Date.parse('2026-12-11T18:00:00+08:00'))).toEqual({
     hours: '05', minutes: '59', seconds: '59', datetime: 'PT05H59M59S',
   });
-  expect(readBlackFridayCountdown(Date.parse('2026-12-04T23:59:59+08:00'))).toEqual({
+  expect(readBlackFridayCountdown(Date.parse('2026-12-11T23:59:59+08:00'))).toEqual({
     hours: '00', minutes: '00', seconds: '00', datetime: 'PT00H00M00S',
   });
 
   vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
-  vi.setSystemTime(Date.parse('2026-12-04T23:59:58+08:00'));
+  vi.setSystemTime(Date.parse('2026-12-11T23:59:58+08:00'));
   const onExpire = vi.fn();
   render(<BlackFridayTopBanner trackingPage="explore" onClose={() => {}} onExpire={onExpire} />);
   const timeEl = container.querySelector('time')!;
@@ -238,16 +239,16 @@ it('repeats a 12-hour countdown anchored at 2026-11-21 18:00 +08:00 and expires 
   expect(onExpire).toHaveBeenCalledOnce();
 });
 
-it('activates the Explore Black Friday hero from 2026-11-25 20:00 +08:00 until 2026-12-04 23:59:59 +08:00 with a 12h rolling countdown', async () => {
+it('activates the Explore Black Friday hero from 2026-11-25 20:00 +08:00 until 2026-12-11 23:59:59 +08:00 with a 12h rolling countdown', async () => {
   expect(BLACK_FRIDAY_HERO_STARTS_AT).toBe(Date.parse('2026-11-25T20:00:00+08:00'));
-  expect(BLACK_FRIDAY_HERO_ENDS_AT).toBe(Date.parse('2026-12-05T00:00:00+08:00'));
+  expect(BLACK_FRIDAY_HERO_ENDS_AT).toBe(Date.parse('2026-12-12T00:00:00+08:00'));
   expect(blackFridayHeroActive(BLACK_FRIDAY_HERO_STARTS_AT - 1)).toBe(false);
   expect(blackFridayHeroActive(BLACK_FRIDAY_HERO_STARTS_AT)).toBe(true);
-  expect(blackFridayHeroActive(Date.parse('2026-12-04T23:59:59+08:00'))).toBe(true);
+  expect(blackFridayHeroActive(Date.parse('2026-12-11T23:59:59+08:00'))).toBe(true);
   expect(blackFridayHeroActive(BLACK_FRIDAY_HERO_ENDS_AT)).toBe(false);
 
   vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
-  vi.setSystemTime(Date.parse('2026-12-04T23:59:58+08:00'));
+  vi.setSystemTime(Date.parse('2026-12-11T23:59:58+08:00'));
   const onExpire = vi.fn();
   render(<ExploreBlackFridayHero onExpire={onExpire} />);
   const timeEl = container.querySelector('time')!;
@@ -423,5 +424,20 @@ it('carries remembered game_id or template_id into Pricing URL, plans attributio
     });
   } finally {
     clearActiveTemplateAttribution();
+  }
+});
+
+it('adds the Happywan launch line to the banner from 2026-12-08 00:10 Beijing time', () => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  try {
+    vi.setSystemTime(HAPPYWAN_BANNER_STARTS_AT - 1_000);
+    render(<BlackFridayTopBanner trackingPage="explore" onClose={() => {}} />);
+    expect(container.textContent).not.toContain('上新 Happywan');
+    vi.setSystemTime(HAPPYWAN_BANNER_STARTS_AT);
+    render(<BlackFridayTopBanner trackingPage="explore" onClose={() => {}} />);
+    expect(container.textContent).toContain(' · 上新 Happywan · 会员低至5折');
+    expect([...container.querySelectorAll('b')].map(node => node.textContent)).toContain('Happywan');
+  } finally {
+    vi.useRealTimers();
   }
 });

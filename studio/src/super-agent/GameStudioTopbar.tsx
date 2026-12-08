@@ -1,6 +1,5 @@
 import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
-import { Slider } from 'open-design-ui/slider';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   NEW_VIEWER_TAB_ID,
@@ -15,7 +14,7 @@ import { useI18n } from '../i18n/I18n';
 import { RemixIcon } from '../icons/RemixIcons';
 import { resourceIcon } from './ResourcePickerDialog';
 
-export type GameStudioTabId = 'preview' | 'code' | 'publish' | 'trailer' | 'cloud';
+export type GameStudioTabId = 'preview' | 'code' | 'cloud';
 
 export interface GameStudioTabDescriptor {
   id: GameStudioTabId;
@@ -28,23 +27,18 @@ export interface GameStudioTabDescriptor {
 export const GAME_STUDIO_TAB_REGISTRY: readonly GameStudioTabDescriptor[] = [
   { id: 'preview', label: 'Preview', icon: 'eye-line', enabled: true },
   { id: 'code', label: 'Code', icon: 'code-s-slash-line', enabled: true },
-  { id: 'publish', label: 'Publish', icon: 'upload-2-line', enabled: true },
-  { id: 'trailer', label: 'Trailer', icon: 'film-line', enabled: true },
   { id: 'cloud', label: 'Cloud', icon: 'cloud-line', enabled: false },
 ];
 
 export interface GameStudioTopbarProps {
   active: boolean;
-  activeTab: GameStudioTabId;
+  activeView: GameStudioTabId | 'publish' | 'trailer';
   activeArtifact: SuperAgentArtifact | null;
   openTabs: SuperAgentArtifact[];
   showNewTab: boolean;
   expanded: boolean;
   hasCodeView: boolean;
-  hasPublishView: boolean;
-  hasTrailerView: boolean;
-  hasPublished?: boolean;
-  targetIcon: string;
+  targetIcon?: string;
   targetDisplayLabel: string;
   addressDraft: string;
   onAddressDraftChange: (next: string) => void;
@@ -65,15 +59,9 @@ export interface GameStudioTopbarProps {
   onSelectStudioTab: (tab: GameStudioTabId) => void;
   onToggleExpand: () => void;
   onClosePane: () => void;
-  onSurpriseMe?: () => void;
-  showAudioControl?: boolean;
-  audioMuted?: boolean;
-  audioVolume?: number;
-  onToggleAudioMute?: () => void;
-  onChangeAudioVolume?: (volume: number) => void;
-  externalHref?: string;
   viewerProgressLoading?: boolean;
   compactToolbar?: boolean;
+  audioNode?: ReactNode;
   viewportNode?: ReactNode;
   annotateNode?: ReactNode;
   screenshotNode?: ReactNode;
@@ -83,6 +71,7 @@ export interface GameStudioTopbarProps {
   browserMenuNode?: ReactNode;
   remixNode?: ReactNode;
   shareNode?: ReactNode;
+  runtimeErrorsNode?: ReactNode;
   publishNode?: ReactNode;
   tabIconFor: (artifact: SuperAgentArtifact) => string;
 }
@@ -94,21 +83,18 @@ function tabSubtitle(item: SuperAgentArtifact, t: (key: string) => string): stri
 
 /**
  * Single-row Lovable-style Game Studio topbar.
- * Left: expand-on-active Studio view pills (Preview / Code / Publish / Trailer, plus reserved Cloud slot).
- * Center: integrated browser-capable preview bar (device viewport, nav/reload, unified tab + URL switcher, external link).
+ * Left: Studio view tabs, preview reload, and volume.
+ * Center: device viewport, browser navigation, the target switcher, and preview tools.
  * Right: game share & publish CTAs + pane window controls.
  */
 export function GameStudioTopbar({
   active,
-  activeTab,
+  activeView,
   activeArtifact,
   openTabs,
   showNewTab,
   expanded,
   hasCodeView,
-  hasPublishView,
-  hasTrailerView,
-  hasPublished = false,
   targetIcon,
   targetDisplayLabel,
   addressDraft,
@@ -130,15 +116,9 @@ export function GameStudioTopbar({
   onSelectStudioTab,
   onToggleExpand,
   onClosePane,
-  onSurpriseMe,
-  showAudioControl = false,
-  audioMuted = false,
-  audioVolume = 1,
-  onToggleAudioMute,
-  onChangeAudioVolume,
-  externalHref,
   viewerProgressLoading = false,
   compactToolbar = false,
+  audioNode,
   viewportNode,
   annotateNode,
   screenshotNode,
@@ -148,57 +128,40 @@ export function GameStudioTopbar({
   browserMenuNode,
   remixNode,
   shareNode,
+  runtimeErrorsNode,
   publishNode,
   tabIconFor,
 }: GameStudioTopbarProps) {
   const { t } = useI18n();
   const [switcherOpen, setSwitcherOpen] = useState(false);
-  const [audioMenuOpen, setAudioMenuOpen] = useState(false);
   const [searchTouched, setSearchTouched] = useState(false);
   const urlInputRef = useRef<HTMLInputElement>(null);
   const submittedFromSwitcherRef = useRef(false);
 
   useEffect(() => {
     setSwitcherOpen(false);
-    setAudioMenuOpen(false);
     setSearchTouched(false);
     submittedFromSwitcherRef.current = false;
-  }, [active, activeTab, activeArtifact?.id, showNewTab]);
+  }, [active, activeView, activeArtifact?.id, showNewTab]);
 
   useEffect(() => {
-    if (!switcherOpen && !audioMenuOpen) return;
+    if (!switcherOpen) return;
     const onWindowBlur = () => {
-      if (switcherOpen && !submittedFromSwitcherRef.current) {
+      if (!submittedFromSwitcherRef.current) {
         onResetAddressDraft?.();
       }
       submittedFromSwitcherRef.current = false;
       setSwitcherOpen(false);
-      setAudioMenuOpen(false);
       setSearchTouched(false);
     };
     window.addEventListener('blur', onWindowBlur);
     return () => window.removeEventListener('blur', onWindowBlur);
-  }, [switcherOpen, audioMenuOpen, onResetAddressDraft]);
+  }, [switcherOpen, onResetAddressDraft]);
 
-  const isAudioSilent = audioMuted || audioVolume <= 0.001;
-  const audioPercent = isAudioSilent ? 0 : Math.round(audioVolume * 100);
-  const audioIcon = isAudioSilent
-    ? 'volume-mute-line'
-    : audioVolume >= 0.5
-      ? 'volume-up-line'
-      : 'volume-down-line';
-
-  const visibleTabs = useMemo(() => {
-    return GAME_STUDIO_TAB_REGISTRY.filter(item => {
-      if (!item.enabled) return false;
-      if (item.id === 'code') return hasCodeView;
-      if (item.id === 'publish') return hasPublishView;
-      if (item.id === 'trailer') return hasTrailerView;
-      return true;
-    });
-  }, [hasCodeView, hasPublishView, hasTrailerView]);
-
-  const activeTabMeta = visibleTabs.find(item => item.id === activeTab) ?? visibleTabs[0];
+  const visibleTabs = GAME_STUDIO_TAB_REGISTRY.filter(item => item.enabled && (item.id !== 'code' || hasCodeView));
+  const viewLabel = activeView === 'publish' ? 'Publish'
+    : activeView === 'trailer' ? 'Trailer'
+    : visibleTabs.find(item => item.id === activeView)?.label ?? 'Preview';
   const isWebOrNewTab = activeArtifact?.kind === 'web' || showNewTab;
   const trimmedDraft = addressDraft.trim();
   const normalizedDraft = trimmedDraft ? normalizeAddress(trimmedDraft) : null;
@@ -227,76 +190,77 @@ export function GameStudioTopbar({
 
   return (
     <header className="om-sa-viewer-toolbar om-sa-game-studio-bar" data-game-studio>
-      <div className="om-sa-game-studio-tabs" role="tablist" aria-label={t('Game Studio views')}>
-        {visibleTabs.map(tab => {
-          const isActive = activeTab === tab.id;
-          const showPublishDot = tab.id === 'publish' && hasPublished;
-          return (
-            <Tooltip key={tab.id} label={t(tab.label)}>
-              <Button
-                variant="plain"
-                type="button"
-                role="tab"
-                aria-selected={isActive}
-                aria-label={t(tab.label)}
-                className="om-sa-game-studio-tab"
-                data-tab-id={tab.id}
-                data-active={isActive || undefined}
-                onClick={() => onSelectStudioTab(tab.id)}
-              >
-                <RemixIcon name={tab.icon} size={14} />
-                <span className="om-sa-game-tab-label">{t(tab.label)}</span>
-                {showPublishDot && (
-                  <span className="om-sa-game-tab-dot" aria-hidden="true" />
-                )}
-              </Button>
+      <div className="om-sa-game-studio-views">
+        <div className="om-sa-game-studio-tabs" role="tablist" aria-label={t('Game Studio views')}>
+          {visibleTabs.map(tab => {
+            const isActive = activeView === tab.id;
+            return (
+              <Tooltip key={tab.id} label={t(tab.label)}>
+                <Button
+                  variant="plain"
+                  type="button"
+                  role="tab"
+                  aria-selected={isActive}
+                  aria-label={t(tab.label)}
+                  className="om-sa-game-studio-tab"
+                  data-tab-id={tab.id}
+                  data-active={isActive || undefined}
+                  onClick={() => onSelectStudioTab(tab.id)}
+                >
+                  <RemixIcon name={tab.icon} size={14} />
+                  <span className="om-sa-game-tab-label">{t(tab.label)}</span>
+                </Button>
+              </Tooltip>
+            );
+          })}
+        </div>
+        {activeView === 'preview' && (
+          <>
+            <Tooltip label={t('Reload')}>
+              <IconButton
+                variant="ghost"
+                className="motion-icon-button"
+                aria-label={t('Reload')}
+                disabled={!activeArtifact}
+                onClick={onReload}
+                icon={<RemixIcon name="refresh-line" size={14} />}
+              />
             </Tooltip>
-          );
-        })}
+            {audioNode}
+          </>
+        )}
       </div>
 
       <div className="om-sa-game-studio-center">
-        {activeTab === 'preview' ? (
+        {activeView === 'preview' ? (
           <>
             <div className="om-sa-game-browser-bar">
               {viewportNode}
 
-              <div className="om-sa-nav-btns">
-                {isWebOrNewTab && (
-                  <>
-                    <Tooltip label={t('Back')}>
-                      <IconButton
-                        variant="ghost"
-                        className="motion-icon-button"
-                        aria-label={t('Back')}
-                        disabled={activeArtifact?.kind !== 'web' || !canGoBack}
-                        onClick={onBack}
-                        icon={<RemixIcon name="arrow-left-line" size={14} />}
-                      />
-                    </Tooltip>
-                    <Tooltip label={t('Forward')}>
-                      <IconButton
-                        variant="ghost"
-                        className="motion-icon-button"
-                        aria-label={t('Forward')}
-                        disabled={activeArtifact?.kind !== 'web' || !canGoForward}
-                        onClick={onForward}
-                        icon={<RemixIcon name="arrow-right-line" size={14} />}
-                      />
-                    </Tooltip>
-                  </>
-                )}
-                <Tooltip label={t('Reload')}>
-                  <IconButton
-                    variant="ghost"
-                    className="motion-icon-button"
-                    aria-label={t('Reload')}
-                    disabled={!activeArtifact}
-                    onClick={onReload}
-                    icon={<RemixIcon name="refresh-line" size={14} />}
-                  />
-                </Tooltip>
-              </div>
+              {isWebOrNewTab && (
+                <div className="om-sa-nav-btns">
+                  <Tooltip label={t('Back')}>
+                    <IconButton
+                      variant="ghost"
+                      className="motion-icon-button"
+                      aria-label={t('Back')}
+                      disabled={activeArtifact?.kind !== 'web' || !canGoBack}
+                      onClick={onBack}
+                      icon={<RemixIcon name="arrow-left-line" size={14} />}
+                    />
+                  </Tooltip>
+                  <Tooltip label={t('Forward')}>
+                    <IconButton
+                      variant="ghost"
+                      className="motion-icon-button"
+                      aria-label={t('Forward')}
+                      disabled={activeArtifact?.kind !== 'web' || !canGoForward}
+                      onClick={onForward}
+                      icon={<RemixIcon name="arrow-right-line" size={14} />}
+                    />
+                  </Tooltip>
+                </div>
+              )}
 
               <Popover
                 open={switcherOpen}
@@ -328,7 +292,7 @@ export function GameStudioTopbar({
                     aria-label={t('Switch preview tab or enter URL')}
                     aria-expanded={switcherOpen}
                   >
-                    <RemixIcon name={targetIcon} size={13} />
+                    {targetIcon && <RemixIcon name={targetIcon} size={13} className="om-sa-game-target-icon" />}
                     <span className="om-sa-game-target-label">
                       {targetDisplayLabel || t('New tab')}
                     </span>
@@ -434,7 +398,6 @@ export function GameStudioTopbar({
 
                     {filteredOpenTabs.length > 0 && (
                       <div className="om-sa-game-switcher-section">
-                        <span className="om-sa-game-switcher-heading">{t('Open tabs')}</span>
                         <div className="om-sa-game-tab-list" role="menu" aria-label={t('Viewer tabs')}>
                           {filteredOpenTabs.map(tab => {
                             const isCurrent = !showNewTab && activeArtifact?.id === tab.id;
@@ -502,78 +465,6 @@ export function GameStudioTopbar({
                   )}
                 </div>
               </Popover>
-
-              {showAudioControl && onToggleAudioMute && onChangeAudioVolume && (
-                <Popover
-                  open={audioMenuOpen}
-                  onOpenChange={setAudioMenuOpen}
-                  openOnHover
-                  side="bottom"
-                  align="center"
-                  initialFocus={false}
-                  aria-label={t('Preview volume')}
-                  className="om-sa-game-audio-popover"
-                  trigger={
-                    <IconButton
-                      variant="ghost"
-                      className="motion-icon-button om-sa-game-audio-btn"
-                      data-muted={isAudioSilent || undefined}
-                      aria-label={t(isAudioSilent ? 'Unmute audio' : 'Mute audio')}
-                      aria-pressed={isAudioSilent}
-                      onClick={() => onToggleAudioMute()}
-                      icon={<RemixIcon name={audioIcon} size={14} />}
-                    />
-                  }
-                >
-                  <div className="om-sa-game-audio-controls">
-                    <IconButton
-                      variant="ghost"
-                      className="motion-icon-button om-sa-game-audio-inner-btn"
-                      data-muted={isAudioSilent || undefined}
-                      aria-label={t(isAudioSilent ? 'Unmute audio' : 'Mute audio')}
-                      aria-pressed={isAudioSilent}
-                      onClick={() => onToggleAudioMute()}
-                      icon={<RemixIcon name={audioIcon} size={14} />}
-                    />
-                    <Slider
-                      label={t('Preview volume')}
-                      min={0}
-                      max={100}
-                      step={1}
-                      value={audioPercent}
-                      onPreview={value => onChangeAudioVolume(value / 100)}
-                      onCommit={value => onChangeAudioVolume(value / 100)}
-                      className="om-sa-game-audio-slider"
-                    />
-                    <span className="om-sa-game-audio-pct">{audioPercent}%</span>
-                  </div>
-                </Popover>
-              )}
-
-              {externalHref && (
-                <Tooltip label={t('Open external')}>
-                  <IconButton
-                    variant="ghost"
-                    className="motion-icon-button om-sa-game-external-btn"
-                    aria-label={t('Open external')}
-                    onClick={() => window.open(externalHref, '_blank', 'noopener,noreferrer')}
-                    icon={<RemixIcon name="external-link-line" size={14} />}
-                  />
-                </Tooltip>
-              )}
-
-              {onSurpriseMe && (
-                <Tooltip label={t('Surprise me')}>
-                  <IconButton
-                    variant="ghost"
-                    className="motion-icon-button om-sa-surprise-tab-btn"
-                    data-browser-game-surprise
-                    aria-label={t('Surprise me')}
-                    onClick={onSurpriseMe}
-                    icon={<RemixIcon name="gamepad-line" size={14} />}
-                  />
-                </Tooltip>
-              )}
             </div>
 
             {(annotateNode || (!compactToolbar && screenshotNode) || consoleNode) && (
@@ -592,20 +483,21 @@ export function GameStudioTopbar({
                 <span className="om-sa-game-context-sep" aria-hidden="true">·</span>
               </>
             )}
-            <span>{t(activeTabMeta.label)}</span>
+            <span>{t(viewLabel)}</span>
           </div>
         )}
       </div>
 
       <div className="om-sa-game-studio-actions">
-        {activeTab === 'preview' ? gameBuildStatusNode : null}
-        {activeTab === 'preview' ? extraToolsNode : null}
+        {activeView === 'preview' ? gameBuildStatusNode : null}
+        {activeView === 'preview' ? extraToolsNode : null}
         {remixNode}
         {shareNode}
+        {runtimeErrorsNode}
         {publishNode}
         {browserMenuNode}
 
-        {((activeTab === 'preview' && (Boolean(gameBuildStatusNode) || Boolean(extraToolsNode))) || remixNode || shareNode || publishNode || browserMenuNode) && (
+        {((activeView === 'preview' && (Boolean(gameBuildStatusNode) || Boolean(extraToolsNode))) || remixNode || shareNode || publishNode || browserMenuNode) && (
           <span className="om-sa-toolbar-divider" aria-hidden="true" />
         )}
 
@@ -622,7 +514,7 @@ export function GameStudioTopbar({
           <Tooltip label={t('Close viewer')}>
             <IconButton
               variant="ghost"
-              className="motion-icon-button"
+              className="motion-icon-button om-sa-game-close-viewer"
               aria-label={t('Close viewer')}
               onClick={onClosePane}
               icon={<RemixIcon name="close-line" size={16} />}

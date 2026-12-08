@@ -1134,6 +1134,63 @@ describe('SoundStudioWorkspace', () => {
     expect(classifyAudioTrackTab('opendesign:acme/impact-v1', undefined, 'generated', 'sfx')).toBe('sfx');
   });
 
+  it.each([
+    ['music', accountMusic],
+    ['sfx', falSfx],
+    ['speech', elevenSpeech],
+  ] as const)('shows the cloud subscription gate instead of setup for %s', async (tab, sourceModel) => {
+    const id = 'opendesign:' + sourceModel.modelId;
+    const studio = makeStudio(tab, id, []);
+    const provider = { id: 'opendesign', label: 'OpenDesign', enabled: true, configured: true, available: false,
+      credentialSource: 'environment' as const, verification: 'verified' as const, mediaEntitlement: 'not-included' as const, plan: 'free' };
+    const cachedModel = { ...sourceModel, id, provider: provider.id };
+    chromeMocks.openSubscriptionSettings.mockClear();
+    for (const models of [[], [cachedModel]]) {
+      studio.catalog.catalog = { models, status: { providers: [provider], routes: {}, capabilities: [], agents: [] } };
+      await renderSound(studio, { assets: [], initialPrompt: 'A short audio clip' });
+      const gate = host.querySelector('[data-testid="sound-studio-free-gate"]')!;
+      expect(gate?.textContent ?? '').toContain('Signed in; multimodal generation requires OpenDesign Plus or above');
+      expect(host.textContent).not.toMatch(/needs setup before generating|Configure a .*provider|This task’s model is unavailable/);
+      expect(host.querySelector('button[aria-label="Generation model"]')).toBeNull();
+      expect(host.querySelector('.om-sound-param-card, .om-sound-advanced')).toBeNull();
+      const submit = host.querySelector<HTMLButtonElement>('.om-creation-submit-button')!;
+      expect(submit.disabled).toBe(true);
+      await act(async () => {
+        submit.click();
+        host.querySelector('textarea')?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', metaKey: true, bubbles: true }));
+        gate.querySelector('button')!.click();
+      });
+    }
+    expect(assetRequestMock).not.toHaveBeenCalled();
+    expect(chromeMocks.openSubscriptionSettings).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(['plus', 'local', 'guest'] as const)('keeps the Sound Studio model and its %s behavior', async plan => {
+    const provider = {
+      id: 'opendesign', label: 'OpenDesign', enabled: true,
+      available: plan === 'plus', configured: plan !== 'local',
+      credentialSource: plan === 'local' ? 'none' as const : 'environment' as const,
+      verification: 'verified' as const, mediaEntitlement: plan === 'plus' ? 'included' as const : undefined,
+    };
+    const model = { ...accountMusic, id: 'opendesign:' + accountMusic.modelId, provider: provider.id };
+    const studio = makeStudio('music', model.id, []);
+    studio.catalog.catalog = {
+      models: [model], status: { providers: [provider], routes: {}, capabilities: [], agents: [] },
+    };
+    await renderSound(studio, { assets: [], initialPrompt: 'A short audio clip' });
+
+    expect(host.querySelector('[data-testid="sound-studio-free-gate"]')).toBeNull();
+    expect(host.querySelector('button[aria-label="Generation model"]')).not.toBeNull();
+    const submit = host.querySelector<HTMLButtonElement>('.om-creation-submit-button')!;
+    expect(submit.disabled).toBe(plan !== 'plus');
+    if (plan === 'local') expect(host.textContent).toContain('OpenDesign needs setup before generating.');
+    if (plan === 'plus') {
+      expect(host.querySelector('.om-sound-param-card, .om-sound-advanced')).not.toBeNull();
+      await act(async () => submit.click());
+      expect(assetRequestMock).toHaveBeenCalledWith(expect.objectContaining({ action: 'generate', model: model.id }));
+    }
+  });
+
   it('blocks unentitled Sound Studio submissions, validates 3–300s music and sends the SFX capability with a 450-character limit', async () => {
     // 1. Free/Go account with mediaEntitlement === 'not-included' shows the upgrade gate and disables Generate.
     const gatedStudio = makeStudio('music', null, ['account']);

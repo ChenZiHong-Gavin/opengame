@@ -1,7 +1,8 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { isIPv4 } from 'node:net';
 import path from 'node:path';
-import { rpc, releaseRegistry, modernMcpServer, type McpRpcOptions } from '../mcp.ts';
+import { rpc, releaseRegistry, modernMcpServer, type McpRpcOptions, type McpScopedTool } from '../mcp.ts';
 import { resolveDefaultV2KernelMode } from '../shared/opendesign-kernel-tools.ts';
 import { hasMcpEnvelope, loadModernMcpSdk, modernMcpVersion } from '../shared/mcp-modern.ts';
 import {
@@ -9,7 +10,7 @@ import {
   MCP_TOKEN_PREFIX,
   buildRemoteMcpConfigs,
   normalizeMcpTokenLabel,
-  normalizeMcpTokenScope,
+  isMcpTokenScope,
   type CreatedMcpToken,
   type McpHttpStatus,
   type McpTokenScope,
@@ -65,15 +66,103 @@ function sha256Hex(value: string): string {
   return createHash('sha256').update(value, 'utf8').digest('hex');
 }
 
-function isLoopbackHost(hostHeader: string | undefined): boolean {
-  if (!hostHeader) return false;
+function matchesBearer(header: string | undefined, credential: string | undefined): boolean {
+  if (!header || !credential) return false;
+  const received = Buffer.from(header);
+  const expected = Buffer.from(`Bearer ${credential}`);
+  return received.length === expected.length && timingSafeEqual(received, expected);
+}
+
+function isLoopbackAddress(address: string | undefined): boolean {
+  if (address === '::1') return true;
+  const ipv4 = address?.replace(/^::ffff:/i, '') ?? '';
+  return isIPv4(ipv4) && ipv4.startsWith('127.');
+}
+
+function isLocalPublicOrigin(origin: string | undefined): boolean {
+  if (!origin?.trim()) return true;
   try {
-    const hostname = new URL(`http://${hostHeader}`).hostname.toLowerCase();
-    return hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '[::1]' || hostname === '::1';
+    const { protocol, hostname } = new URL(origin);
+    return (protocol === 'http:' || protocol === 'https:')
+      && (hostname === 'localhost' || hostname === '[::1]' || isLoopbackAddress(hostname));
   } catch {
     return false;
   }
 }
+
+export function isDirectLoopback(req: IncomingMessage): boolean {
+  // Forwarding headers can require authentication, but can never grant local trust.
+  return isLoopbackAddress(req.socket.remoteAddress)
+    && isLoopbackAddress(req.socket.localAddress)
+    && !Object.keys(req.headers).some(name => name === 'forwarded' || name === 'via'
+      || name === 'x-real-ip' || name === 'cf-connecting-ip' || name.startsWith('x-forwarded-'));
+}
+
+function isLocalMcpListener(env: NodeJS.ProcessEnv): boolean {
+  return deploymentMode(env) === 'local'
+    && isLoopbackAddress(env.MOTION_BIND_HOST?.trim() || '127.0.0.1')
+    && isLocalPublicOrigin(env.MOTION_PUBLIC_ORIGIN);
+}
+
+function hasEntries(value: unknown): boolean {
+  return Array.isArray(value) && value.length > 0;
+}
+
+function requiresAdmin(tool: McpScopedTool, rawArgs?: unknown): boolean {
+  const args = (rawArgs ?? {}) as Record<string, unknown>;
+  const params = (args.params ?? {}) as Record<string, unknown>;
+  switch (tool.name) {
+    case 'opendesign_publish':
+    case 'openmotion_game_publish':
+    case 'openmotion_game_wechat':
+    case 'opendesign_automation':
+      return true;
+    case 'openmotion_design_project':
+      return args.action === 'delete' || args.action === 'deploy' || args.action === 'unpublish';
+    case 'opendesign_project_write':
+      return args.studio === 'design' && args.action === 'restore_version';
+    case 'openmotion_design_comments':
+      return args.action === 'delete';
+    case 'openmotion_manage_project':
+      return args.action === 'delete' || (args.action === 'comments' && args.operation === 'delete');
+    case 'opendesign_studio_action':
+      return args.studio === 'design' && args.action === 'comments'
+        && (params.subAction === 'delete' || params.action === 'delete');
+    case 'openmotion_design_edit':
+      return args.action === 'restore_version' || hasEntries(args.deletes);
+    case 'openmotion_game_write_files':
+      return hasEntries(args.deletePaths) || args.replaceAll === true;
+    case 'opendesign_file_write':
+      return hasEntries(args.deletes) || hasEntries(params.deletePaths) || params.replaceAll === true;
+    case 'opendesign_asset_write':
+      return args.action === 'brand_kit_write' && (args.operation === 'remove' || params.operation === 'remove');
+    case 'openmotion_assets':
+    case 'openmotion_assets_use':
+    case 'openmotion_asset_manage': {
+      const webPublish = args.webPublish as { command?: unknown } | undefined;
+      return (args.action === 'web_publish' && webPublish?.command !== 'status' && webPublish?.command !== 'list')
+        || args.action === 'trigger' || args.action === 'batch'
+        || (args.action === 'brand_kit' && (args.brandKit as { operation?: unknown } | undefined)?.operation === 'remove');
+    }
+    default:
+      return false;
+  }
+}
+
+function scopeAllowsTool(scope: McpTokenScope, tool: McpScopedTool, args?: unknown): boolean {
+  return scope === 'admin' || tool.annotations?.readOnlyHint === true
+    || (scope === 'write' && !requiresAdmin(tool, args));
+}
+
+// These tools have callable read actions even though their discovery hints describe
+// the most consequential action. Keep them discoverable without granting mutation.
+const toolsWithReadActions = new Set([
+  'opendesign_publish',
+  'opendesign_studio_action',
+  'openmotion_asset_manage',
+  'openmotion_game_tune',
+  'openmotion_game_wechat',
+]);
 
 function sendJson(res: ServerResponse, status: number, payload: unknown, headers: Record<string, string> = {}): void {
   res.writeHead(status, {
@@ -134,7 +223,7 @@ export class McpTokenStore {
   async list(): Promise<McpTokenSummary[]> {
     const state = await this.load();
     return state.tokens
-      .filter(token => !token.revoked)
+      .filter(token => !token.revoked && isMcpTokenScope(token.scope))
       .map(token => ({
         id: token.id,
         label: token.label,
@@ -151,7 +240,8 @@ export class McpTokenStore {
     endpoint: string,
   ): Promise<CreatedMcpToken> {
     const label = normalizeMcpTokenLabel(labelInput);
-    const scope = normalizeMcpTokenScope(scopeInput);
+    const scope = scopeInput === undefined ? 'read' : scopeInput;
+    if (!isMcpTokenScope(scope)) throw new Error('MCP token scope must be read, write, or admin');
     const rawToken = `${MCP_TOKEN_PREFIX}${randomBytes(24).toString('hex')}`;
     const id = randomUUID();
     const createdAt = new Date().toISOString();
@@ -208,7 +298,7 @@ export class McpTokenStore {
         break;
       }
     }
-    if (!matched) {
+    if (!matched || !isMcpTokenScope(matched.scope)) {
       throw new Error('Invalid MCP Bearer token');
     }
 
@@ -243,7 +333,18 @@ export class McpHttpGateway {
   }
 
   isAuthRequired(env: NodeJS.ProcessEnv = process.env): boolean {
-    return deploymentMode(env) === 'cloud' || env.MOTION_MCP_REQUIRE_AUTH === '1';
+    return !isLocalMcpListener(env) || env.MOTION_MCP_REQUIRE_AUTH === '1';
+  }
+
+  canManageTokens(req: IncomingMessage, options: {
+    editorToken?: string;
+    mcpManagementToken?: string;
+    env?: NodeJS.ProcessEnv;
+  } = {}): boolean {
+    const { editorToken, mcpManagementToken, env } = options;
+    return matchesBearer(req.headers.authorization, editorToken)
+      || matchesBearer(req.headers.authorization, mcpManagementToken)
+      || (!this.isAuthRequired(env) && isDirectLoopback(req));
   }
 
   async status(fallbackOrigin: string, env: NodeJS.ProcessEnv = process.env): Promise<McpHttpStatus> {
@@ -319,17 +420,17 @@ export class McpHttpGateway {
     env: NodeJS.ProcessEnv = process.env,
   ): Promise<{ scope: McpTokenScope; tokenId?: string }> {
     const authHeader = req.headers.authorization;
-    if (typeof authHeader === 'string' && authHeader.trim()) {
-      if (editorToken && authHeader === `Bearer ${editorToken}`) {
+    if (authHeader !== undefined) {
+      if (matchesBearer(authHeader, editorToken)) {
         return { scope: 'admin' };
       }
       const verified = await this.tokenStore.verify(authHeader);
       return { scope: verified.scope, tokenId: verified.id };
     }
-    if (this.isAuthRequired(env) || !isLoopbackHost(req.headers.host)) {
+    if (this.isAuthRequired(env) || !isDirectLoopback(req)) {
       throw new Error('MCP Bearer token required');
     }
-    return { scope: 'write' };
+    return { scope: 'read' };
   }
 
   async handle(
@@ -371,10 +472,11 @@ export class McpHttpGateway {
     const callerSurfaceHeader = req.headers['x-opengame-caller-surface'];
     const callerSurface = normalizeMcpCallerSurface(Array.isArray(callerSurfaceHeader) ? callerSurfaceHeader[0] : callerSurfaceHeader);
     const rpcOptions: McpRpcOptions = {
-      authorizeToolCall: tool => {
-        if (auth.scope === 'read' && tool.annotations?.readOnlyHint !== true) {
+      canListTool: tool => scopeAllowsTool(auth.scope, tool) || toolsWithReadActions.has(tool.name),
+      authorizeToolCall: (tool, args) => {
+        if (!scopeAllowsTool(auth.scope, tool, args)) {
           throw Object.assign(
-            new Error(`MCP_SCOPE_FORBIDDEN: Token scope "read" cannot invoke "${tool.name}"`),
+            new Error(`MCP_SCOPE_FORBIDDEN: Token scope "${auth.scope}" cannot invoke "${tool.name}"`),
             { jsonRpcCode: -32003 },
           );
         }
@@ -397,7 +499,7 @@ export class McpHttpGateway {
       const request = new Request('http://localhost' + MCP_HTTP_PATH, { method: req.method, headers });
       const sdk = await loadModernMcpSdk();
       const reply = await sdk.runModernMcpHttp(request, payload, () => modernMcpServer(sdk, this.store, rpcOptions));
-      res.writeHead(reply.status, reply.headers);
+      res.writeHead(reply.status, { ...reply.headers, 'cache-control': 'no-store' });
       res.end(reply.body);
     };
     if (claimsModern && req.method !== 'POST') {

@@ -5,9 +5,13 @@ import path from 'node:path';
 import test from 'node:test';
 import { handler } from '../server.ts';
 import { mcpHttpFor } from '../gateway/mcp-http.ts';
-import { catalogDimension, searchModels } from '../gateway/model-catalog.ts';
-import { superAgentConversations } from '../gateway/super-agent.ts';
+import { catalogDimension, resetModelCatalogCacheForTests, searchModels } from '../gateway/model-catalog.ts';
+import { GAME_ASSETS_RESOURCE_ID, loadPrismGameAssets, resetPrismGameAssetsCacheForTests } from '../shared/prism-game-assets.ts';
+import { SuperAgentConversations, superAgentConversations } from '../gateway/super-agent.ts';
+import type { AssetAgentRpc } from '../gateway/asset-chat.ts';
+import { AssetLibrary } from '../gateway/asset-library.ts';
 import { pluginRoot } from '../hyperframes.ts';
+import { Phase1Service } from '../phase1.ts';
 import { fixture } from './fixtures.ts';
 import { assetManageTool } from '../shared/capability-tools.ts';
 import { validateInput } from '../shared/phase1-tools.ts';
@@ -91,7 +95,9 @@ test('model catalog shares scoped search, browsing and verified workspace downlo
     assert.equal(models[0].sourceUrl, source.url);
     assert.equal(models[0].license, 'CC0');
     const home = (await (await local(`${origin}/motion-api/model-catalog/search?q=%20`)).json()).models;
+    // Online home pages keep the live provider order and count verbatim; built-in kits are the offline fallback.
     assert.deepEqual(home.map((row: any) => row.title), ['plant', 'building', 'character', 'Chair']);
+    assert.ok(home.every((row: any) => row.provider !== 'opengame-kits'));
     assert.deepEqual((await call('search_models', 'read', { query: '' })).result.structuredContent.models, home);
     assert.deepEqual(searchQueries.sort(), ['building', 'character', 'plant', 'vehicle', 'wooden chair']);
     assert.equal((await call('browse_models', 'read', { conversationId: chat.id })).error.code, -32003);
@@ -184,10 +190,10 @@ test('2D searches keep free source links, verify single original PNGs and scope 
   });
   assert.equal(catalogDimension(null), '3d');
   assert.equal(catalogDimension(' 2D '), '2d');
-  await assert.rejects(searchModels('forest', '4d'), /Choose 2d or 3d/);
+  await assert.rejects(searchModels('forest', '4d'), /Choose 2d, 3d, texture, or audio/);
   const [first, second, three] = await Promise.all([searchModels('forest', '2d'), searchModels('forest', '2d'), searchModels('forest')]);
   assert.deepEqual(first, second);
-  assert.deepEqual(three.models, []);
+  assert.deepEqual(three.models.map(row => row.id), ['opengame-kits:nature/alpine_pine']);
   assert.deepEqual(first.models.map(row => [row.id, row.downloadable]), [[id, true], [archive.id, false], [kenney.id, false], [itch.id, false]]);
   assert.equal(first.models[0].author, detail.author);
   assert.equal(first.models[0].dimension, '2d');
@@ -303,3 +309,409 @@ test('direct GLBs verify provider metadata, enforce transfer limits and record o
   await assert.rejects(chats.acquireModel(chat.id, id), /GLB header/);
   assert.deepEqual(await readdir(workspace), folders);
 }, false));
+
+test('built-in opengame-kits props browse offline, serve PNG previews, and acquire verified GLBs', t => fixture(async store => {
+  const server = createServer((req, res) => { void handler(req, res, store, { runtimeRoot: pluginRoot }); });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const origin = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const chats = superAgentConversations(store);
+  const local = globalThis.fetch;
+  let remoteCalls = 0;
+  t.mock.method(globalThis, 'fetch', async (input: string, init?: RequestInit) => {
+    const url = new URL(String(input));
+    if (url.origin === origin) return local(input, init);
+    remoteCalls++;
+    throw new Error('Offline remote catalog');
+  });
+  try {
+    const kitsRes = await (await local(`${origin}/motion-api/model-catalog/search?q=opengame-kits`)).json();
+    assert.equal(kitsRes.models.length, 24);
+    assert.equal(typeof kitsRes.nextCursor, 'string');
+    const moreKits = await (await local(`${origin}/motion-api/model-catalog/search?q=opengame-kits&cursor=${encodeURIComponent(kitsRes.nextCursor)}`)).json();
+    const models = [...kitsRes.models, ...moreKits.models];
+    assert.equal(moreKits.nextCursor, null);
+    assert.equal(models.length, 42);
+    assert.equal(new Set(models.map(model => model.id)).size, models.length);
+    assert.equal(remoteCalls, 0);
+    assert.ok(models.every(model => model.provider === 'opengame-kits' && model.downloadable === true && model.license === 'Apache-2.0'));
+
+    // Offline resilience: keyword search still returns matching built-in kits when remote catalog fails.
+    const fighterRes = await (await local(`${origin}/motion-api/model-catalog/search?q=starfighter`)).json();
+    assert.equal(fighterRes.models[0].id, 'opengame-kits:vehicles/starfighter');
+    assert.equal(fighterRes.models[0].thumbnailUrl, '/motion-api/model-catalog/kit-preview/vehicles/starfighter.png');
+
+    // Offline resilience: an empty query falls back to the featured kits only when the remote catalog fails.
+    resetModelCatalogCacheForTests();
+    const offlineHome = await searchModels('');
+    assert.deepEqual(offlineHome.models.map(row => row.id).sort(), [
+      'opengame-kits:environment/treasure_chest',
+      'opengame-kits:towers/arcane_tower',
+      'opengame-kits:vehicles/starfighter',
+      'opengame-kits:weapons/runeblade',
+    ]);
+    assert.ok(offlineHome.models.every(row => row.provider === 'opengame-kits' && row.downloadable === true));
+
+    // Preview PNG route serves valid PNG bytes and rejects unknown/invalid entries.
+    const pngRes = await local(`${origin}${fighterRes.models[0].thumbnailUrl}`);
+    assert.equal(pngRes.status, 200);
+    assert.equal(pngRes.headers.get('content-type'), 'image/png');
+    const pngBytes = Buffer.from(await pngRes.arrayBuffer());
+    assert.deepEqual(pngBytes.subarray(0, 4), Buffer.from([137, 80, 78, 71]));
+    assert.equal((await local(`${origin}/motion-api/model-catalog/kit-preview/vehicles/nonexistent.png`)).status, 404);
+
+    // Acquiring a built-in kit writes a verified GLB, semantic provenance, AND registers a publish-safe AssetLibrary mediaUrl.
+    const chat = await chats.create();
+    const droneRes = await (await local(`${origin}/motion-api/model-catalog/search?q=quadcopter`)).json();
+    const drone = droneRes.models[0];
+    assert.equal(drone.id, 'opengame-kits:characters/scout_drone');
+    const dronePreview = await local(`${origin}${drone.thumbnailUrl}`);
+    assert.equal(dronePreview.status, 200);
+    assert.equal(dronePreview.headers.get('content-type'), 'image/png');
+    assert.deepEqual(Buffer.from(await dronePreview.arrayBuffer()).subarray(0, 4), Buffer.from([137, 80, 78, 71]));
+    const acquiredDrone = await chats.acquireModel(chat.id, drone.id);
+    assert.deepEqual(acquiredDrone.movableNodes, ['rotor_1', 'rotor_2', 'rotor_3', 'rotor_4']);
+    const acquired: any = await chats.acquireModel(chat.id, 'opengame-kits:towers/arcane_tower');
+    const { artifact } = acquired;
+    assert.equal(artifact.kind, 'workspace-file');
+    assert.match(artifact.filePath!, /arcane_tower\.glb$/);
+    assert.ok(acquired.assetId && acquired.versionId);
+    assert.equal(acquired.mediaUrl, `/motion-api/assets/${acquired.assetId}/versions/${acquired.versionId}/file`);
+    assert.ok(Array.isArray(acquired.semanticSlots) && acquired.semanticSlots.includes('primary'));
+    assert.ok(Array.isArray(acquired.movableNodes) && acquired.movableNodes.includes('crystal'));
+    // Re-acquiring is idempotent and restores a trashed AssetLibrary entry so publish bundling still succeeds.
+    const library = new AssetLibrary(store);
+    await library.update(acquired.assetId, { trashed: true });
+    const second: any = await chats.acquireModel(chat.id, 'opengame-kits:towers/arcane_tower');
+    assert.equal(second.assetId, acquired.assetId);
+    assert.equal(second.mediaUrl, acquired.mediaUrl);
+    assert.equal((await library.get(acquired.assetId)).trashedAt, undefined);
+    // The publish-safe library URL serves the verified GLB directly over HTTP.
+    const mediaRes = await local(`${origin}${acquired.mediaUrl}`);
+    assert.equal(mediaRes.status, 200);
+    const mediaBytes = Buffer.from(await mediaRes.arrayBuffer());
+    assert.equal(mediaBytes.toString('ascii', 0, 4), 'glTF');
+    const workspace = path.join(store.directory, 'super-agent', 'work', chat.id);
+    const glbBytes = await readFile(path.join(workspace, artifact.filePath!));
+    assert.equal(glbBytes.toString('ascii', 0, 4), 'glTF');
+    const provenance = JSON.parse(await readFile(path.join(workspace, path.dirname(artifact.filePath!), 'provenance.json'), 'utf8'));
+    assert.equal(provenance.provider, 'opengame-kits');
+    assert.equal(provenance.license.name, 'Apache-2.0');
+    assert.equal(provenance.license.attributionRequired, true);
+    assert.equal(provenance.license.url, 'https://www.apache.org/licenses/LICENSE-2.0');
+    assert.ok(provenance.semanticSlots.includes('primary'));
+    assert.ok(provenance.movableNodes.includes('crystal'));
+  } finally {
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  }
+}, false));
+
+test('Super Agent chat acquire_catalog binds built-in kits to the current conversation offline and rejects other conversations', t => fixture(async store => {
+  let remoteCalls = 0;
+  t.mock.method(globalThis, 'fetch', async () => { remoteCalls++; throw new Error('Offline remote catalog'); });
+  const results = new Map<number, any>();
+  const calls = [
+    { action: 'acquire_catalog', catalogId: 'opengame-kits:environment/treasure_chest', dimension: null, requestId: 'kit-1' },
+    { action: 'acquire_catalog', catalogId: 'opengame-kits:environment/treasure_chest', dimension: '3d', requestId: 'kit-2',
+      params: { conversationId: '00000000-0000-4000-8000-0000000000ff' } },
+  ];
+  class KitRpc {
+    onNotification: (msg: any) => void;
+    constructor(_bin: string, _cwd: string, onNotification: (msg: any) => void) { this.onNotification = onNotification; }
+    private call(index: number) {
+      queueMicrotask(() => this.onNotification({
+        id: 500 + index, method: 'item/tool/call',
+        params: { callId: `kit-call-${index}`, tool: 'opendesign_asset_write', arguments: calls[index] },
+      }));
+    }
+    async request(method: string) {
+      if (method === 'thread/start') return { thread: { id: 'thread-kit-1' } };
+      if (method === 'turn/start') { this.call(0); return { turn: { id: 'turn-kit-1' } }; }
+      return {};
+    }
+    send(payload: any) {
+      if (typeof payload.id !== 'number' || payload.id < 500) return;
+      results.set(payload.id - 500, payload.result);
+      if (payload.id - 500 + 1 < calls.length) this.call(payload.id - 500 + 1);
+      else queueMicrotask(() => this.onNotification({ method: 'turn/completed', params: { turn: { id: 'turn-kit-1', status: 'completed' } } }));
+    }
+    close() {}
+  }
+  const service = new SuperAgentConversations(store, { resolve: async () => '/usr/local/bin/codex', rpc: KitRpc as unknown as typeof AssetAgentRpc });
+  t.after(() => service.close());
+  const chat = await service.create({ engine: 'codex', permissionMode: 'auto' });
+  await service.start(chat.id, { requestId: 'req-kit-1', text: 'Add a treasure chest' }, {
+    origin: 'http://127.0.0.1:4173',
+    // Real kernel service: before the fix the call fell through here and failed with CONVERSATION_NOT_FOUND.
+    phase1: () => new Phase1Service(store, pluginRoot, { origin: () => 'http://127.0.0.1:4173', nativeUrl: () => undefined,
+      openProject: async () => {}, mutation: async task => task(), cancel: async () => {} }),
+  });
+  const done = await service.waitForChat(chat.id, AbortSignal.timeout(20_000));
+
+  const ok = results.get(0);
+  assert.equal(ok?.success, true, JSON.stringify(ok));
+  const value = JSON.parse(ok.contentItems[0].text);
+  assert.equal(value.error, undefined);
+  assert.match(value.artifact.filePath, /treasure_chest\.glb$/);
+  assert.ok(value.assetId && value.versionId);
+  const artifact = done.artifacts.find(a => a.id === value.artifact.id);
+  assert.ok(artifact, 'acquired kit is surfaced as a chat artifact');
+  assert.match(artifact!.filePath!, /treasure_chest\.glb$/);
+  const glb = await readFile(path.join(store.directory, 'super-agent', 'work', chat.id, artifact!.filePath!));
+  assert.equal(glb.toString('ascii', 0, 4), 'glTF');
+
+  const rejected = results.get(1);
+  assert.equal(rejected?.success, false, JSON.stringify(rejected));
+  assert.match(JSON.stringify(rejected), /current conversation/);
+  assert.equal(remoteCalls, 0);
+}, false));
+
+
+const samplePublication = {
+  resourceId: GAME_ASSETS_RESOURCE_ID,
+  environment: 'dev',
+  channel: 'default',
+  publicationId: '846ae052-daaf-4983-886f-e24336a4a25a',
+  defaultLocale: 'zh-CN',
+  content: {
+    'zh-CN': {
+      pageId: 'game-assets',
+      title: 'OpenGame 免费游戏资产库',
+      description: '精选 CC0 资产',
+      categories: [
+        { id: 'texture', name: '无缝贴图', assetType: 'texture', sortWeight: 100, isVisible: true },
+        { id: 'audio', name: '游戏音效', assetType: 'audio', sortWeight: 90, isVisible: true },
+      ],
+      assets: [
+        {
+          id: 'tex-polyhaven-red-brick',
+          name: '红砖墙无缝贴图',
+          summary: '写实红砖 PBR 材质',
+          categoryId: 'texture',
+          assetType: 'texture',
+          provider: 'polyhaven',
+          author: 'Poly Haven',
+          license: 'CC0 1.0',
+          sourceUrl: 'https://polyhaven.com/a/red_brick',
+          downloadUrl: 'https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/red_brick/red_brick_diff_1k.jpg',
+          previewUrl: 'https://cdn.polyhaven.com/asset_img/thumbs/red_brick.png?width=512',
+          fileFormat: 'jpg',
+          tags: ['砖墙', 'brick'],
+          downloadable: true,
+          sortWeight: 100,
+          isVisible: true,
+        },
+        {
+          id: 'kenney-interface-sounds',
+          name: 'Kenney 通用界面音效包',
+          summary: '100 条点击与弹窗 UI 音效',
+          categoryId: 'audio',
+          assetType: 'audio',
+          provider: 'kenney',
+          author: 'Kenney',
+          license: 'CC0 1.0',
+          sourceUrl: 'https://kenney.nl/assets/interface-sounds',
+          previewUrl: 'https://kenney.nl/media/pages/assets/interface-sounds/preview.png',
+          fileFormat: 'zip',
+          tags: ['ui', '界面'],
+          downloadable: false,
+          sortWeight: 90,
+          isVisible: true,
+        },
+      ],
+    },
+    en: {
+      pageId: 'game-assets',
+      title: 'OpenGame Free Game Asset Library',
+      description: 'Curated CC0 assets',
+      categories: [
+        { id: 'texture', name: 'Seamless Textures', assetType: 'texture', sortWeight: 100, isVisible: true },
+        { id: 'audio', name: 'Game Audio', assetType: 'audio', sortWeight: 90, isVisible: true },
+      ],
+      assets: [
+        {
+          id: 'tex-polyhaven-red-brick',
+          name: 'Red Brick',
+          summary: 'Tileable 1K CC0 PBR texture',
+          categoryId: 'texture',
+          assetType: 'texture',
+          provider: 'polyhaven',
+          author: 'Poly Haven',
+          license: 'CC0 1.0',
+          sourceUrl: 'https://polyhaven.com/a/red_brick',
+          downloadUrl: 'https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/red_brick/red_brick_diff_1k.jpg',
+          previewUrl: 'https://cdn.polyhaven.com/asset_img/thumbs/red_brick.png?width=512',
+          fileFormat: 'jpg',
+          tags: ['brick', 'texture'],
+          downloadable: true,
+          sortWeight: 100,
+          isVisible: true,
+        },
+        {
+          id: 'kenney-interface-sounds',
+          name: 'Kenney Interface Sounds',
+          summary: '100 CC0 UI clicks and feedback sounds',
+          categoryId: 'audio',
+          assetType: 'audio',
+          provider: 'kenney',
+          author: 'Kenney',
+          license: 'CC0 1.0',
+          sourceUrl: 'https://kenney.nl/assets/interface-sounds',
+          previewUrl: 'https://kenney.nl/media/pages/assets/interface-sounds/preview.png',
+          fileFormat: 'zip',
+          tags: ['ui', 'audio'],
+          downloadable: false,
+          sortWeight: 90,
+          isVisible: true,
+        },
+      ],
+    },
+  },
+};
+
+test('catalogDimension accepts 2d, 3d, texture, and audio', () => {
+  assert.equal(catalogDimension(undefined), '3d');
+  assert.equal(catalogDimension('2d'), '2d');
+  assert.equal(catalogDimension('texture'), 'texture');
+  assert.equal(catalogDimension('audio'), 'audio');
+  assert.throws(() => catalogDimension('video'));
+});
+
+test('loadPrismGameAssets parses localized Prism publication, skips malformed entries, and handles invalid env safely', async () => {
+  resetPrismGameAssetsCacheForTests();
+  const malformedPub = {
+    ...samplePublication,
+    content: {
+      ...samplePublication.content,
+      'zh-CN': {
+        ...samplePublication.content['zh-CN'],
+        assets: [
+          ...samplePublication.content['zh-CN'].assets,
+          { id: 'bad-missing-license', name: 'Broken', categoryId: 'texture', assetType: 'texture', provider: 'polyhaven', sourceUrl: 'https://polyhaven.com/a/broken', isVisible: true },
+          { id: 'cc-by-texture', name: 'CC-BY Texture', summary: 'Requires attribution', categoryId: 'texture', assetType: 'texture', provider: 'polyhaven', license: 'CC-BY 4.0', sourceUrl: 'https://polyhaven.com/a/ccby', downloadUrl: 'https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/ccby/ccby_diff_1k.jpg', downloadable: true, sortWeight: 50, isVisible: true },
+        ],
+      },
+    },
+  };
+  const mockFetch = async () => Response.json(malformedPub);
+  const zh = await loadPrismGameAssets({ locale: 'zh-CN', environment: 'dev', fetch: mockFetch as typeof fetch });
+  assert.ok(zh);
+  assert.equal(zh.assets.length, 3);
+  assert.equal(zh.assets[0].name, '红砖墙无缝贴图');
+
+  const en = await loadPrismGameAssets({ locale: 'en', environment: 'dev', fetch: mockFetch as typeof fetch });
+  assert.ok(en);
+  assert.equal(en.assets[0].name, 'Red Brick');
+
+  const prev = process.env.OPENGAME_PRISM_ENV;
+  process.env.OPENGAME_PRISM_ENV = 'staging-invalid';
+  try {
+    resetPrismGameAssetsCacheForTests();
+    const invalid = await loadPrismGameAssets({ fetch: mockFetch as typeof fetch });
+    assert.equal(invalid, null);
+  } finally {
+    if (prev === undefined) delete process.env.OPENGAME_PRISM_ENV;
+    else process.env.OPENGAME_PRISM_ENV = prev;
+    resetPrismGameAssetsCacheForTests();
+  }
+});
+
+test('searchModels serves Prism CMS audio and texture items by locale and restricts direct downloads to CC0', async (t) => {
+  resetModelCatalogCacheForTests();
+  const prevEnv = process.env.OPENGAME_PRISM_ENV;
+  process.env.OPENGAME_PRISM_ENV = 'dev';
+  t.after(() => {
+    if (prevEnv === undefined) delete process.env.OPENGAME_PRISM_ENV;
+    else process.env.OPENGAME_PRISM_ENV = prevEnv;
+    resetModelCatalogCacheForTests();
+  });
+
+  const pubWithCcBy = {
+    ...samplePublication,
+    content: {
+      ...samplePublication.content,
+      en: {
+        ...samplePublication.content.en,
+        assets: [
+          ...samplePublication.content.en.assets,
+          { id: 'cc-by-brick', name: 'CC-BY Brick', summary: 'Not CC0', categoryId: 'texture', assetType: 'texture', provider: 'polyhaven', license: 'CC-BY 4.0', sourceUrl: 'https://polyhaven.com/a/ccby', downloadUrl: 'https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/ccby/ccby_diff_1k.jpg', tags: ['brick'], downloadable: true, sortWeight: 50, isVisible: true },
+        ],
+      },
+    },
+  };
+
+  t.mock.method(globalThis, 'fetch', async (input: string | URL) => {
+    const url = String(input);
+    if (url.includes(GAME_ASSETS_RESOURCE_ID)) return Response.json(pubWithCcBy);
+    return Response.json({ results: [], providers: [] });
+  });
+
+  const audioZh = await searchModels('界面', 'audio', undefined, 'zh-CN');
+  assert.equal(audioZh.models.length, 1);
+  assert.equal(audioZh.models[0].id, 'cms:kenney-interface-sounds');
+  assert.equal(audioZh.models[0].title, 'Kenney 通用界面音效包');
+  assert.equal(audioZh.models[0].downloadable, false);
+
+  const texEn = await searchModels('brick', 'texture', undefined, 'en');
+  assert.equal(texEn.models.length, 2);
+  assert.equal(texEn.models[0].id, 'cms:tex-polyhaven-red-brick');
+  assert.equal(texEn.models[0].downloadable, true);
+  assert.equal(texEn.models[1].id, 'cms:cc-by-brick');
+  assert.equal(texEn.models[1].downloadable, false);
+});
+
+test('2D and 3D keyword searches merge matching Prism CMS assets with live results', async t => {
+  resetModelCatalogCacheForTests();
+  const previousEnv = process.env.OPENGAME_PRISM_ASSETS_ENV;
+  process.env.OPENGAME_PRISM_ASSETS_ENV = 'dev';
+  t.after(() => {
+    if (previousEnv === undefined) delete process.env.OPENGAME_PRISM_ASSETS_ENV;
+    else process.env.OPENGAME_PRISM_ASSETS_ENV = previousEnv;
+    resetModelCatalogCacheForTests();
+  });
+
+  const packs = [
+    { id: 'kenney-tiny-dungeon', name: 'Tiny Dungeon', assetType: '2d', slug: 'tiny-dungeon' },
+    { id: 'kenney-city-kit-suburban', name: 'City Kit (Suburban)', assetType: '3d', slug: 'city-kit-suburban' },
+    { id: 'kenney-tiny-town', name: 'Tiny Town', assetType: '2d', slug: 'tiny-town' },
+    { id: 'kenney-city-kit-roads', name: 'City Kit (Roads)', assetType: '3d', slug: 'city-kit-roads' },
+  ].map(pack => ({
+    ...pack,
+    categoryId: pack.assetType,
+    provider: 'kenney',
+    license: 'CC0 1.0',
+    sourceUrl: `https://kenney.nl/assets/${pack.slug}`,
+  }));
+  const liveModel = {
+    id: 'polyhaven:suburban_house', title: 'Suburban House', provider: 'polyhaven',
+    type: 'model', price: { free: true }, url: 'https://polyhaven.com/a/suburban_house',
+    thumbnailUrl: 'https://cdn.polyhaven.com/example.png',
+  };
+  const liveSprite = {
+    id: 'kenney:dungeon-tiles', title: 'Dungeon Tiles', provider: 'kenney',
+    type: 'sprite', price: { free: true }, url: 'https://kenney.nl/assets/dungeon-tiles',
+    thumbnailUrl: 'https://kenney.nl/preview.png',
+  };
+  t.mock.method(globalThis, 'fetch', async (input: string | URL) => {
+    const url = new URL(input);
+    if (url.pathname.includes(GAME_ASSETS_RESOURCE_ID)) {
+      return Response.json({
+        ...samplePublication,
+        content: {
+          en: { ...samplePublication.content.en, assets: [...packs, packs[0], packs[1]] },
+        },
+      });
+    }
+    assert.equal(url.origin, 'https://3d.shep.bot');
+    const kind = url.searchParams.get('type');
+    return Response.json({ results: kind === 'model' ? [liveModel] : kind === 'sprite' ? [liveSprite] : [] });
+  });
+
+  const dungeon = await searchModels('kenney-tiny-dungeon', '2d');
+  assert.deepEqual(dungeon.models.map(({ id, dimension }) => [id, dimension]), [
+    ['cms:kenney-tiny-dungeon', '2d'], [liveSprite.id, '2d'],
+  ]);
+  const suburban = await searchModels('kenney-city-kit-suburban', '3d');
+  assert.deepEqual(suburban.models.map(({ id, dimension }) => [id, dimension]), [
+    ['cms:kenney-city-kit-suburban', '3d'], [liveModel.id, '3d'],
+  ]);
+});

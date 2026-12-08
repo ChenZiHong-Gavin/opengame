@@ -18,12 +18,25 @@ import { withProcessLock } from './shared/process-lock.ts';
 import { readProjectZip } from './shared/project-zip.ts';
 import { attachmentDisposition } from './shared/http-header.ts';
 import { zip } from './scripts/zip.mjs';
-import { browserExecutable } from './browser.ts';
+import { browserExecutable, requireLinuxChromiumSandbox } from './browser.ts';
 import { validateReviewAnnotation } from './shared/review-comments.ts';
 import { injectPreviewBridgeHtml, isValidPreviewBridgeToken } from './shared/preview-bridge.ts';
 import { DESIGN_DECK_INACTIVE_ATTRIBUTE, DESIGN_DECK_ISOLATION_CSS, DESIGN_DECK_SLIDE_SELECTOR } from './shared/design-deck-bridge.ts';
 import { designCatalog } from './shared/design-catalog.ts';
+import {
+  auditDesignSystem,
+  extractCssCustomProperties,
+  injectTokensStylesheetLink,
+  tokensCssHrefForEntry,
+  type DesignSystemAuditInput,
+  type DesignSystemAuditResult,
+  type DesignSystemHardDiagnostic,
+  type DesignSystemHardDiagnosticCode,
+  type DesignSystemSoftWarning,
+  type DesignSystemSoftWarningItem,
+} from './shared/design-system-audit.ts';
 import { DesignDeployService, designDeployFor } from './gateway/design-deploy.ts';
+import { requireLocalPublishApproval, requireLocalPublishIdentity } from './gateway/publish-approval.ts';
 import { buildMediaSettingsHandoff } from './gateway/media-use.ts';
 import {
   designEditorHref, designExportFormats, designRoutes, designScenarios, findDesignScenario, isDesignScenario,
@@ -209,6 +222,19 @@ export type DesignDeckHtmlAudit = {
   slideOverflows: Array<{ slideNumber: number; overflowX: boolean; overflowDeltaPx: number }>;
 };
 
+export type DesignCheckResult = {
+  projectId: string;
+  ok: boolean;
+  passed: boolean;
+  entry: string;
+  fileCount: number;
+  revision: string;
+  designSystemAudit?: DesignSystemAuditResult;
+  warnings?: string[];
+  errors?: string[];
+  issues?: string[];
+};
+
 export type DesignVerifyResult = {
   ok: boolean;
   passed: boolean;
@@ -228,6 +254,7 @@ export type DesignVerifyResult = {
   contactSheetLegend: string;
   deckHtmlAudit?: DesignDeckHtmlAudit;
   pptxAudit?: DesignPptxAudit;
+  designSystemAudit?: DesignSystemAuditResult;
   staleExport?: boolean;
   blockedExternalResources?: string[];
   blockedExternalResourceCount?: number;
@@ -582,10 +609,14 @@ export class DesignError extends Error {
 }
 
 function mapDeployError(error: unknown): never {
+  if ((error as { code?: string } | null)?.code === 'PUBLISH_ACCOUNT_CHANGED') throw error;
   if (error instanceof DesignError) throw error;
   const raw = error instanceof Error ? error.message : String(error);
   if (raw.startsWith('OPENDESIGN_SIGN_IN_REQUIRED')) {
     throw new DesignError('AUTH_REQUIRED', raw.replace(/^OPENDESIGN_SIGN_IN_REQUIRED:\s*/, ''));
+  }
+  if (raw.startsWith('DEPLOY_CONFLICT:')) {
+    throw new DesignError('DEPLOY_CONFLICT', raw.replace(/^DEPLOY_CONFLICT:\s*/, ''));
   }
   if (raw.startsWith('SHARE_STOPPED_RESUME_REQUIRED')) {
     throw new DesignError('DEPLOY_CONFLICT', raw.replace(/^SHARE_STOPPED_RESUME_REQUIRED:\s*/, ''));
@@ -668,7 +699,21 @@ export function allowDesignExportNoSandbox(
   env: Record<string, string | undefined> = process.env,
   platform: NodeJS.Platform = process.platform,
 ): boolean {
-  return platform === 'linux' && env.OPENDESIGN_ALLOW_UNSANDBOXED_EXPORT === '1';
+  const mode = env.MOTION_DEPLOYMENT_MODE?.trim().toLowerCase() || 'local';
+  return platform === 'linux'
+    && env.OPENDESIGN_ALLOW_UNSANDBOXED_EXPORT === '1'
+    && mode === 'local';
+}
+
+export function designExportSandboxWarning(
+  env: Record<string, string | undefined> = process.env,
+  platform: NodeJS.Platform = process.platform,
+): string | undefined {
+  if (env.OPENDESIGN_ALLOW_UNSANDBOXED_EXPORT !== '1') return;
+  if (!allowDesignExportNoSandbox(env, platform)) {
+    return 'WARNING: Ignoring OPENDESIGN_ALLOW_UNSANDBOXED_EXPORT=1. Only local Linux design exports can opt out of the Chromium sandbox.';
+  }
+  return 'WARNING: Chromium sandbox disabled for local Design Studio visual exports. Export only trusted projects. Chromium runs alongside the server with access to its container resources.';
 }
 
 export type LaunchDesignHeadlessOptions =
@@ -714,12 +759,16 @@ export async function launchDesignHeadlessBrowser(
     args,
   };
   try {
-    return await puppeteer.launch(launchOpts);
+    const browser = await puppeteer.launch(launchOpts);
+    if (platform === 'linux' && !noSandboxAllowed) {
+      await requireLinuxChromiumSandbox(browser);
+    }
+    return browser;
   } catch (error) {
     if (options.mode === 'comment-preview') throw error;
     const message = error instanceof Error ? error.message : String(error);
     const hint = platform === 'linux' && !noSandboxAllowed
-      ? ' If running inside an isolated Linux container without Chromium sandbox support, set OPENDESIGN_ALLOW_UNSANDBOXED_EXPORT=1 explicitly.'
+      ? ' Verify that the Linux host and container runtime allow Chromium to use unprivileged user namespaces. For Docker Compose, check that deploy/chromium-seccomp.json is applied.'
       : '';
     throw new DesignError('UNSUPPORTED', `Headless browser failed to launch for visual export: ${message}${hint}`, 503);
   }
@@ -1471,7 +1520,29 @@ export class DesignProjects {
 
       if (system) {
         await writeFile(path.join(dir, 'DESIGN.md'), system.designMd, 'utf8');
-        if (system.tokensCss) await writeFile(path.join(dir, 'tokens.css'), system.tokensCss, 'utf8');
+        if (system.tokensCss) {
+          await writeFile(path.join(dir, 'tokens.css'), system.tokensCss, 'utf8');
+          if (fileKind(entry) === 'html') {
+            const entryPath = path.join(dir, entry);
+            const rawHtml = await readFile(entryPath, 'utf8').catch(() => null);
+            if (rawHtml !== null) {
+              const cssFiles = new Map<string, string>();
+              if (template) {
+                for (const rel of template.files) {
+                  const safe = cleanDesignPath(rel);
+                  if (fileKind(safe) !== 'css') continue;
+                  const cssText = await readFile(path.join(dir, safe), 'utf8').catch(() => null);
+                  if (cssText !== null) cssFiles.set(safe, cssText);
+                }
+              }
+              const tokensHref = tokensCssHrefForEntry(entry, 'tokens.css');
+              const linkedHtml = injectTokensStylesheetLink(rawHtml, tokensHref, entry, 'tokens.css', cssFiles);
+              if (linkedHtml !== rawHtml) {
+                await writeFile(entryPath, linkedHtml, 'utf8');
+              }
+            }
+          }
+        }
       }
 
       const now = Date.now();
@@ -2630,6 +2701,65 @@ export class DesignProjects {
     }
   }
 
+  private runDesignSystemAudit(
+    stored: StoredProject,
+    files: ReadonlyMap<string, string | Buffer>,
+    entry: string,
+  ): DesignSystemAuditResult {
+    const catalogSystem = stored.designSystemId ? designCatalog().system(stored.designSystemId) : null;
+    const expectedTokensCss = stored.designSystemId
+      ? (catalogSystem ? (catalogSystem.tokensCss ?? '') : undefined)
+      : undefined;
+    return auditDesignSystem({
+      entry,
+      files,
+      designSystemId: stored.designSystemId,
+      expectedTokensCss,
+    });
+  }
+
+  async check(id: string, input: { entry?: string } = {}): Promise<DesignCheckResult> {
+    const pid = validateId(id);
+    const catalog = await this.readCatalog();
+    const stored = catalog.projects.find(p => p.id === pid);
+    if (!stored) throw new DesignError('NOT_FOUND', `Design project ${pid} not found`);
+    const dir = this.projectDir(pid);
+    const scanned = await this.scanFiles(dir);
+    const revision = computeRevision(scanned);
+    const entry = input.entry ? cleanDesignPath(input.entry) : stored.entry;
+    const hasEntry = scanned.some(f => f.path === entry);
+    const hasTokensFile = scanned.some(f => /(?:^|\/)tokens\.css$/i.test(f.path));
+
+    // Only read HTML/CSS text files needed for the Design System audit; skip binary images/fonts/media.
+    const auditFiles = new Map<string, string>();
+    if (stored.designSystemId || hasTokensFile) {
+      for (const file of scanned) {
+        if (file.path === entry || file.kind === 'html' || file.kind === 'css') {
+          auditFiles.set(file.path, await readFile(path.join(dir, file.path), 'utf8'));
+        }
+      }
+    }
+    const designSystemAudit = this.runDesignSystemAudit(stored, auditFiles, entry);
+
+    const errors: string[] = [];
+    if (!hasEntry) errors.push(`Entry file "${entry}" is missing`);
+    if (designSystemAudit.applicable && designSystemAudit.issues.length > 0) {
+      errors.push(...designSystemAudit.issues);
+    }
+    const ok = errors.length === 0;
+    return {
+      projectId: pid,
+      ok,
+      passed: ok,
+      entry,
+      fileCount: scanned.length,
+      revision,
+      ...(designSystemAudit.applicable ? { designSystemAudit } : {}),
+      ...(designSystemAudit.applicable && designSystemAudit.warnings.length > 0 ? { warnings: designSystemAudit.warnings } : {}),
+      ...(errors.length > 0 ? { errors, issues: errors } : {}),
+    };
+  }
+
   async verify(
     id: string,
     input: {
@@ -3313,6 +3443,15 @@ export class DesignProjects {
     if (pptxAudit && !pptxAudit.ok) {
       issues.push(...pptxAudit.issues);
     }
+    const designSystemAudit = this.runDesignSystemAudit(stored, files, entry);
+    if (designSystemAudit.applicable) {
+      if (designSystemAudit.issues.length > 0) {
+        issues.push(...designSystemAudit.issues);
+      }
+      if (designSystemAudit.warnings.length > 0) {
+        warnings.push(...designSystemAudit.warnings);
+      }
+    }
     if (blockedExternalSeen.size > 0) {
       warnings.push(buildBlockedResourceWarning(blockedExternalSamples, blockedExternalSeen.size, blockedExternalCountTruncated));
     }
@@ -3346,6 +3485,7 @@ export class DesignProjects {
       contactSheetLegend,
       ...(deckHtmlAudit ? { deckHtmlAudit } : {}),
       ...(pptxAudit ? { pptxAudit } : {}),
+      ...(designSystemAudit.applicable ? { designSystemAudit } : {}),
       ...(staleExport ? { staleExport: true } : {}),
       ...(blockedExternalSeen.size > 0 ? {
         blockedExternalResources: blockedExternalSamples,
@@ -4108,12 +4248,29 @@ export async function dispatchDesignTool(
         if (!args.projectId) throw new DesignError('INVALID_ARGUMENT', 'projectId is required');
         const project = await service.get(args.projectId, origin);
         const deployService = deployServiceOverride ?? designDeployFor(dataDirectory);
+        for (const key of ['filePath', 'workspaceId', 'title', 'deployMode']) {
+          if (args[key] !== undefined && typeof args[key] !== 'string') throw new DesignError('INVALID_ARGUMENT', key + ' must be a string');
+        }
+        if (args.deployMode !== undefined && !['publish', 'resume', 'new_link'].includes(args.deployMode)) throw new DesignError('INVALID_ARGUMENT', 'Unknown publish mode');
+        await requireLocalPublishIdentity(deployService.webPublish, 'design');
+        const selection = await deployService.webPublish.publishSelection({
+          kind: 'design', id: project.id, entryPath: project.entry,
+          title: project.title, sourceRevision: project.revision, sourcePath: project.path,
+        }, args.filePath);
+        const approval = await requireLocalPublishApproval(deployService.webPublish, origin, {
+          kind: 'design', project: project.id, action: 'deploy',
+          parameters: { filePath: selection.filePath, workspaceId: args.workspaceId,
+            mode: args.deployMode ?? 'publish', title: args.title, projectTitle: project.title, revision: selection.contentFingerprint,
+            publication: selection.publication, publicationDigest: selection.digest },
+        }, args.approvalId);
+        if (approval.required) return approval.required;
         try {
           return await deployService.deploy(project, project.path, {
             filePath: args.filePath,
             workspaceId: args.workspaceId,
             mode: args.deployMode,
             name: args.title,
+            authorization: { identity: approval.identity, publicationDigest: selection.digest, contentFingerprint: selection.contentFingerprint },
           });
         } catch (error) {
           const raw = error instanceof Error ? error.message : String(error);
@@ -4155,6 +4312,7 @@ export async function dispatchDesignTool(
         }
       }
       case 'unpublish': {
+        if (args.filePath !== undefined && typeof args.filePath !== 'string') throw new DesignError('INVALID_ARGUMENT', 'filePath must be a string');
         if (!args.projectId) throw new DesignError('INVALID_ARGUMENT', 'projectId is required');
         const deployService = deployServiceOverride ?? designDeployFor(dataDirectory);
         let project: { id: string; entry: string };
@@ -4172,9 +4330,16 @@ export async function dispatchDesignTool(
             throw error;
           }
         }
+        const selection = await deployService.webPublish.publicationSelection({ kind: 'design', id: project.id, entryPath: project.entry }, args.filePath);
+        const approval = await requireLocalPublishApproval(deployService.webPublish, origin, {
+          kind: 'design', project: project.id, action: 'unpublish',
+          parameters: { filePath: selection.filePath, publication: selection.publication, publicationDigest: selection.digest },
+        }, args.approvalId);
+        if (approval.required) return approval.required;
         try {
           return await deployService.unpublish(project, {
-            filePath: args.filePath,
+            filePath: selection.filePath,
+            authorization: { identity: approval.identity, publicationDigest: selection.digest },
           });
         } catch (error) {
           mapDeployError(error);
@@ -4257,4 +4422,16 @@ export async function dispatchDesignTool(
   throw new DesignError('INVALID_ARGUMENT', `Unknown design tool: ${name}`);
 }
 
-export { designScenarios };
+export {
+  auditDesignSystem,
+  designScenarios,
+  extractCssCustomProperties,
+  injectTokensStylesheetLink,
+  tokensCssHrefForEntry,
+  type DesignSystemAuditInput,
+  type DesignSystemAuditResult,
+  type DesignSystemHardDiagnostic,
+  type DesignSystemHardDiagnosticCode,
+  type DesignSystemSoftWarning,
+  type DesignSystemSoftWarningItem,
+};

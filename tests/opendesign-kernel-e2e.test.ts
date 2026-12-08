@@ -193,7 +193,7 @@ test('E2E Streamable HTTP MCP: Full Game + Design + Motion lifecycles, workflow 
     await rm(dir, { recursive: true, force: true });
   });
 
-  const writeToken = await gateway.tokenStore.create('E2E Write Token', 'write', `${origin}${MCP_HTTP_PATH}`);
+  const adminToken = await gateway.tokenStore.create('E2E Admin Token', 'admin', `${origin}${MCP_HTTP_PATH}`);
   let sessionId: string | undefined;
   let seq = 1;
 
@@ -202,7 +202,7 @@ test('E2E Streamable HTTP MCP: Full Game + Design + Motion lifecycles, workflow 
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${writeToken.token}`,
+        Authorization: `Bearer ${adminToken.token}`,
         ...(sessionId ? { 'Mcp-Session-Id': sessionId } : {}),
       },
       body: JSON.stringify({ jsonrpc: '2.0', id: seq++, method, params }),

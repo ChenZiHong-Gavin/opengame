@@ -17,21 +17,22 @@ services:
       MOTION_ALLOWED_HOSTS: ${MOTION_ALLOWED_HOSTS:-}
       MOTION_MCP_REQUIRE_AUTH: ${MOTION_MCP_REQUIRE_AUTH:-1}
       MOTION_HEADLESS: ${MOTION_HEADLESS:-1}
-      # Design Studio visual export (pdf/png/pptx) renders with headless Chromium.
-      # An unprivileged container cannot create a Chromium sandbox: seccomp and
-      # no-new-privileges block the namespaces it needs. The container itself is the
-      # isolation boundary here, so default the renderer to unsandboxed mode on
-      # Linux. Set OPENDESIGN_ALLOW_UNSANDBOXED_EXPORT= (empty) or 0 to fail closed.
-      OPENDESIGN_ALLOW_UNSANDBOXED_EXPORT: ${OPENDESIGN_ALLOW_UNSANDBOXED_EXPORT-1}
+      # Keep Chromium sandboxed unless a local operator explicitly opts out.
+      OPENDESIGN_ALLOW_UNSANDBOXED_EXPORT: ${OPENDESIGN_ALLOW_UNSANDBOXED_EXPORT:-0}
       DO_NOT_TRACK: ${DO_NOT_TRACK:-}
+      OPENGAME_COMMUNITY_FEED_URL: ${OPENGAME_COMMUNITY_FEED_URL:-}
+      OPENGAME_FEEDS_OFFLINE: ${OPENGAME_FEEDS_OFFLINE:-}
     ports:
       # Put a TLS-terminating reverse proxy (Caddy, Nginx, Traefik, Cloudflare Tunnel) in front
       # when exposing over the public internet; keep loopback bind by default.
       - "${OPENMOTION_BIND_ADDRESS:-127.0.0.1}:${OPENMOTION_PORT:-4173}:${OPENMOTION_PORT:-4173}"
     volumes:
       - openmotion_cloud_data:/data
+    cap_drop:
+      - ALL
     security_opt:
       - no-new-privileges:true
+      - seccomp:./chromium-seccomp.json
     mem_limit: ${OPENMOTION_MEM_LIMIT:-4g}
     pids_limit: 1024
     shm_size: 1g

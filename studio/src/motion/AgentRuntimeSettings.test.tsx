@@ -5,6 +5,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { AGENT_RUNTIMES_API, AGENT_SERVICE_PROTOCOL, type AgentRuntimeDirectory } from '../../../shared/agent-runtimes';
 import { I18nProvider } from '../i18n/I18n';
 import { AgentSettings } from './AgentSettings';
+import { AgentMcpTokensCard } from './AgentMcpTokensCard';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -247,4 +248,26 @@ it('manages Bridge connect scripts, connected local machines, and Custom Agent S
   await act(async () => findButton('Disconnect').click());
   await flush();
   expect(calls.some(call => call.method === 'DELETE' && call.url.endsWith('/tokens/tok-existing'))).toBe(true);
+});
+
+
+it('links to operator setup when the gateway denies Studio token management', async () => {
+  const fetchStatus = vi.fn(async () => new Response(null, { status: 403 }));
+  vi.stubGlobal('fetch', fetchStatus);
+  const host = document.createElement('div');
+  document.body.append(host);
+  root = createRoot(host);
+  await act(async () => {
+    root.render(
+      <I18nProvider initialLocale="en">
+        <AgentMcpTokensCard showToast={vi.fn()} />
+      </I18nProvider>,
+    );
+  });
+  await flush();
+
+  expect(fetchStatus).toHaveBeenCalledWith('/motion-api/mcp/status');
+  expect(host.querySelector('a')?.getAttribute('href')).toContain('#provision-tokens-for-an-authenticated-gateway');
+  expect(host.textContent).toContain('Connection guide');
+  expect(host.querySelector('button')).toBeNull();
 });

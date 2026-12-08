@@ -4,7 +4,7 @@ import { imageFeatures } from '../../../shared/image-features';
 import { videoFeatures } from '../../../shared/video-features';
 import { isFeatureScene, sceneFeature, sceneVideoFeature, supportsScene, type StudioDestination, type StudioScene } from './creativeStudios';
 import type { loadGateway } from './gatewayClient';
-import { generationAccountPrompt, isOpenDesignProvider, modelFamilyLabel, providerRank, providerReady, studioModelRank, withOpenDesignModels } from './imageMenuModels';
+import { generationAccountPrompt, isOpenDesignProvider, isUnifiedCloudGateway, modelFamilyLabel, providerRank, providerReady, studioModelRank, withOpenDesignModels } from './imageMenuModels';
 
 /**
  * Resolves eligible models for Studio scenes and ordinary Assets library generation.
@@ -31,11 +31,13 @@ export function creationModels(
   const accountPrompt = mediaStudio ? generationAccountPrompt(providers) : undefined;
   // Every Studio scene follows the live gateway catalog without static model-ID allowlists; flagship rank orders display only.
   // Keep unconfigured third-party BYOK presets out of Studio pickers unless that provider is ready or explicitly pinned.
-  const listed = (gateway ? (scene ? withOpenDesignModels(gateway.models, providers, accountPrompt === 'upgrade') : gateway.models).filter(model => model.modality === modality
+  const previewLocalSetup = scene && !(featureScene && isUnifiedCloudGateway(providers));
+  const catalogModels = gateway && (previewLocalSetup ? withOpenDesignModels(gateway.models, providers, accountPrompt === 'upgrade') : gateway.models);
+  const listed = (catalogModels ?? []).filter(model => model.modality === modality
     && (!scene || isOpenDesignProvider(model.provider) || (model.provider === 'codex' && model.modelId === 'image-generation') || providerReady(providers, model.provider) || model.id === modelId)
     && (!scene || supportsScene(model, scene))
     && (!strictCapabilityFilter || !activeCap || capabilitySupportsModel(activeCap, model))
-    && (!featureScene || isOpenDesignProvider(model.provider))) : [])
+    && (!featureScene || isOpenDesignProvider(model.provider)))
     .sort((a, b) => providerRank(a.provider) - providerRank(b.provider)
       || (scene ? studioModelRank(a) - studioModelRank(b) || modelFamilyLabel(a).localeCompare(modelFamilyLabel(b)) : 0));
   // When nothing takes every reference, keep the list so the page can explain the limit instead of offering setup.

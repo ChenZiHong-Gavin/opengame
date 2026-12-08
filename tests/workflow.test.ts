@@ -111,6 +111,8 @@ test('every workflow document and linked reference is reachable over MCP with ca
         const refs = returned.get(workflowRegistry.game.sections.start).references;
         assert.ok(refs.some((reference: { documentId: string }) => reference.documentId === 'skills/openmotion-game/references/game-flow.md'));
         assert.ok(refs.some((reference: { documentId: string }) => reference.documentId === 'skills/openmotion-game/references/game-stylization.md'));
+        assert.ok(refs.some((reference: { documentId: string }) => reference.documentId === 'skills/openmotion-game/references/openpaas-runtime3-port.md'));
+        assert.equal(byRoute.get('game/openpaas')?.documentId, 'skills/openmotion-game/references/openpaas-runtime3-port.md');
         continue;
       }
       if (route === 'video') {

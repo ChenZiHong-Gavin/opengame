@@ -82,7 +82,17 @@ it('marks self-reported amounts and links every card to its original', () => {
   expect(card.textContent).toContain('1.2K');
   const link = card.querySelector('a.om-game-community-open')!;
   expect(link.getAttribute('href')).toBe('https://example.com/newest');
-  expect(card.querySelector('a.om-game-community-source')!.getAttribute('rel')).toBe('noopener noreferrer');
+  expect(link.getAttribute('target')).toBe('_blank');
+  expect(link.getAttribute('rel')).toBe('noopener noreferrer');
+  const thumb = card.querySelector('a.om-game-community-thumb')!;
+  expect(thumb.getAttribute('target')).toBe('_blank');
+  expect(thumb.getAttribute('rel')).toBe('noopener noreferrer');
+  const sourceLink = card.querySelector('a.om-game-community-source')!;
+  expect(sourceLink.getAttribute('target')).toBe('_blank');
+  expect(sourceLink.getAttribute('rel')).toBe('noopener noreferrer');
+  const boardLink = document.querySelector('a[data-board-post="newest"]')!;
+  expect(boardLink.getAttribute('target')).toBe('_blank');
+  expect(boardLink.getAttribute('rel')).toBe('noopener noreferrer');
   expect(document.querySelector('[data-community-item="policy"]')!.textContent).not.toContain('Self-reported');
 });
 
@@ -327,4 +337,41 @@ it('names every region in the reader\'s language, falling back to the browser\'s
   expect(regionLabel('gh', t, 'en')).toBe('Ghana');
   expect(regionLabel('mx', t, 'zh-CN')).toBe('墨西哥');
   expect(regionLabel('mx', t, 'en')).toBe('Mexico');
+});
+
+it('shows a friendly fallback with a return button when an open post disappears from the refreshed feed', async () => {
+  click(document.querySelector('[data-community-item="newest"] .om-game-community-open')!);
+  expect(document.querySelector('[data-community-detail="newest"]')).toBeTruthy();
+
+  const refreshed = items.filter(entry => entry.id !== 'newest');
+  await act(async () => { root.render(<GameCommunityFeed items={refreshed} onCreate={request => created.push(request)} />); });
+
+  const missing = document.querySelector('[data-community-missing="newest"]')!;
+  expect(missing).toBeTruthy();
+  expect(missing.getAttribute('role')).toBe('status');
+  expect(missing.textContent).toContain('This post is no longer in the feed.');
+  expect(cards()).toEqual([]);
+  const backButton = button('Back to the feed');
+  expect(document.activeElement).toBe(backButton);
+
+  click(backButton);
+  expect(document.querySelector('[data-community-missing]')).toBeNull();
+  expect(cards()).toEqual(['policy', 'older']);
+  expect(document.activeElement).toBe(document.querySelector('.om-game-community-chip'));
+});
+
+it('leaves modified clicks (including Alt and Meta) to native link navigation instead of opening in-tab detail', () => {
+  for (const selector of [
+    '[data-community-item="newest"] a.om-game-community-open',
+    '[data-community-item="newest"] a.om-game-community-thumb',
+    'a[data-board-post="newest"]',
+  ]) {
+    const anchor = document.querySelector(selector)!;
+    for (const init of [{ altKey: true }, { metaKey: true }, { ctrlKey: true }, { shiftKey: true }]) {
+      const event = new MouseEvent('click', { bubbles: true, cancelable: true, ...init });
+      act(() => { anchor.dispatchEvent(event); });
+      expect(event.defaultPrevented, `${selector} ${JSON.stringify(init)}`).toBe(false);
+      expect(document.querySelector('[data-community-detail]')).toBeNull();
+    }
+  }
 });

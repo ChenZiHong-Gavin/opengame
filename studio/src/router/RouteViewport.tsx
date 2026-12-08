@@ -97,7 +97,7 @@ export type RouteViewportProps = {
   openModelFromPage: (id: string) => void;
   openModelHub: (id: string) => void;
   openScenarioHub: (fromPage?: boolean) => void;
-  openScenario: (scenario: ScenarioId, runId?: string, fromPage?: boolean) => void;
+  openScenario: (scenario: ScenarioId, runId?: string, fromPage?: boolean, entry?: WorkspacePage['scenarioEntry']) => void;
   openMotionEditor: (selection: 'first' | 'last') => Promise<void>;
   openMotionProject: (id: string) => Promise<boolean>;
   returnToExplore: () => void;
@@ -155,6 +155,8 @@ export function RouteViewport({
   // The Explore hero sits inside the `<Activity mode="hidden">` keep-alive boundary, so this viewport (mounted
   // across route switches) owns its checkout-return listener and stays reachable after the user leaves Explore.
   const markHeroCheckoutReturn = useCheckoutReturnRefresh('explore', 'explore_bf_hero');
+  // Kept here, like the hero's, so a purchase finished after leaving Explore still refreshes the plan.
+  const markGridCheckoutReturn = useCheckoutReturnRefresh('explore', 'explore_bf_grid');
   const [externalGameRemixSeed, setExternalGameRemixSeed] = useState<{ id: number; game: GameCard } | null>(null);
   const [externalSelectionSeed, setExternalSelectionSeed] = useState<{
     id: number;
@@ -204,6 +206,7 @@ export function RouteViewport({
   const gameStudioActive = page.specialty?.id === 'game' && !skillsOpen && !settings && !templatesPage;
   const adsStudioActive = page.specialty?.id === 'ads' && !skillsOpen && !settings && !templatesPage;
   const unifiedSuperAgentActive = superAgentActive || gameStudioActive;
+  const designWorkflowEntry = page.scenarioEntry === 'design';
   const mcpPage = settings === 'mcp' && (
     <LazyMcpConnectionPage
       entry={connectionEntry}
@@ -235,6 +238,7 @@ export function RouteViewport({
           <LazyExploreStudios
             campaign={exploreCampaign}
             onMarkHeroCheckoutReturn={markHeroCheckoutReturn}
+            onMarkGridCheckoutReturn={markGridCheckoutReturn}
             initialTemplateCollection={page.templateCollection}
             onModel={openModelFromPage}
             onModelHub={openModelHub}
@@ -259,6 +263,9 @@ export function RouteViewport({
             onStartScenario={id => openScenario(id, undefined, true)}
             onOpenScenarioHub={() => openScenarioHub(true)}
             onOpenGameStudio={openGameStudioDetail}
+            onOpenAgent={() => {
+              navigatePage({ superAgent: true, superAgentChat: null, superAgentMode: null, templates: false });
+            }}
             onBuildGameInSuperAgent={() => {
               navigatePage({ superAgent: true, superAgentChat: null, superAgentMode: 'game', templates: false });
             }}
@@ -291,11 +298,12 @@ export function RouteViewport({
       )}
 
       {page.scenario && !templatesPage && !settings && (
-        <div className="om-assets-host om-scenario-host om-route-surface" style={{ padding: 0 }}>
+        <div className={`om-assets-host om-scenario-host${designWorkflowEntry ? '' : ' om-route-surface'}`} style={{ padding: 0 }}>
           <RouteSurface>
             <LazyScenarioWorkspace
-              key={page.scenario}
+              key={designWorkflowEntry ? `${page.scenario}:design` : page.scenario}
               scenarioId={page.scenario}
+              designEntry={designWorkflowEntry}
               runId={page.scenarioRun}
               stepId={page.scenarioStep}
               mode={page.scenarioMode}
@@ -320,7 +328,8 @@ export function RouteViewport({
                       page.scenario
                         ? (() => {
                             const meta = findScenarioRouting(page.scenario);
-                            return meta ? (isZh ? meta.studioZhTitle : meta.studioTitle) : 'OpenAds';
+                            if (!meta) return 'OpenAds';
+                            return designWorkflowEntry ? t(meta.title) : (isZh ? meta.studioZhTitle : meta.studioTitle);
                           })()
                         : 'OpenAds'
                     }
@@ -389,6 +398,7 @@ export function RouteViewport({
               editorDisabled={motionEditorDisabled}
               onBackToExplore={fromExplore ? returnToExplore : undefined}
               onStartScenario={() => openScenario('motion-full-chain', undefined, true)}
+              onOpenAgent={() => navigatePage({ superAgent: true, superAgentChat: null, superAgentMode: 'motion', templates: false })}
             />
           </RouteSurface>
         </div>
@@ -529,7 +539,7 @@ export function RouteViewport({
                 }
                 onExplore={returnToExplore}
                 onOpenMcp={() => openMcp(undefined, undefined, true)}
-                onStartScenario={() => openScenario('design-full-chain', undefined, true)}
+                onStartScenario={() => openScenario('design-full-chain', undefined, true, 'design')}
               />
             )}
           </RouteSurface>
@@ -573,15 +583,13 @@ export function RouteViewport({
             requestedGameId={gameStudioActive ? (page.gameId ?? null) : null}
             browseGameTemplates={gameStudioActive && page.gameTemplates}
             isGameStudioRoute={gameStudioActive}
-            pricingInWorkspaceHeader={gameStudioActive && !hostChrome}
-            onBack={gameStudioActive ? returnFromGameStudio : undefined}
-            onChangeRequestedMode={mode => {
+            onChangeRequestedMode={(mode, designModule) => {
               navigatePage(
                 {
                   superAgent: true,
                   superAgentChat: gameStudioActive ? null : page.superAgentChat,
                   superAgentMode: mode,
-                  superAgentDesignModule: mode === 'design' ? page.superAgentDesignModule ?? null : null,
+                  superAgentDesignModule: mode === 'design' ? (designModule ?? page.superAgentDesignModule ?? null) : null,
                   templates: false,
                 },
                 !gameStudioActive && mode === null,
@@ -607,6 +615,9 @@ export function RouteViewport({
             }
             onOpenDesignProject={id => navigatePage({ designScene: 'projects', designProject: id, templates: false })}
             onOpenMotionProject={id => { void openMotionProject(id); }}
+            onOpenMotionEditor={() => void openMotionEditor('first')}
+            motionEditorDisabled={motionEditorDisabled}
+            onStartMotionScenario={() => openScenario('motion-full-chain', undefined, true)}
             externalGameRemixSeed={externalGameRemixSeed}
             externalSelectionSeed={externalSelectionSeed}
             onOpenAsset={(assetId, assetVersion) => navigatePage(
@@ -622,6 +633,7 @@ export function RouteViewport({
             onOpenMcp={() => openMcp(undefined, undefined, true)}
             // "Play while you wait" opens a community game on the game templates page.
             onPlayCommunityGame={openGameStudioDetail}
+            onOpenGameStudio={openGameStudioDetail}
           />
         </RouteSurface>
       </KeepAliveSlot>

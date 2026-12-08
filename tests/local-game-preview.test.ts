@@ -18,17 +18,35 @@ test('local game previews expose only the game mapped to the isolated origin', a
   const url = new URL(preview.url('tidebreaker'));
   assert.equal(isLocalGamePreviewUrl(url.href), true);
   assert.notEqual(new URL(preview.url('stack-the-moon')).origin, url.origin);
-  const read = (target: string, method = 'GET', host = url.host) => new Promise<{ status?: number; csp?: string }>((resolve, reject) => {
-    const req = request({ hostname: '127.0.0.1', port: url.port, path: target, method, headers: { Host: host } }, res => {
+  const read = (
+    target: string,
+    method = 'GET',
+    host = url.host,
+    headers: Record<string, string> = {},
+  ) => new Promise<{ status?: number; csp?: string; cacheControl?: string; etag?: string }>((resolve, reject) => {
+    const req = request({ hostname: '127.0.0.1', port: url.port, path: target, method, headers: { Host: host, ...headers } }, res => {
       res.resume();
-      res.on('end', () => resolve({ status: res.statusCode, csp: res.headers['content-security-policy'] }));
+      res.on('end', () => resolve({
+        status: res.statusCode,
+        csp: res.headers['content-security-policy'],
+        cacheControl: res.headers['cache-control'],
+        etag: res.headers['etag'],
+      }));
     });
     req.on('error', reject).end();
   });
   const entry = await read(url.pathname);
   assert.equal(entry.status, 200);
+  assert.equal(entry.cacheControl, 'no-store');
   assert.match(entry.csp ?? '', /sandbox [^;]*\ballow-same-origin\b/);
-  assert.equal((await read(url.pathname.replace(/index\.html$/, 'assets/archipelago.webp'))).status, 200);
+  const assetPath = url.pathname.replace(/index\.html$/, 'assets/archipelago.webp');
+  const asset = await read(assetPath);
+  assert.equal(asset.status, 200);
+  assert.equal(asset.cacheControl, 'public, max-age=3600');
+  assert.match(asset.etag ?? '', /^W\/"\d+-\d+"$/);
+  const revalidated = await read(assetPath, 'GET', url.host, { 'If-None-Match': asset.etag! });
+  assert.equal(revalidated.status, 304);
+  assert.equal(revalidated.etag, asset.etag);
   for (const prohibited of ['/mcp', '/api/assets', '/api/games/tidebreaker', '/api/games/stack-the-moon/play/index.html']) {
     assert.equal((await read(prohibited)).status, 404, prohibited);
   }
@@ -82,7 +100,9 @@ test('the game routes advertise isolated previews through the local Studio proxy
   const ownedPreview = await send(ownedPath + '/preview-url');
   assert.equal(ownedPreview.status, 200);
   assert.deepEqual(await ownedPreview.json(), { url: null });
-  assert.equal((await send(ownedPath + '/play/index.html', { headers: documentHeaders })).status, 200);
+  const ownedAsset = await send(ownedPath + '/play/index.html', { headers: documentHeaders });
+  assert.equal(ownedAsset.status, 200);
+  assert.equal(ownedAsset.headers.get('cache-control'), 'no-store');
 
   const template = await projects.get('tidebreaker');
   const getTemplate = t.mock.method(projects, 'get', async () => ({ ...template, multiplayer: true }));

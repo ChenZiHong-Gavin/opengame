@@ -4,10 +4,9 @@
  * Server-side execution lives in design-projects.ts (dispatchDesignTool).
  */
 import { designExportFormats, designScenarios } from './design-project.ts';
+import { destructiveActionAnnotations, externalDestructiveActionAnnotations } from './mcp-tool-annotations.ts';
 
 const read = { readOnlyHint: true, openWorldHint: false };
-const write = { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false };
-const destructive = { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false };
 
 const obj = (properties: Record<string, unknown>, required: string[] = []) => ({
   type: 'object', properties, required, additionalProperties: false,
@@ -83,7 +82,7 @@ export const designTools = [
   {
     name: 'openmotion_design_project',
     title: 'OpenMotion · Design Project',
-    description: 'Create, inspect, organize, preview, open in a local app, deploy to a live Open Design Cloud share link (deploy, deploy_status, unpublish), export (zip, open-design round-trip zip, standalone html, pdf, png, pptx) and import (Open Design / Claude Design / OpenMotion ZIP or folder) HTML Design Studio projects. Call action=open after editing so the user gets the live previewUrl and Studio editorUrl; call action=deploy (requires OpenDesign sign-in) to publish a unique HTTPS share URL. action=export preserves Unicode filenames, registers a safe same-origin downloadUrl, filename, sizeBytes and exportId without exposing host OS paths (passing outputPath additionally writes a local copy to disk); delete requires the project to be in Trash first. Visual export (pdf, png, pptx) requires an HTML entry file and renders offline with external network resources blocked, returning blockedExternalResources, blockedExternalResourceCount and warnings so you can bundle local assets; on Linux the Chromium sandbox stays enabled unless OPENDESIGN_ALLOW_UNSANDBOXED_EXPORT=1 is set in an isolated container, otherwise visual export fails with 503.',
+    description: 'Create, inspect, organize, preview, open in a local app, deploy to a live Open Design Cloud share link (deploy, deploy_status, unpublish), export (zip, open-design round-trip zip, standalone html, pdf, png, pptx) and import (Open Design / Claude Design / OpenMotion ZIP or folder) HTML Design Studio projects. Call action=open after editing so the user gets the live previewUrl and Studio editorUrl; call action=deploy (requires OpenDesign sign-in) to publish a unique HTTPS share URL. action=export preserves Unicode filenames, registers a safe same-origin downloadUrl, filename, sizeBytes and exportId without exposing host OS paths (passing outputPath additionally writes a local copy to disk); delete requires the project to be in Trash first. Visual export (pdf, png, pptx) requires an HTML entry file and renders offline with external network resources blocked, returning blockedExternalResources, blockedExternalResourceCount and warnings so you can bundle local assets. Chromium runs with its sandbox by default. If it cannot start, visual export returns 503 UNSUPPORTED. Only local Linux visual exports can explicitly opt out.',
     inputSchema: obj({
       action: { enum: ['create', 'list', 'get', 'rename', 'duplicate', 'trash', 'restore', 'delete', 'open', 'open_in', 'export', 'import', 'deploy', 'deploy_status', 'unpublish'] },
       projectId: uuid,
@@ -99,12 +98,13 @@ export const designTools = [
       versionId: uuid,
       filePath: relPath,
       workspaceId: { type: 'string', minLength: 1, maxLength: 128, description: 'Optional OpenDesign workspace ID for action=deploy (defaults to the signed-in personal workspace).' },
+      approvalId: { ...uuid, description: 'Approval ID from a Studio-confirmed deploy or unpublish request.' },
       deployMode: { enum: ['publish', 'resume', 'new_link'], description: 'Deployment mode for action=deploy: publish (deploy or update live link), resume (reopen a stopped link), or new_link (allocate a fresh share URL).' },
       refresh: { type: 'boolean', description: 'When true on action=deploy_status, verify live remote share status with OpenDesign.' },
       outputPath: { type: 'string', minLength: 1, maxLength: 1000, description: 'Optional local destination path for export.' },
       sourcePath: { type: 'string', minLength: 1, maxLength: 1000, description: 'Local ZIP file or project folder path for import.' },
     }, ['action']),
-    annotations: destructive,
+    annotations: externalDestructiveActionAnnotations,
   },
   {
     name: 'openmotion_design_edit',
@@ -130,7 +130,7 @@ export const designTools = [
       versionId: uuid,
       cursor: { type: 'string', maxLength: 40 },
     }, ['action', 'projectId']),
-    annotations: write,
+    annotations: destructiveActionAnnotations,
   },
   {
     name: 'openmotion_design_comments',
@@ -147,7 +147,7 @@ export const designTools = [
       status: { enum: ['open', 'resolved'] },
       anchor: anchorSchema,
     }, ['action', 'projectId']),
-    annotations: write,
+    annotations: destructiveActionAnnotations,
   },
   {
     name: 'openmotion_design_verify',

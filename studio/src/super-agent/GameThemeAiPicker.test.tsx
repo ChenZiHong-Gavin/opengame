@@ -68,13 +68,14 @@ async function askForTheme(example = 1) {
 
 describe('Draw a theme with AI', () => {
   beforeEach(() => {
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ available: false })));
     sessionStorage.clear(); localStorage.clear(); resetGameSkinsForTest(); draw.provider = 'account';
     draw.calls = []; draw.next = null; draw.hold = null; tracking.clicks = []; tracking.results = [];
     selection = { skinId: 'sea', params: { time: 120 }, hero: 'heroes/h2.png' };
     onChangeSelection.mockClear();
     container = document.createElement('div'); document.body.appendChild(container); root = createRoot(container);
   });
-  afterEach(() => { act(() => root.unmount()); container.remove(); });
+  afterEach(() => { act(() => root.unmount()); container.remove(); vi.unstubAllGlobals(); });
 
   it('sits after the theme cards, offers four examples and says it uses the account credits for three pictures', async () => {
     render();

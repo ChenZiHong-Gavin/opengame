@@ -33,8 +33,12 @@ export function GameCommunityReactions({ item, t, locale = 'en', signedIn, onReq
   const [burst, setBurst] = useState<{ id: CommunityReactionId; count: number } | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
   const server = useCommunityServer();
-  // The server may bring back reactions made on another device.
-  useEffect(() => { if (server.status === 'ready') setMine(readCommunityReactions()[item.id] ?? []); }, [server.status, item.id]);
+  // The server may bring back reactions made on another device or roll back a rejected write.
+  useEffect(() => {
+    if (server.status !== 'ready') return;
+    const stored = readCommunityReactions()[item.id] ?? [];
+    setMine(current => (current.length === stored.length && current.every((id, index) => id === stored[index]) ? current : stored));
+  }, [server.status, server.version, item.id]);
   const serverCounts = communityServerReactions(item.id);
 
   useEffect(() => {

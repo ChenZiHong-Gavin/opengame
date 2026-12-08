@@ -178,7 +178,7 @@ Hyperframes 原生动画与视频工作室。
 - 编辑器：${info.previewUrl}
 - 数据目录：${JSON.stringify(info.dataDirectory)}
 - 版本：${info.version}
-- ${info.deployment?.type === 'docker' ? 'MCP: host stdio runs docker exec in the existing container. Workspace and media paths are container paths; mount host media before importing it. Do not install another host runtime.' : 'MCP：本机 stdio，由客户端启动 Node.js 进程。'}${info.httpTransport ? `\n- Streamable HTTP MCP: ${info.httpTransport.url} (${info.httpTransport.authRequired ? 'Bearer token required; generate om_mcp_* in Settings -> Local Agents' : 'Bearer om_mcp_* optional on loopback'}).` : ''}
+- ${info.deployment?.type === 'docker' ? 'MCP: host stdio runs docker exec in the existing container. Workspace and media paths are container paths; mount host media before importing it. Do not install another host runtime.' : 'MCP：本机 stdio，由客户端启动 Node.js 进程。'}${info.httpTransport ? `\n- Streamable HTTP MCP: ${info.httpTransport.url} (${info.httpTransport.authRequired ? 'Bearer token required; generate om_mcp_* in Settings -> Local Agents' : 'loopback defaults to read; use a Bearer token for writes'}).` : ''}
 - 使用同一台电脑上的 Codex、Claude Code、DeepSeek Harness 或支持 stdio 的 MCP 客户端。
 
 ## 接入

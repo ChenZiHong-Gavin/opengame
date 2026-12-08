@@ -178,6 +178,23 @@ describe('per-locale lazy i18n loading', () => {
     );
   });
 
+  it('localizes the game asset description and copyable instructions using only the MCP route namespaces', async () => {
+    const { mcpScenarios } = await import('../motion/mcpCapabilities');
+    const scenario = mcpScenarios.find(item => item.id === 'browse-game-models')!;
+    const namespaces = LAZY_PAGE_I18N_MANIFEST['motion/McpConnectionPage.tsx'];
+
+    for (const locale of NON_ENGLISH_LOCALES) {
+      await ensureLocaleNamespaces(locale, ['core', ...namespaces]);
+      expect(isLocaleNamespaceLoaded(locale, 'super-agent')).toBe(false);
+      expect(translate(locale, scenario.description), locale).not.toBe(scenario.description);
+      const prompt = translate(locale, scenario.prompt);
+      expect(prompt, locale).not.toBe(scenario.prompt);
+      for (const identifier of ['opendesign_catalog', 'action=acquire_catalog', 'catalogId', 'params.conversationId', 'sourceUrl']) {
+        expect(prompt, locale).toContain(identifier);
+      }
+    }
+  });
+
   it('loads only activated namespaces when switching languages', async () => {
     await ensureLocaleNamespaces('zh-CN', ['core', 'design']);
     expect(isLocaleNamespaceLoaded('zh-CN', 'skills')).toBe(false);

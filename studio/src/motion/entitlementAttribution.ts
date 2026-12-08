@@ -193,7 +193,11 @@ export function useCheckoutReturnRefresh(
   options?: { enabled?: boolean },
 ) {
   const enabled = options?.enabled ?? true;
-  const pendingRef = useRef<{ entryId: string; prevPlanPromise: Promise<string | undefined> } | undefined>(undefined);
+  const pendingRef = useRef<{
+    entryId: string;
+    trackingPage: TrackingPageName;
+    prevPlanPromise?: Promise<string | undefined>;
+  } | undefined>(undefined);
   const studioId = context?.studioId;
   const modality = context?.modality;
   const entryFrom = context?.entryFrom;
@@ -207,9 +211,10 @@ export function useCheckoutReturnRefresh(
     };
     const onReturn = () => {
       const pending = pendingRef.current;
-      if (!pending || document.visibilityState !== 'visible') return;
-      pendingRef.current = undefined;
-      void refreshEntitlementAfterCheckout(trackingPage, hookId, pending.entryId, pending.prevPlanPromise, undefined, refreshContext);
+      if (!pending?.prevPlanPromise || document.visibilityState !== 'visible') return;
+      const { prevPlanPromise } = pending;
+      pending.prevPlanPromise = undefined;
+      void refreshEntitlementAfterCheckout(pending.trackingPage, hookId, pending.entryId, prevPlanPromise, undefined, refreshContext);
     };
     // A guest's upgrade click opens the plans dialog only after sign-in; returning from the sign-in page spent the
     // pending refresh, so the dialog opening arms it again. One entry claims the event when several share a hook.
@@ -219,7 +224,12 @@ export function useCheckoutReturnRefresh(
       const claim = () => {
         if (detail.claimed) return;
         detail.claimed = true;
-        pendingRef.current = { entryId: detail.entryId, prevPlanPromise: captureCurrentPlan() };
+        const previous = pendingRef.current;
+        pendingRef.current = {
+          entryId: detail.entryId,
+          trackingPage: previous?.entryId === detail.entryId ? previous.trackingPage : trackingPage,
+          prevPlanPromise: captureCurrentPlan(),
+        };
       };
       // Entries sharing a hook (the header banner and the game feed banner) differ by studio. The entry of the
       // clicked studio takes it at once; an entry with no studio of its own only when none of them did.
@@ -238,6 +248,6 @@ export function useCheckoutReturnRefresh(
 
   return useCallback((entryId: string) => {
     if (!enabled) return;
-    pendingRef.current = { entryId, prevPlanPromise: captureCurrentPlan() };
-  }, [enabled]);
+    pendingRef.current = { entryId, trackingPage, prevPlanPromise: captureCurrentPlan() };
+  }, [enabled, trackingPage]);
 }

@@ -20,6 +20,7 @@ export function classifyChanges(files) {
       || ['package.json', 'package-lock.json'].includes(file) || file.startsWith('.github/maintainability/')
       || file === '.github/workflows/ci.yml'),
     documents: files.filter(file => presentationDocs.has(file)),
+    gameRules: files.some(file => /^templates\/games\/.*\.(?:html?|[cm]?js|ts)$/.test(file)),
   };
 }
 

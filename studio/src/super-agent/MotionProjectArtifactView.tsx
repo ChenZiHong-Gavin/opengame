@@ -20,6 +20,7 @@ type MotionProjectArtifactViewProps = {
   artifact: SuperAgentArtifact;
   chatId: string | null;
   reloadKey: number;
+  collapseProjectListOnOpen?: boolean;
   requestedFile?: { path: string; seq: number } | null;
   onSnapshotChange?: (snapshot: MotionSelectionSnapshot | null) => void;
   onAttachAnnotation?: (attachment: SuperAgentResourceAttachment, sendImmediately?: boolean) => void;
@@ -39,6 +40,7 @@ export const MotionProjectArtifactView = forwardRef<
     artifact,
     chatId,
     reloadKey,
+    collapseProjectListOnOpen = false,
     requestedFile,
     onSnapshotChange,
     onAttachAnnotation,
@@ -48,6 +50,8 @@ export const MotionProjectArtifactView = forwardRef<
 ) {
   const { t } = useI18n();
   const projectId = artifact.projectId || '';
+  // Later presentations of a mounted project must not navigate its iframe.
+  const initialProjectListCollapsed = useRef(collapseProjectListOnOpen).current;
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const readyRef = useRef(false);
   const queuedFileRef = useRef<string | null>(null);
@@ -349,8 +353,9 @@ export const MotionProjectArtifactView = forwardRef<
     const sessionPart = artifact.sessionId ? `session=${encodeURIComponent(artifact.sessionId)}&` : '';
     const pid = encodeURIComponent(projectId);
     const token = encodeURIComponent(bridgeTokenRef.current);
-    return `/?${sessionPart}project=${pid}&embed=1&hostChrome=1&superAgent=1&saBridge=${token}#project/${pid}`;
-  }, [artifact.sessionId, projectId]);
+    const projectList = initialProjectListCollapsed ? '&projectList=collapsed' : '';
+    return `/?${sessionPart}project=${pid}&embed=1&hostChrome=1&superAgent=1&saBridge=${token}${projectList}#project/${pid}`;
+  }, [artifact.sessionId, initialProjectListCollapsed, projectId]);
 
   return (
     <div className="om-sa-iframe-stage om-sa-motion-editor-stage" data-viewport="desktop">

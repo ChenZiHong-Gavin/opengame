@@ -14,21 +14,22 @@ services:
       PORT: ${OPENMOTION_PORT:-4173}
       # Used by Studio's host-side MCP commands to enter this exact container.
       MOTION_CONTAINER_NAME: openmotion
-      # Design Studio visual export (pdf/png/pptx) renders with headless Chromium.
-      # An unprivileged container cannot create a Chromium sandbox: seccomp and
-      # no-new-privileges block the namespaces it needs. The container itself is the
-      # isolation boundary here, so default the renderer to unsandboxed mode on
-      # Linux. Set OPENDESIGN_ALLOW_UNSANDBOXED_EXPORT= (empty) or 0 to fail closed.
-      OPENDESIGN_ALLOW_UNSANDBOXED_EXPORT: ${OPENDESIGN_ALLOW_UNSANDBOXED_EXPORT-1}
+      # Keep Chromium sandboxed unless a local operator explicitly opts out.
+      OPENDESIGN_ALLOW_UNSANDBOXED_EXPORT: ${OPENDESIGN_ALLOW_UNSANDBOXED_EXPORT:-0}
       DO_NOT_TRACK: ${DO_NOT_TRACK:-}
+      OPENGAME_COMMUNITY_FEED_URL: ${OPENGAME_COMMUNITY_FEED_URL:-}
+      OPENGAME_FEEDS_OFFLINE: ${OPENGAME_FEEDS_OFFLINE:-}
     ports:
       # Loopback only. This is what keeps other machines out: the Studio has no
       # sign-in, so do not publish the port on another interface.
       - "127.0.0.1:${OPENMOTION_PORT:-4173}:${OPENMOTION_PORT:-4173}"
     volumes:
       - openmotion_data:/data
+    cap_drop:
+      - ALL
     security_opt:
       - no-new-privileges:true
+      - seccomp:./chromium-seccomp.json
     mem_limit: ${OPENMOTION_MEM_LIMIT:-4g}
     pids_limit: 1024
     shm_size: 1g

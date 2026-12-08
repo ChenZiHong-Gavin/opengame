@@ -171,6 +171,7 @@ export function resetExternalCoverOriginHealthForTest(): void {
     if (entry.proxy.timer !== null) clearTimeout(entry.proxy.timer);
   }
   coverOriginFailures.clear();
+  warmedExternalOrigins.clear();
   notifyCoverHealthListeners();
 }
 
@@ -281,18 +282,57 @@ export function useExternalPlayableGames(enabled = true): GameCard[] {
   return games;
 }
 
+const PLAYGAMA_EXPORT_SLUG_RE = /^\/export\/game\/([a-z0-9][a-z0-9-]{0,120})\/?$/i;
+const warmedExternalOrigins = new Set<string>();
+
+function isPlaygamaHostname(hostname: string): boolean {
+  const lower = hostname.toLowerCase();
+  return lower === 'playgama.com' || lower.endsWith('.playgama.com');
+}
+
+function preconnectOriginOnce(origin: string): void {
+  if (!origin || warmedExternalOrigins.has(origin)) return;
+  warmedExternalOrigins.add(origin);
+  preconnect(origin);
+}
+
 /**
- * Warm DNS + TLS connections to external H5 game hosts (and known companion asset CDNs) before navigation.
+ * Derive the inner Playgama game bundle subdomain (`https://<slug>.games.playgama.com`) from
+ * a `/export/game/<slug>` embed URL so hover/active preconnect warms the gameplay host too.
  */
-export function warmExternalGameOrigins(embedUrl: string | null | undefined): void {
+export function playgamaGameSubdomainOrigin(embedUrl: string | null | undefined): string | null {
+  if (!embedUrl) return null;
+  try {
+    const parsed = new URL(embedUrl);
+    if (parsed.protocol !== 'https:' || !isPlaygamaHostname(parsed.hostname)) return null;
+    const match = PLAYGAMA_EXPORT_SLUG_RE.exec(parsed.pathname);
+    return match ? `https://${match[1].toLowerCase()}.games.playgama.com` : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Warm non-CORS DNS + TLS connections to external H5 game hosts (and companion asset CDNs)
+ * before iframe navigation. Pass `includeGameSubdomain` on hover/focus or active lookahead so
+ * per-game subdomains are warmed on intent without opening a burst of connections on mount.
+ */
+export function warmExternalGameOrigins(
+  embedUrl: string | null | undefined,
+  options?: { includeGameSubdomain?: boolean },
+): void {
   if (!embedUrl) return;
   try {
     const parsed = new URL(embedUrl);
     if (parsed.protocol !== 'https:') return;
-    preconnect(parsed.origin);
-    if (parsed.hostname === 'playgama.com' || parsed.hostname.endsWith('.playgama.com')) {
-      preconnect('https://static.playgama.com');
-      preconnect('https://api.playgama.com');
+    preconnectOriginOnce(parsed.origin);
+    if (isPlaygamaHostname(parsed.hostname)) {
+      preconnectOriginOnce('https://static.playgama.com');
+      preconnectOriginOnce('https://api.playgama.com');
+      if (options?.includeGameSubdomain) {
+        const gameSubdomain = playgamaGameSubdomainOrigin(embedUrl);
+        if (gameSubdomain) preconnectOriginOnce(gameSubdomain);
+      }
     }
   } catch {
     /* ignore malformed external urls */

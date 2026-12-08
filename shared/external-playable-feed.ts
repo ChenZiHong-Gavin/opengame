@@ -61,9 +61,9 @@ export const EXTERNAL_PLAYABLE_PROVIDER_HOSTS: Record<
   { embed: ReadonlySet<string>; source: ReadonlySet<string>; cover: ReadonlySet<string> }
 > = {
   onlinegames: {
-    embed: new Set(['www.onlinegames.io', 'onlinegames.io']),
+    embed: new Set(['www.onlinegames.io', 'onlinegames.io', 'cloud.onlinegames.io']),
     source: new Set(['www.onlinegames.io', 'onlinegames.io']),
-    cover: new Set(['www.onlinegames.io', 'onlinegames.io']),
+    cover: new Set(['www.onlinegames.io', 'onlinegames.io', 'cloud.onlinegames.io']),
   },
   playgama: {
     embed: new Set(['playgama.com']),

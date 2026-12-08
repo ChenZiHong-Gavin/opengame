@@ -6,7 +6,8 @@ import { Popover } from '../../components/ui/Popover';
 import { useI18n } from '../../i18n/I18n';
 import { RemixIcon } from '../../icons/RemixIcons';
 import { useCardImpressions } from '../useTemplateImpressions';
-import { coverUrl, formatPlays } from './gameCatalog';
+import { warmExternalGameOrigins } from './externalPlayableGames';
+import { coverUrl, formatPlays, prefetchGameFrameUrl } from './gameCatalog';
 import { MECHANIC_DESCRIPTORS, type MarketTrendsSnapshot } from './gameMarketTrends';
 import { reportTrendBoardShown } from './gameTracking';
 import {
@@ -49,6 +50,7 @@ interface MarketTrendBoardSectionProps {
   onOpenGame: (game: GameCard, rank: number) => void;
   onRemixGame?: (game: GameCard, rank: number) => void;
   onCreate?: (opportunity: OpportunitySelection, rank: number) => void;
+  onPreloadGameFeed?: () => void;
   remixingGameId?: string | null;
   pageSize?: number;
   showEmptyFallback?: boolean;
@@ -92,6 +94,7 @@ export function MarketTrendBoardSection({
   onOpenGame,
   onRemixGame,
   onCreate,
+  onPreloadGameFeed,
   remixingGameId = null,
   pageSize = DEFAULT_TREND_BOARD_PAGE_SIZE,
   showEmptyFallback = false,
@@ -456,6 +459,7 @@ export function MarketTrendBoardSection({
                   onPlayExternal={matchedExternal ? () => onOpenGame(matchedExternal, rank) : undefined}
                   onPlayTemplate={template => onOpenGame(template, rank)}
                   onRemixTemplate={onRemixGame ? template => onRemixGame(template, rank) : undefined}
+                  onPreloadGameFeed={onPreloadGameFeed}
                   onCreate={onCreate
                     ? () => onCreate(trendBoardItemToOpportunity(item, locale), rank)
                     : undefined}
@@ -516,6 +520,7 @@ function TrendBoardRow({
   onPlayExternal,
   onPlayTemplate,
   onRemixTemplate,
+  onPreloadGameFeed,
   onCreate,
 }: {
   rank: number;
@@ -532,10 +537,37 @@ function TrendBoardRow({
   onPlayExternal?: () => void;
   onPlayTemplate: (game: GameCard) => void;
   onRemixTemplate?: (game: GameCard) => void;
+  onPreloadGameFeed?: () => void;
   onCreate?: () => void;
 }) {
   const { t, locale } = useI18n();
   const [failedIconUrl, setFailedIconUrl] = useState<string | null>(null);
+  const templateWarmTimerRef = useRef<number | null>(null);
+  const cancelTemplateWarm = () => {
+    if (templateWarmTimerRef.current !== null && typeof window !== 'undefined') {
+      window.clearTimeout(templateWarmTimerRef.current);
+      templateWarmTimerRef.current = null;
+    }
+  };
+  useEffect(() => cancelTemplateWarm, []);
+  const warmExternalPlay = () => {
+    onPreloadGameFeed?.();
+    if (matchedExternal?.external?.embeddable) {
+      warmExternalGameOrigins(matchedExternal.external.url, { includeGameSubdomain: true });
+    }
+  };
+  const warmTemplatePlay = (template: GameCard) => {
+    onPreloadGameFeed?.();
+    if (!template.external && template.source !== 'mine' && template.id) {
+      cancelTemplateWarm();
+      if (typeof window !== 'undefined') {
+        templateWarmTimerRef.current = window.setTimeout(() => {
+          templateWarmTimerRef.current = null;
+          prefetchGameFrameUrl(template.id, { warm: true });
+        }, 100);
+      }
+    }
+  };
   const showIcon = Boolean(item.iconUrl && failedIconUrl !== item.iconUrl);
   const mechanicId = resolveTrendBoardMechanicId(item);
   const genreLabel = t(TREND_BOARD_GENRE_LABELS[mechanicId] ?? MECHANIC_DESCRIPTORS[mechanicId]?.title ?? mechanicId);
@@ -633,6 +665,8 @@ function TrendBoardRow({
               data-action="play"
               title={t('Play {title}', { title: item.title })}
               aria-label={t('Play {title}', { title: item.title })}
+              onPointerEnter={warmExternalPlay}
+              onFocus={warmExternalPlay}
               onClick={onPlayExternal}
             >
               <RemixIcon name="play-fill" size={12} />
@@ -690,6 +724,10 @@ function TrendBoardRow({
                         variant="plain"
                         type="button"
                         className="om-trend-board-related-open"
+                        onPointerEnter={() => warmTemplatePlay(template)}
+                        onPointerLeave={cancelTemplateWarm}
+                        onFocus={() => warmTemplatePlay(template)}
+                        onBlur={cancelTemplateWarm}
                         onClick={() => onPlayTemplate(template)}
                       >
                         <span className="om-trend-board-related-thumb" aria-hidden="true">
@@ -706,7 +744,7 @@ function TrendBoardRow({
                           aria-busy={busy || undefined}
                           onClick={() => onRemixTemplate(template)}
                         >
-                          {t('Remix')}
+                          {t('Remix', undefined, 'game')}
                         </Button>
                       )}
                     </div>

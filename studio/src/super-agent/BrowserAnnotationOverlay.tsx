@@ -1,6 +1,6 @@
 import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type {
   BrowserInspectResult,
   BrowserPickedElement,
@@ -143,6 +143,8 @@ export function BrowserAnnotationOverlay({
   onToolChange,
   getContentBounds,
   captureBaseScreenshot,
+  screenshotAction,
+  showCloseButton = true,
   onSubmitAnnotation,
   onClose,
 }: {
@@ -158,6 +160,8 @@ export function BrowserAnnotationOverlay({
   onToolChange?: (tool: AnnotationOverlayTool) => void;
   getContentBounds: () => AnnotationContentBounds | null;
   captureBaseScreenshot: () => Promise<string | null>;
+  screenshotAction?: ReactNode;
+  showCloseButton?: boolean;
   onSubmitAnnotation: (payload: BrowserAnnotationSubmitPayload, sendImmediately: boolean) => Promise<void>;
   onClose: () => void;
 }) {
@@ -667,6 +671,7 @@ export function BrowserAnnotationOverlay({
         className="om-sa-annot-toolbar"
         role="toolbar"
         aria-label={t('Annotation tools')}
+        data-screenshot={screenshotAction ? true : undefined}
         onMouseDown={event => event.preventDefault()}
       >
         {canSelectElement && (
@@ -730,13 +735,16 @@ export function BrowserAnnotationOverlay({
             <span>{t('Clear')}</span>
           </Button>
         )}
-        <IconButton
-          variant="plain"
-          className="om-sa-annot-close-btn"
-          aria-label={t('Close annotation mode')}
-          onClick={onClose}
-          icon={<RemixIcon name="close-line" size={14} />}
-        />
+        {screenshotAction}
+        {showCloseButton && (
+          <IconButton
+            variant="plain"
+            className="om-sa-annot-close-btn"
+            aria-label={t('Close annotation mode')}
+            onClick={onClose}
+            icon={<RemixIcon name="close-line" size={14} />}
+          />
+        )}
       </div>
 
       {bubbleVisible && (

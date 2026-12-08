@@ -177,7 +177,7 @@ export function readMagi2CountdownParts(
   const elapsedMs = Math.max(0, nowMs - BLACK_FRIDAY_STARTS_AT);
   let remMs = COUNTDOWN_CYCLE_MS - (elapsedMs % COUNTDOWN_CYCLE_MS);
   if (remMs <= 0) remMs = COUNTDOWN_CYCLE_MS;
-  if (!forcePreview && totalLeftMs > 0) {
+  if (!forcePreview) {
     remMs = Math.min(remMs, totalLeftMs);
   }
   const totalSec = Math.floor(remMs / 1000);

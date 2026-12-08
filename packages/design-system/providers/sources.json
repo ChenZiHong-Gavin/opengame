@@ -362,6 +362,10 @@
     "trae-color.svg": {
       "source": "lobe",
       "path": "packages/static-svg/icons/trae-color.svg"
+    },
+    "models/sandai.svg": {
+      "source": "sandai",
+      "path": "migrated/assets/svg/favicon.svg"
     }
   },
   "readmeModelMarks": {
@@ -369,5 +373,10 @@
     "package": "@lobehub/icons-static-svg",
     "version": "1.102.0",
     "license": "lobe-icons-LICENSE.txt"
+  },
+  "sandai": {
+    "url": "https://sand.ai/migrated/assets/svg/favicon.svg",
+    "retrieved": "2026-12-07",
+    "note": "Official Sand AI site icon, unmodified"
   }
 }

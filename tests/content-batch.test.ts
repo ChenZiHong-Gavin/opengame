@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import test from 'node:test';
 import { ContentBatchService } from '../gateway/content-batch.ts';
+import { mcpHttpFor } from '../gateway/mcp-http.ts';
 import { startServer } from '../server.ts';
 import { CONTENT_BATCH_API } from '../shared/content-batch.ts';
 import { MCP_HTTP_PATH } from '../shared/mcp-http.ts';
@@ -79,10 +80,11 @@ test('Batch optimization works identically via HTTP routes and openmotion_assets
     const origin = `http://127.0.0.1:${port}`;
 
     try {
+      const { token } = await mcpHttpFor(store).tokenStore.create('Batch administrator', 'admin', origin + MCP_HTTP_PATH);
       // Create & run a batch via openmotion_assets_use MCP tool over /mcp
       const mcpRes = await fetch(`${origin}${MCP_HTTP_PATH}`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
         body: JSON.stringify({
           jsonrpc: '2.0',
           id: 1,

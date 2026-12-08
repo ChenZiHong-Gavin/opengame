@@ -9,6 +9,7 @@ import {
   fetchExternalPlayableCatalog,
   getExternalPlayableGamesSnapshot,
   isExternalEmbedRemixBlocked,
+  warmExternalGameOrigins,
 } from './externalPlayableGames';
 import {
   bundledGames,
@@ -857,7 +858,8 @@ export function useGameFeedController({
     if (candidates.length === 0) return;
 
     const preload = () => {
-      for (const candidate of candidates) {
+      for (let idx = 0; idx < candidates.length; idx += 1) {
+        const candidate = candidates[idx];
         const imgUrl = coverUrl(candidate);
         if (imgUrl && typeof Image !== 'undefined') {
           const img = new Image();
@@ -867,19 +869,8 @@ export function useGameFeedController({
         if (!candidate.external && candidate.source !== 'mine') {
           prefetchGameFrameUrl(candidate.id, { warm: true });
         }
-        if (candidate.external?.url && typeof document !== 'undefined') {
-          try {
-            const origin = new URL(candidate.external.url).origin;
-            if (!document.head.querySelector(`link[rel="preconnect"][href="${origin}"]`)) {
-              const link = document.createElement('link');
-              link.rel = 'preconnect';
-              link.href = origin;
-              link.crossOrigin = 'anonymous';
-              document.head.appendChild(link);
-            }
-          } catch {
-            /* Ignore malformed external URL. */
-          }
+        if (candidate.external?.url) {
+          warmExternalGameOrigins(candidate.external.url, { includeGameSubdomain: idx === 0 });
         }
       }
     };

@@ -1,14 +1,20 @@
-import { mkdir, mkdtemp, realpath, rename, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
 import { crc32 } from 'node:zlib';
-import type { CatalogModel } from '../shared/model-catalog.ts';
+import type { CatalogDimension, CatalogModel } from '../shared/model-catalog.ts';
+import { loadPrismGameAssets, resetPrismGameAssetsCacheForTests, type PrismGameAssetItem } from '../shared/prism-game-assets.ts';
 import { ToolInputError } from '../shared/tool-input-error.ts';
 import type { SuperAgentChat } from '../shared/super-agent.ts';
 import type { WorkspaceStore } from '../workspace.ts';
 import { openTaskWorkspaceFile, resolveBrowsableRoots } from './super-agent-workspace.ts';
 
 const api = 'https://3d.shep.bot/v1';
+const propsRoot = fileURLToPath(new URL('../templates/game-kits/props/', import.meta.url));
+const kitId = /^opengame-kits:([a-z0-9_-]+\/[a-z0-9_-]+)$/;
+const kitOnlyQuery = /^(?:opengame[-_ ]?kits?|built-?in(?:\s+kits?)?|white-?box)$/i;
+const kitAllQuery = /^(?:opengame[-_ ]?kits?|built-?in(?:\s+kits?)?|kits?|white-?box)$/i;
 const modelId = /^polyhaven:[a-z0-9][a-z0-9_-]{0,100}$/i;
 const directGlbId = /^(polyfork|threedassets|grab3d|blenderkit):([a-z0-9][a-z0-9_-]{0,180})$/;
 const maxGlb = 48 * 1024 * 1024;
@@ -19,18 +25,194 @@ const modelHosts = new Map([
   ['wikimediacommons', ['commons.wikimedia.org', 'thumb.wikimedia.org']], ['opengameart', ['opengameart.org', 'opengameart.org']],
 ]);
 const downloadHosts = new Set(['dl.polyhaven.org']);
+const cmsId = /^cms:([a-z0-9][a-z0-9_-]{1,120})$/;
 const ogaId = /^opengameart:[a-z0-9][a-z0-9_-]{0,150}$/;
 const ogaHost = new Set(['opengameart.org']);
 const maxPng = 8 * 1024 * 1024;
-type Dimension = '2d' | '3d';
-type Kind = 'sprite' | 'ui' | 'model';
+type Dimension = CatalogDimension;
+type Kind = 'sprite' | 'ui' | 'model' | 'texture' | 'audio';
 type Listing = CatalogModel & { dimension: Dimension; kind: Kind; author?: string };
+
+interface BuiltInKitEntry {
+  id: string;
+  category: string;
+  name: string;
+  title: string;
+  description?: string;
+  glb: string;
+  preview: string;
+  license?: string;
+  featured?: boolean;
+  tags?: string[];
+  materialSlots?: string[];
+  movableNodes?: string[];
+  params?: Array<{ name: string; default: number | string; range?: string; label?: string }>;
+}
+
+interface BuiltInKitIndex {
+  list: BuiltInKitEntry[];
+  byId: Map<string, BuiltInKitEntry>;
+}
+
+let builtInKitsPromise: Promise<BuiltInKitIndex> | null = null;
+
+async function loadBuiltInKits(): Promise<BuiltInKitIndex> {
+  if (!builtInKitsPromise) {
+    builtInKitsPromise = readFile(join(propsRoot, 'manifest.json'), 'utf8')
+      .then(raw => {
+        const parsed = JSON.parse(raw) as { assets?: BuiltInKitEntry[] };
+        const list = Array.isArray(parsed.assets) ? parsed.assets.filter(a => a && typeof a.id === 'string' && typeof a.glb === 'string' && typeof a.preview === 'string') : [];
+        return { list, byId: new Map(list.map(entry => [entry.id, entry])) };
+      })
+      .catch(() => ({ list: [], byId: new Map<string, BuiltInKitEntry>() }));
+  }
+  return builtInKitsPromise;
+}
+
+function builtInListing(entry: BuiltInKitEntry): Listing {
+  return {
+    id: `opengame-kits:${entry.id}`,
+    title: entry.title,
+    provider: 'opengame-kits',
+    thumbnailUrl: `/motion-api/model-catalog/kit-preview/${entry.category}/${entry.name}.png`,
+    license: entry.license || 'Apache-2.0',
+    author: 'OpenGame Kits',
+    downloadable: true,
+    kind: 'model',
+    dimension: '3d',
+  };
+}
+
+async function matchBuiltInKits(query: string): Promise<Listing[]> {
+  const { list } = await loadBuiltInKits();
+  if (!list.length) return [];
+  if (!query) return list.filter(entry => entry.featured).map(builtInListing);
+  if (kitAllQuery.test(query)) return list.map(builtInListing);
+  const tokens = query.toLowerCase().split(/\s+/).filter(Boolean);
+  if (!tokens.length) return list.filter(entry => entry.featured).map(builtInListing);
+  return list.filter(entry => {
+    const haystack = [
+      entry.id,
+      entry.category,
+      entry.name,
+      entry.title,
+      entry.description ?? '',
+      ...(entry.tags ?? []),
+      ...(entry.movableNodes ?? []),
+    ].join(' ').toLowerCase();
+    return tokens.every(token => haystack.includes(token));
+  }).map(builtInListing);
+}
+
+/** Read a bundled OpenGame kit preview PNG strictly validated against the props manifest. */
+export async function readBuiltInKitPreview(category: string, name: string): Promise<Buffer | null> {
+  if (!/^[a-z0-9_-]+$/.test(category) || !/^[a-z0-9_-]+$/.test(name)) return null;
+  const { byId } = await loadBuiltInKits();
+  const entry = byId.get(`${category}/${name}`);
+  if (!entry || !localPath(entry.preview)) return null;
+  try {
+    return await readFile(join(propsRoot, entry.preview));
+  } catch {
+    return null;
+  }
+}
+
+/** Return semantic metadata (material slots, movable nodes, parameters) for a built-in OpenGame kit ID. */
+export async function getBuiltInKitMeta(id: unknown): Promise<{
+  materialSlots: string[];
+  movableNodes: string[];
+  params: Array<{ name: string; default: number | string; range?: string; label?: string }>;
+} | null> {
+  if (typeof id !== 'string') return null;
+  const match = kitId.exec(id);
+  if (!match) return null;
+  const { byId } = await loadBuiltInKits();
+  const entry = byId.get(match[1]);
+  if (!entry) return null;
+  return {
+    materialSlots: entry.materialSlots ?? [],
+    movableNodes: entry.movableNodes ?? [],
+    params: entry.params ?? [],
+  };
+}
 
 export function catalogDimension(input: unknown): Dimension {
   if (input == null) return '3d';
   const value = typeof input === 'string' && input.trim().toLowerCase();
-  if (value === '3d' || value === '2d') return value;
-  throw new ToolInputError('Choose 2d or 3d', 'dimension', 'invalid_format');
+  if (value === '3d' || value === '2d' || value === 'texture' || value === 'audio') return value;
+  throw new ToolInputError('Choose 2d, 3d, texture, or audio', 'dimension', 'invalid_format');
+}
+
+function cmsMatchesDimension(item: PrismGameAssetItem, dimension: Dimension): boolean {
+  if (dimension === 'texture') return item.assetType === 'texture';
+  if (dimension === 'audio') return item.assetType === 'audio';
+  if (dimension === '2d') return item.assetType === '2d' || item.assetType === 'ui';
+  return item.assetType === '3d';
+}
+
+function cmsKindFor(item: PrismGameAssetItem): Kind {
+  if (item.assetType === 'texture') return 'texture';
+  if (item.assetType === 'audio') return 'audio';
+  if (item.assetType === 'ui') return 'ui';
+  if (item.assetType === '2d') return 'sprite';
+  return 'model';
+}
+
+const cc0LicensePattern = /^cc0(?:\b|[\s-])/i;
+
+function cmsDownloadAllowed(item: PrismGameAssetItem): boolean {
+  if (!item.downloadable || !item.downloadUrl) return false;
+  if (!cc0LicensePattern.test(item.license.trim())) return false;
+  const url = publicUrl(item.downloadUrl, downloadHosts);
+  if (!url) return false;
+  return /\.(jpe?g|png|webp)$/i.test(new URL(url).pathname);
+}
+
+function cmsAudioPreviewUrl(item: PrismGameAssetItem): string | undefined {
+  if (item.assetType !== 'audio' || !item.downloadUrl) return undefined;
+  const url = publicUrl(item.downloadUrl, ogaHost);
+  if (!url) return undefined;
+  const pathname = new URL(url).pathname;
+  return pathname.startsWith('/sites/default/files/') && /\.(mp3|ogg|wav)$/i.test(pathname) ? url : undefined;
+}
+
+function cmsListing(item: PrismGameAssetItem, dimension: Dimension): Listing {
+  const audioPreviewUrl = cmsAudioPreviewUrl(item);
+  return {
+    id: `cms:${item.id}`,
+    title: item.name.slice(0, 200),
+    provider: item.provider.slice(0, 80),
+    thumbnailUrl: item.previewUrl,
+    ...(audioPreviewUrl ? { audioPreviewUrl } : {}),
+    sourceUrl: item.sourceUrl,
+    author: item.author?.slice(0, 200),
+    license: item.license.slice(0, 120),
+    downloadable: cmsDownloadAllowed(item),
+    kind: cmsKindFor(item),
+    dimension,
+  };
+}
+
+async function matchCmsAssets(query: string, dimension: Dimension, locale?: string): Promise<Listing[]> {
+  const catalog = await loadPrismGameAssets({ locale });
+  if (!catalog || !catalog.assets.length) return [];
+  const scoped = catalog.assets.filter(item => cmsMatchesDimension(item, dimension));
+  if (!query) return scoped.map(item => cmsListing(item, dimension));
+  const tokens = query.toLowerCase().split(/\s+/).filter(Boolean);
+  if (!tokens.length) return scoped.map(item => cmsListing(item, dimension));
+  return scoped.filter(item => {
+    const haystack = [
+      item.id,
+      item.name,
+      item.summary,
+      item.categoryId,
+      item.subCategory ?? '',
+      item.provider,
+      item.author ?? '',
+      ...(item.tags ?? []),
+    ].join(' ').toLowerCase();
+    return tokens.every(token => haystack.includes(token));
+  }).map(item => cmsListing(item, dimension));
 }
 
 export function catalogQuery(input: unknown): string {
@@ -97,6 +279,20 @@ function listingLinks(row: any, kind: Kind) {
     if (row.provider === 'polyhaven' && (!modelId.test(row.id) || row.url !== `https://polyhaven.com/a/${row.id.slice(10)}`)) return [];
     return [publicUrl(row.url, new Set([hosts[0]])), publicUrl(row.thumbnailUrl, new Set([hosts[1]]))];
   }
+  if (kind === 'texture') {
+    const [provider, nativeId] = row.id.split(':');
+    if (provider !== row.provider || row.id !== `${provider}:${nativeId}`) return [];
+    if (provider === 'polyhaven' && modelId.test(row.id)) {
+      const page = `https://polyhaven.com/a/${nativeId}`;
+      return row.url === page ? [page, publicUrl(row.thumbnailUrl, new Set(['cdn.polyhaven.com']))] : [];
+    }
+    if (provider === 'ambientcg' && /^[a-z0-9_-]+$/i.test(nativeId)) {
+      const page = publicUrl(row.url, new Set(['ambientcg.com']));
+      const thumb = publicUrl(row.thumbnailUrl, new Set(['ambientcg.com', 'acg-media.struffelproductions.com']));
+      return page && thumb ? [page, thumb] : [];
+    }
+    return [];
+  }
   const [provider, nativeId] = row.id.split(':');
   if (provider !== row.provider || row.id !== `${provider}:${nativeId}`) return [];
   let page: string;
@@ -120,10 +316,11 @@ interface CatalogState { sources: CatalogSource[]; pending: Listing[]; seen: Set
 interface CatalogPage { models: Listing[]; nextCursor: string | null }
 const modelProviders = ['polyhaven', 'polyfork', 'threedassets', 'grab3d', 'blenderkit', 'gazebofuel', 'wikimediacommons', 'opengameart'];
 const imageProviders = ['opengameart', 'kenney', 'itchio'];
+const textureProviders = ['polyhaven', 'ambientcg'];
 
 async function fetchModels(source: CatalogSource, limit: number) {
   const { query, kind, provider, offset } = source;
-  const supported = kind === 'model' ? modelProviders : imageProviders;
+  const supported = kind === 'model' ? modelProviders : kind === 'texture' ? textureProviders : imageProviders;
   const params = new URLSearchParams({ q: query, type: kind, free: 'true', limit: String(limit), offset: String(offset), providers: provider ?? supported.join(',') });
   if (kind === 'model') params.set('downloadable', 'true');
   const data = await metadata(`${api}/search?${params}`, AbortSignal.timeout(25_000));
@@ -134,8 +331,9 @@ async function fetchModels(source: CatalogSource, limit: number) {
     if (row?.type !== kind || row.price?.free !== true || typeof row.id !== 'string' || row.id.length > 256 || typeof row.title !== 'string' || typeof row.provider !== 'string') continue;
     const [sourceUrl, thumbnailUrl] = listingLinks(row, kind);
     if (!thumbnailUrl || !sourceUrl) continue;
+    const dim: Dimension = kind === 'model' ? '3d' : kind === 'texture' ? 'texture' : '2d';
     models.push({ id: row.id, title: row.title.slice(0, 200), provider: row.provider.slice(0, 80),
-      thumbnailUrl, sourceUrl, kind, dimension: kind === 'model' ? '3d' : '2d',
+      thumbnailUrl, sourceUrl, kind, dimension: dim,
       author: typeof row.author === 'string' ? row.author.slice(0, 200) : undefined,
       license: typeof row.license?.name === 'string' ? row.license.name.slice(0, 120) : undefined,
       downloadable: kind === 'model' && row.downloadable === true && Array.isArray(row.formats) && (
@@ -171,6 +369,8 @@ interface Continuation { key: string; state?: CatalogState; page?: CatalogPage; 
 const continuations = new Map<string, Continuation>();
 
 function topicsFor(query: string, dimension: Dimension): [string, Kind][] {
+  if (dimension === 'audio') return [];
+  if (dimension === 'texture') return (query ? [query] : ['brick', 'grass', 'wood', 'stone']).map(q => [q, 'texture']);
   if (dimension === '3d') return (query ? [query] : ['plant', 'building', 'character', 'vehicle']).map(q => [q, 'model']);
   if (!query) return [['sprite', 'sprite'], ['tileset', 'sprite'], ['effects', 'sprite'], ['icons', 'ui']];
   const ui = /\b(ui|hud|icons?|buttons?|cursors?|interfaces?|menus?)\b/i.test(query);
@@ -179,15 +379,46 @@ function topicsFor(query: string, dimension: Dimension): [string, Kind][] {
   return [[query, 'sprite'], [query, 'ui']];
 }
 
-async function browseModels(query: string, dimension: Dimension, key: string, initial?: CatalogState): Promise<CatalogPage> {
-  const sources: CatalogSource[] = initial ? [...initial.sources] : topicsFor(query, dimension).map(([q, kind]) => ({ query: q, kind, offset: 0 }));
+async function browseModels(query: string, dimension: Dimension, key: string, initial?: CatalogState, locale?: string): Promise<CatalogPage> {
+  const localOnly = (dimension === '3d' && kitOnlyQuery.test(query)) || dimension === 'audio';
+  // The empty-query 2d/3d home page keeps the live provider order and count verbatim, so built-in/CMS
+  // items only fill it as an offline fallback instead of being prepended ahead of provider results.
+  const homeFallback = (dimension === '3d' || dimension === '2d') && !query;
+  const sources: CatalogSource[] = initial
+    ? [...initial.sources]
+    : localOnly
+      ? []
+      : topicsFor(query, dimension).map(([q, kind]) => ({ query: q, kind, offset: 0 }));
   const pending = initial ? [...initial.pending] : [];
   const seen = new Set(initial?.seen);
+  const seedBuiltInKits = async () => {
+    for (const item of await matchBuiltInKits(query)) {
+      if (seen.has(item.id)) continue;
+      seen.add(item.id);
+      pending.push(item);
+    }
+  };
+  const seedCmsAssets = async () => {
+    for (const item of await matchCmsAssets(query, dimension, locale)) {
+      if (seen.has(item.id)) continue;
+      seen.add(item.id);
+      pending.push(item);
+    }
+  };
+  if (!initial && dimension === '3d' && !homeFallback) await seedBuiltInKits();
+  const cmsSearch = dimension === 'texture' || dimension === 'audio'
+    || (!homeFallback && !localOnly && query.toLowerCase() !== 'opengame-kits');
+  if (!initial && cmsSearch) await seedCmsAssets();
   if (pending.length < 24 && sources.length) {
     const batch = sources.splice(0, 4);
     const limit = !initial && !query ? 8 : 24;
     const fetched = await Promise.allSettled(batch.map(source => fetchModels(source, limit)));
     const shelves = fetched.flatMap(result => result.status === 'fulfilled' ? [result.value] : []);
+    // Keep the built-in kit and CMS catalogs usable when the remote provider is unreachable, including the home page.
+    if (!shelves.length && homeFallback) {
+      if (dimension === '3d') await seedBuiltInKits();
+      await seedCmsAssets();
+    }
     if (!shelves.length && !pending.length) throw new Error('Model catalog unavailable');
     for (let i = 0; i < Math.max(...shelves.map(shelf => shelf.sources.length)); i++) {
       for (const shelf of shelves) if (shelf.sources[i]) sources.push(shelf.sources[i]);
@@ -238,10 +469,11 @@ async function browseModels(query: string, dimension: Dimension, key: string, in
   return { models, nextCursor };
 }
 
-export async function searchModels(input: unknown, dimensionInput?: unknown, cursor?: unknown) {
+export async function searchModels(input: unknown, dimensionInput?: unknown, cursor?: unknown, localeInput?: unknown) {
   const query = catalogQuery(input);
   const dimension = catalogDimension(dimensionInput);
-  const key = JSON.stringify([dimension, query]);
+  const locale = typeof localeInput === 'string' && localeInput.trim() ? localeInput.trim().slice(0, 32) : undefined;
+  const key = JSON.stringify([dimension, query, locale ?? '']);
   let continuation: Continuation | undefined;
   if (cursor != null) {
     continuation = typeof cursor === 'string' ? continuations.get(cursor) : undefined;
@@ -255,7 +487,7 @@ export async function searchModels(input: unknown, dimensionInput?: unknown, cur
   const existing = searches.get(requestKey);
   if (existing) return existing;
   if (searches.size >= 8) throw new Error('Too many catalog searches in progress');
-  const pending = browseModels(query, dimension, key, continuation?.state).then(result => {
+  const pending = browseModels(query, dimension, key, continuation?.state, locale).then(result => {
     if (continuation) { continuation.page = result; delete continuation.state; }
     else {
       if (results.size >= 32) results.delete(results.keys().next().value!);
@@ -265,6 +497,14 @@ export async function searchModels(input: unknown, dimensionInput?: unknown, cur
   }).finally(() => searches.delete(requestKey));
   searches.set(requestKey, pending);
   return pending;
+}
+
+/** Drop memoized pages and cursors so a test can rerun one search after changing upstream behavior. */
+export function resetModelCatalogCacheForTests() {
+  searches.clear();
+  results.clear();
+  continuations.clear();
+  resetPrismGameAssetsCacheForTests();
 }
 
 function localPath(value: unknown): value is string {
@@ -437,7 +677,36 @@ async function directGlbBundle(id: string, signal: AbortSignal) {
   return { folder: `model-${hash.slice(0, 32)}`, name: file.path, contents: new Map([['provenance.json', provenance], [file.path, body]]) };
 }
 
+async function localKitBundle(id: string) {
+  const match = kitId.exec(id);
+  if (!match) throw new Error('Invalid OpenGame kit ID');
+  const { byId } = await loadBuiltInKits();
+  const entry = byId.get(match[1]);
+  if (!entry || !localPath(entry.glb)) throw new Error('Built-in OpenGame kit not found');
+  const body = await readFile(join(propsRoot, entry.glb));
+  const filename = `${entry.name}.glb`;
+  verifyModel({ path: filename, url: '', size: body.length }, body, []);
+  const provenance = Buffer.from(JSON.stringify({
+    id,
+    provider: 'opengame-kits',
+    author: 'OpenGame Kits',
+    license: {
+      name: entry.license || 'Apache-2.0',
+      url: 'https://www.apache.org/licenses/LICENSE-2.0',
+      commercialUse: true,
+      attributionRequired: true,
+    },
+    semanticSlots: entry.materialSlots ?? [],
+    movableNodes: entry.movableNodes ?? [],
+    params: entry.params ?? [],
+    files: [{ path: filename, sizeBytes: body.length }],
+  }, null, 2) + '\n');
+  const hash = createHash('sha256').update(provenance).update(body).digest('hex');
+  return { folder: `model-${hash.slice(0, 32)}`, name: filename, contents: new Map([['provenance.json', provenance], [filename, body]]) };
+}
+
 async function modelBundle(id: string, signal: AbortSignal) {
+  if (kitId.test(id)) return localKitBundle(id);
   if (directGlbId.test(id)) return directGlbBundle(id, signal);
   const detail = await metadata(`${api}/assets/${encodeURIComponent(id)}`, signal);
   const sourceUrl = `https://polyhaven.com/a/${id.slice('polyhaven:'.length)}`;
@@ -476,6 +745,30 @@ async function modelBundle(id: string, signal: AbortSignal) {
   return { folder, name: main.path, contents };
 }
 
+async function cmsTextureBundle(id: string, signal: AbortSignal) {
+  const match = cmsId.exec(id);
+  if (!match) throw new Error('Invalid CMS asset ID');
+  const catalog = await loadPrismGameAssets();
+  const entry = catalog?.assets.find(item => item.id === match[1]);
+  if (!entry || !cmsDownloadAllowed(entry) || !entry.downloadUrl) throw new Error('CMS asset not directly downloadable');
+  const url = publicUrl(entry.downloadUrl, downloadHosts);
+  if (!url) throw new Error('Invalid CMS texture download URL');
+  const filename = basename(new URL(url).pathname);
+  if (!localPath(filename) || !/\.(jpe?g|png|webp)$/i.test(filename)) throw new Error('Invalid CMS texture filename');
+  const body = await bytes(url, maxPng * 2, signal);
+  verifyTexture(filename, body);
+  const provenance = Buffer.from(JSON.stringify({
+    id,
+    provider: entry.provider,
+    sourceUrl: entry.sourceUrl,
+    author: entry.author,
+    license: { name: entry.license, url: 'https://creativecommons.org/publicdomain/zero/1.0/', commercialUse: true, attributionRequired: false },
+    files: [{ path: filename, url, sizeBytes: body.length }],
+  }, null, 2) + '\n');
+  const hash = createHash('sha256').update(provenance).update(body).digest('hex');
+  return { folder: `texture-${hash.slice(0, 32)}`, name: filename, contents: new Map([['provenance.json', provenance], [filename, body]]) };
+}
+
 async function downloadModel(store: WorkspaceStore, chat: SuperAgentChat, id: string) {
   const roots = await resolveBrowsableRoots(store.directory, chat);
   const root = roots.find(item => item.key === (chat.workingDir ? `custom:${chat.workingDir}` : `workspace:${chat.id}`));
@@ -483,7 +776,11 @@ async function downloadModel(store: WorkspaceStore, chat: SuperAgentChat, id: st
   if (!chat.workingDir) await store.safePath(`super-agent/work/${chat.id}`, store.directory);
   const cwd = await realpath(root.dir);
   const signal = AbortSignal.timeout(60_000);
-  const { contents, folder, name } = await (ogaId.test(id) ? pngBundle(id, signal) : modelBundle(id, signal));
+  const { contents, folder, name } = await (
+    cmsId.test(id) ? cmsTextureBundle(id, signal)
+      : ogaId.test(id) ? pngBundle(id, signal)
+        : modelBundle(id, signal)
+  );
   if (await realpath(root.dir) !== cwd) throw new Error('Conversation workspace changed during download');
   const stage = await mkdtemp(join(cwd, '.model-download-'));
   try {
@@ -512,7 +809,7 @@ async function downloadModel(store: WorkspaceStore, chat: SuperAgentChat, id: st
 const downloads = new Map<string, Promise<string>>();
 
 export function acquireCatalogFile(store: WorkspaceStore, chat: SuperAgentChat, id: unknown) {
-  if (typeof id !== 'string' || !(modelId.test(id) || directGlbId.test(id) || ogaId.test(id))) throw new ToolInputError('Choose a downloadable catalog model or OpenGameArt PNG ID', 'id', 'invalid_format');
+  if (typeof id !== 'string' || !(kitId.test(id) || cmsId.test(id) || modelId.test(id) || directGlbId.test(id) || ogaId.test(id))) throw new ToolInputError('Choose a downloadable catalog model, texture, or OpenGameArt PNG ID', 'id', 'invalid_format');
   const key = JSON.stringify([store.directory, chat.id, chat.workingDir, id]);
   const existing = downloads.get(key);
   if (existing) return existing;

@@ -29,7 +29,7 @@ import { videoFeatureParameters, videoFeaturePrompt, videoFeatures } from '../..
 import { FieldTextarea } from '../components/ui/FormField';
 import { Select } from '../components/ui/Select';
 import { attachableReferenceLimit, creationModels } from './creationModels';
-import { isOpenDesignProvider, modelFamilyLabel, providerDisplayName } from './imageMenuModels';
+import { isOpenDesignProvider, isUnifiedCloudGateway, modelFamilyLabel, needsUnifiedCloudMediaUpgrade, providerDisplayName } from './imageMenuModels';
 import { registeredProvider } from '../../../shared/provider-registry';
 import { createOfferVisit } from './offerTracking';
 import { ProviderSetupNotice, GenerationSignInNotice, GenerationUpgradeNotice } from './ProviderSetupNotice';
@@ -37,6 +37,7 @@ import { setPendingAttribution } from './entitlementAttribution';
 import { detectMonetizationGateFromError, openMonetizationGate, openResolutionGate } from './monetization/monetizationGateBus';
 import { StudioFreeGateCard } from './monetization/StudioFreeGateCard';
 import { send } from './reporting';
+import { getStudioRandomInspirations, pickNextRandomInspiration } from '../super-agent/studioPromptStarters';
 
 export interface AssetGuideExample { title: string; prompt: string; poster: string; clip?: string; posterAspect?: number }
 export interface AssetDraft { modality: Modality; prompt: string; capabilityOptions?: Record<string, string>; relight?: RelightChoices; videoChoices?: Record<string, string>; shotPreferences?: { aspect: string; duration?: number }; preferredModel?: string; model?: string; parameters?: Record<string, unknown>; target?: { asset: LibraryAsset; versionId: string }; guideExample?: AssetGuideExample; references: { reference: AssetReference; name: string }[] }
@@ -50,7 +51,7 @@ export function AssetComposer({ active, studio, draft, setDraft, agentReferences
   onUploadFiles?: (files: File[], source?: 'drop' | 'paste') => void; uploadingReferences?: boolean;
   onCreated: (job: GenerationJob) => void; onResume?: (job: GenerationJob) => Promise<void>; onError: (message: string) => void; onInfo?: (message: string) => void; onClose: () => void;
 }) {
-  const { t } = useI18n(), { openModelSettings, openProviderSettings, openAccountSettings, openSubscriptionSettings } = useWorkspaceChrome();
+  const { t, locale } = useI18n(), { openModelSettings, openProviderSettings, openAccountSettings, openSubscriptionSettings } = useWorkspaceChrome();
   const trackingPage = studio ? 'creative_studio' as const : 'assets' as const;
   const studioId = studio?.destination.studio.id;
   const effectiveStudioId = studioId ?? 'assets';
@@ -71,6 +72,26 @@ export function AssetComposer({ active, studio, draft, setDraft, agentReferences
   const videoFeatureRule = videoFeature ? videoFeatures[videoFeature] : undefined;
   const activeCapabilityId = feature ?? videoFeature ?? scene?.id;
   const promptId = useId();
+  const promptRef = useRef<HTMLTextAreaElement>(null);
+  const lastRandomPromptRef = useRef<string | null>(null);
+  const mediaRandomInspirations = useMemo(
+    () => getStudioRandomInspirations(
+      draft.modality === 'video'
+        ? 'video'
+        : draft.modality === 'audio'
+          ? (scene?.id === 'speech' ? 'speech' : scene?.id === 'sfx' ? 'sfx' : 'music')
+          : 'image',
+      locale,
+    ),
+    [draft.modality, scene?.id, locale],
+  );
+  const handlePickRandomMediaStarter = () => {
+    const picked = pickNextRandomInspiration(mediaRandomInspirations, draft.prompt, lastRandomPromptRef.current);
+    if (!picked) return;
+    lastRandomPromptRef.current = picked;
+    setDraft(current => ({ ...current, prompt: picked }));
+    promptRef.current?.focus();
+  };
   const libraryCatalog = useMediaCatalog(active && !studio);
   const { catalog: gateway, failed, retry } = studio?.catalog ?? libraryCatalog;
   const runtimeCapabilities = gateway?.capabilities ?? defaultCapabilities;
@@ -98,8 +119,12 @@ export function AssetComposer({ active, studio, draft, setDraft, agentReferences
     gateway, draft.modality, modelId, studio?.destination, draft.references.length, draft.preferredModel,
   );
   const { available, selected, choices, compatible, preferred, accountPrompt } = resolvedModels;
+  const unifiedCloudOnly = isUnifiedCloudGateway(gateway?.status.providers);
+  const cloudFeatureUnavailable = featureMode && unifiedCloudOnly && !available.length;
+  const cloudUpgradeNeeded = needsUnifiedCloudMediaUpgrade(gateway?.status.providers);
+  const cloudModelsUnavailable = cloudFeatureUnavailable || cloudUpgradeNeeded;
   const preferredProvider = preferred && gateway?.status.providers.find(provider => provider.id === preferred.provider);
-  const unconfiguredPreferred = Boolean(studio && gateway && preferred && !selected && preferredProvider && !preferredProvider.available);
+  const unconfiguredPreferred = Boolean(studio && gateway && preferred && !selected && preferredProvider && !preferredProvider.available && !cloudModelsUnavailable);
   const providerLabel = preferredProvider?.label ?? (preferred && registeredProvider(preferred.provider)?.label) ?? preferred?.provider ?? '';
   const accountProvider = gateway?.status.providers.find(provider => provider.id === 'account');
   const activeAccountModel = selected ?? preferred;
@@ -226,14 +251,21 @@ export function AssetComposer({ active, studio, draft, setDraft, agentReferences
     document.addEventListener('paste', handleDocumentPaste);
     return () => document.removeEventListener('paste', handleDocumentPaste);
   }, [active, hasUploadFiles, mode, showReferenceSection]);
+  const featureWithoutModels = Boolean(studio && gateway && featureMode && !compatible.length);
+  const cloudProvider = unifiedCloudOnly ? gateway?.status.providers[0] : undefined;
+  const cloudEmptyCatalog = cloudFeatureUnavailable && cloudProvider?.available === false;
   const unknownReferences = selected?.provider === 'opendesign' && selected.modality === 'image' && selected.supportsImageReference === undefined;
-  const cloudModelMissing = !!gateway && !!modelId?.startsWith('opendesign:') && !selected && !unconfiguredPreferred;
-  const openDesignMissing = Boolean(studio && gateway && featureMode && !compatible.length);
+  const cloudModelMissing = !!gateway && !!modelId?.startsWith('opendesign:') && !selected && !unconfiguredPreferred && !cloudModelsUnavailable;
+  const openDesignMissing = featureWithoutModels && !unifiedCloudOnly;
   const setupProvider = unconfiguredPreferred ? preferred!.provider : openDesignMissing ? 'opendesign' : undefined;
   const syncModels = async () => {
     const provider = selected?.provider ?? (cloudModelMissing ? 'opendesign' : undefined);
-    if (!provider || syncing) return; setSyncing(true);
-    try { await gatewayRequest(`settings/providers/${provider}/sync`, 'POST', {}); notifyProvidersChanged(); }
+    if ((!provider && !cloudFeatureUnavailable) || syncing) return; setSyncing(true);
+    try {
+      if (unifiedCloudOnly) await gatewayRequest('models/catalog?refresh=true', 'GET');
+      else await gatewayRequest(`settings/providers/${provider}/sync`, 'POST', {});
+      notifyProvidersChanged();
+    }
     catch (error) { onError((error as Error).message); }
     finally { if (mounted.current) setSyncing(false); }
   };
@@ -245,7 +277,7 @@ export function AssetComposer({ active, studio, draft, setDraft, agentReferences
   const invalidReferences = draft.references.length < minimumReferences || draft.references.length > maximumReferences;
   const missingBlendReferences = feature === 'image-blend' && minimumReferences >= 2 && draft.references.length < minimumReferences;
   const shotPreferences = draft.shotPreferences ?? (studio?.destination.studio.id === 'shorts' ? { aspect: '9:16' } : undefined);
-  const parameterModel = selected ?? preferred;
+  const parameterModel = selected ?? (cloudUpgradeNeeded ? undefined : preferred);
   const parameterModelKey = parameterModel
     ? (isOpenDesignProvider(parameterModel.provider) ? `opendesign:${parameterModel.modelId}` : parameterModel.id)
     : '';
@@ -338,13 +370,19 @@ export function AssetComposer({ active, studio, draft, setDraft, agentReferences
     onChange: event => setDraft({ ...draft, prompt: event.target.value }),
   };
   const promptField = mediaWorkspace ? <div className="om-label">
-    <label className="om-eyebrow" htmlFor={promptId}>{t('Detailed description')}</label>
+    <div className="om-creation-row">
+      <label className="om-eyebrow" htmlFor={promptId}>{t('Detailed description')}</label>
+      <Button type="button" variant="plain" className="om-nav-item" onClick={handlePickRandomMediaStarter}><RemixIcon name="sparkling-line" size={14} /><span>{t('Random inspiration')}</span></Button>
+    </div>
     <div className="om-field" data-form-field="intrinsic">
-      <FieldTextarea {...promptInput} appearance="embedded" className="om-media-prompt" />
+      <FieldTextarea ref={promptRef} {...promptInput} appearance="embedded" className="om-media-prompt" />
     </div>
   </div> : <div className="om-creation-prompt">
-    <label className="om-eyebrow" htmlFor={promptId}><RemixIcon name="pen-nib-line" size={14} />{t(speechPrompt ? 'Speech text' : 'Your idea')}</label>
-    <textarea {...promptInput} />
+    <div className="om-creation-row">
+      <label className="om-eyebrow" htmlFor={promptId}><RemixIcon name="pen-nib-line" size={14} />{t(speechPrompt ? 'Speech text' : 'Your idea')}</label>
+      <Button type="button" variant="plain" className="om-nav-item" onClick={handlePickRandomMediaStarter}><RemixIcon name="sparkling-line" size={14} /><span>{t('Random inspiration')}</span></Button>
+    </div>
+    <textarea ref={promptRef} {...promptInput} />
     {!scene && (maximumReferences > 0 || draft.references.length > 0) && references}
     {!mediaWorkspace && <div className="om-creation-prompt-footer">
       <span className="om-eyebrow">{t(draft.references.length ? 'References stay linked to their versions' : 'Start with a few words. Make it your own.')}</span>
@@ -384,6 +422,18 @@ export function AssetComposer({ active, studio, draft, setDraft, agentReferences
   const openDesignSetup = imageWorkspace
     ? <ProviderSetupNotice message={openDesignSetupMessage}>{configureOpenDesign}</ProviderSetupNotice>
     : <div className="om-creation-setup" role="status"><RemixIcon name="plug-line" size={20} /><p className="om-muted">{openDesignSetupMessage}</p><div className="om-control-row">{configureOpenDesign}</div></div>;
+  const subscriptionNotice = <StudioFreeGateCard
+    pageName={trackingPage}
+    studioId={effectiveStudioId}
+    modality={draft.modality}
+    onManageSubscription={() => (openSubscriptionSettings ?? openAccountSettings ?? openModelSettings)()}
+  />;
+  const cloudFeatureNotice = <ProviderSetupNotice message={t(cloudEmptyCatalog
+    ? 'No media models available yet. Check your OpenDesign plan or sync models in Settings.'
+    : 'No compatible OpenDesign models are currently available for this feature. Check Model gateway or sync models.')}>
+    <Button variant="ghost" onClick={openModelSettings}>{t('Model gateway')}</Button>
+    <Button variant="ghost" disabled={syncing} onClick={() => void syncModels()}>{t(syncing ? 'Working…' : 'Sync models')}</Button>
+  </ProviderSetupNotice>;
   const chooseModel = (model: string) => {
     setDraft(current => ({ ...current, model, parameters: undefined }));
     if (studio) studio.chooseModel(model);
@@ -406,27 +456,24 @@ export function AssetComposer({ active, studio, draft, setDraft, agentReferences
           </Button>
         </ProviderSetupNotice>
         : <p className="om-muted" role="status">{t('{provider} needs setup before generating.', { provider: providerLabel })}</p>)}
-      {studio && gateway && !available.length && compatible.length > 0 && !unconfiguredPreferred && !accountNotIncluded && (imageWorkspace
+      {studio && gateway && !available.length && compatible.length > 0 && !unconfiguredPreferred && !accountNotIncluded && !cloudModelsUnavailable && (imageWorkspace
         ? manageProvidersNotice
         : <Button variant="ghost" className="om-button h-auto" onClick={openModelSettings}>{t('Configure a provider or sign in to use media models.')}</Button>)}
-      {accountNotIncluded && (
-        <StudioFreeGateCard
-          pageName={trackingPage}
-          studioId={effectiveStudioId}
-          modality={draft.modality}
-          testId="studio-free-gate"
-          iconSize={20}
-          onManageSubscription={() => (openSubscriptionSettings ?? openAccountSettings ?? openModelSettings)()}
-        />
-      )}
-      {gateway && modelId && !selected && !unconfiguredPreferred && !openDesignMissing && !accountNotIncluded && <p className="om-muted" role="status">{scene && <strong>{gateway.models.find(model => model.id === modelId)?.label ?? modelId} · </strong>}{t('This task’s model is unavailable. Choose a model to continue.')}</p>}
+      {accountNotIncluded && subscriptionNotice}
+      {gateway && modelId && !selected && !unconfiguredPreferred && !featureWithoutModels && !accountNotIncluded && !cloudModelsUnavailable && <p className="om-muted" role="status">{scene && <strong>{gateway.models.find(model => model.id === modelId)?.label ?? modelId} · </strong>}{t('This task’s model is unavailable. Choose a model to continue.')}</p>}
   </>;
-  const modelPicker = gateway && !failed && (studio ? compatible.length > 0 : choices.length > 0) ? (studio
+  const modelPicker = gateway && !failed && !cloudModelsUnavailable && (studio ? compatible.length > 0 : choices.length > 0) ? (studio
     ? <CreationModelPicker models={compatible} providers={gateway.status.providers} selected={preferred} appearance={formAppearance}
       accountPrompt={accountPrompt} providerNotice={providerNotice} providerHeading={providerHeading} modelHeading={studioModelHeading} disabled={busy} onChoose={chooseModel} popupClassName={formPopupClass} onManageProviders={openModelSettings} onConfigureProvider={configureProvider} />
     : <GenerationModelPickers models={choices} preferred={preferred} modelHeading={modelHeading} disabled={busy} onChoose={chooseModel} />) : <>
     {modelHeading}
-    {failed ? <Button variant="ghost" className="om-button h-auto" onClick={retry}><RemixIcon name="refresh-line" size={16} />{t('Retry loading models')}</Button> : !gateway ? <Skeleton className="om-asset-model-skeleton" /> : openDesignMissing ? openDesignSetup : accountNotIncluded ? null : manageProvidersNotice}
+    {failed
+      ? <Button variant="ghost" className="om-button h-auto" onClick={retry}><RemixIcon name="refresh-line" size={16} />{t('Retry loading models')}</Button>
+      : !gateway ? <Skeleton className="om-asset-model-skeleton" />
+        : cloudUpgradeNeeded ? subscriptionNotice
+          : cloudFeatureUnavailable ? cloudFeatureNotice
+            : openDesignMissing ? openDesignSetup
+              : accountNotIncluded ? null : manageProvidersNotice}
   </>;
   const modelNotice = unknownReferences || cloudModelMissing ? <p className="om-muted" role="status">{unknownReferences && t('Image editing capability is unknown. Sync models to check reference support.')} <Button variant="ghost" className="om-button h-auto" disabled={syncing} onClick={() => void syncModels()}>{t(syncing ? 'Working…' : 'Sync models')}</Button></p> : selected && draft.references.length > 0 && <p className="om-muted">{t(maximumReferences ? draft.modality === 'video' ? 'This video model uses one image as its first frame.' : 'This model edits up to {count} image references.' : 'This model cannot use asset references. Choose an image model that supports editing, or remove the references.', { count: maximumReferences })}</p>;
   const generationSettings = parameterModel && <GenerationParameters key={parameterKey} model={parameterModel} draft={parameters}

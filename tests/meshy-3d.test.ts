@@ -2,11 +2,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   meshyGlbUrl,
+  meshyModels,
   meshyTextureParameters,
   submitAndWaitMeshyTask,
   type MeshyClient,
   type MeshyTask,
 } from '../gateway/meshy-3d.ts';
+import { selectCompatible3dModel } from '../gateway/opendesign-3d.ts';
+import type { Cloud3dModelEntry } from '../gateway/opendesign.ts';
 
 type Reply = { status?: number; body?: unknown; headers?: Record<string, string> } | Error;
 
@@ -146,4 +149,25 @@ test('Meshy texture parameters default to Meshy 7 and turn PBR off for Meshy N1'
   assert.deepEqual(meshyTextureParameters({ pbr: false, texture_resolution: '4k' }), { texture_model: 'meshy-7', enable_pbr: false, texture_resolution: '4k' });
   assert.deepEqual(meshyTextureParameters({ texture_model: 'meshy-n1', pbr: true }), { texture_model: 'meshy-n1', enable_pbr: false });
   assert.equal(meshyTextureParameters({ texture_model: ' meshy-6-lite ' }).texture_model, 'meshy-6-lite');
+});
+
+test('selectCompatible3dModel routes rig and animation requests to Meshy models, which run their own rig chain', () => {
+  const pick = (intent: Parameters<typeof selectCompatible3dModel>[1]) => selectCompatible3dModel(meshyModels, intent)?.modelId;
+  assert.equal(pick({ referencesCount: 0 }), 'meshy-7.1');
+  assert.equal(pick({ referencesCount: 3 }), 'meshy-7.1');
+  assert.equal(pick({ referencesCount: 1, options: { operation: 'rig_retarget', rigPreset: 'mixamo-combat' } }), 'meshy-7.1');
+  assert.equal(pick({ options: { rigPreset: 'mixamo-only' } }), 'meshy-7.1');
+  assert.equal(pick({ parameters: { operation: 'text_to_model', animation: 'preset:walk' } }), 'meshy-7.1');
+  assert.equal(pick({ parameters: { operation: 'rig', original_model_task_id: 'base-1' } }), 'meshy-7.1');
+  assert.equal(pick({ parameters: { operation: 'retarget', original_model_task_id: 'rig-1', animation: 'preset:run' } }), 'meshy-7.1');
+  assert.equal(pick({ parameters: { operation: 'motion' } }), undefined);
+  // A generic model that advertises GLB rigging but no native rig chain still cannot take rigPreset requests.
+  const generic: Cloud3dModelEntry = {
+    modelId: 'generic-3d',
+    label: 'Generic',
+    operations: ['text_to_model', 'rig', 'rig_retarget'],
+    capabilities: { glb_rig: true },
+  };
+  assert.equal(selectCompatible3dModel([generic], { options: { rigPreset: 'mixamo-combat' } }), undefined);
+  assert.equal(selectCompatible3dModel([generic, ...meshyModels], { options: { rigPreset: 'mixamo-combat' } })?.modelId, 'meshy-7.1');
 });

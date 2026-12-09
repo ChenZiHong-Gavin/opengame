@@ -16,11 +16,11 @@ import { cloud3dModels, cloudSpatialCatalog, cloudWorldModels, mediaSubmitHeader
 import { detectReferenceImageMime, prepareCloudReference, uploadOpenDesignReference } from './reference-upload.ts';
 import { DEFAULT_MODALITY_TIMEOUT_MS, gatewayFor } from './service.ts';
 import {
-  DEFAULT_MESHY_MODEL,
   MESHY_PROVIDER,
   meshyGlbUrl,
   meshyMeshParameters,
   meshyModels,
+  MESHY_MODEL_OPERATIONS,
   meshyTextureParameters,
   readMeshyEnvConfig,
   resolveMeshyActionIds,
@@ -1571,6 +1571,11 @@ export type Select3dModelIntent = {
   parameters?: Record<string, unknown>;
 };
 
+/** Tripo, or a provider model (Meshy) that declares it runs base -> rig -> animation itself. */
+function modelRunsNativeRigChain(model: Cloud3dModelEntry): boolean {
+  return isTripoModel(model.modelId) || model.capabilities?.native_rig_chain === true;
+}
+
 function modelSupportsGlbRig(model: Cloud3dModelEntry): boolean {
   if (isTripoModel(model.modelId)) return true;
   const ops = collectAdvertised3dOperations(model);
@@ -1661,8 +1666,8 @@ export function selectCompatible3dModel(
     || (isUpgradeableBaseOp && (rigOnlyPreset || (rawOp === 'auto' && hasOriginalTaskId)))
   );
   // `resolve3dOperationPlan` only supports `options.rigPreset`, implicit `auto` + `original_model_task_id`,
-  // and implicit base/rig -> `rig_retarget` animation upgrades on verified Tripo models.
-  const requiresTripoOnly = hasNonNoneRigPreset
+  // and implicit base/rig -> `rig_retarget` animation upgrades on models that run their own rig chain (Tripo, Meshy).
+  const requiresNativeRigChain = hasNonNoneRigPreset
     || (rawOp === 'auto' && hasOriginalTaskId)
     || (wantsRigRetarget && rawOp !== 'rig_retarget');
 
@@ -1688,8 +1693,8 @@ export function selectCompatible3dModel(
     compatible = enabled.filter(model => modelSupportsExplicitGlbOperation(model, rawOp));
   }
 
-  if (requiresTripoOnly) {
-    compatible = compatible.filter(model => isTripoModel(model.modelId));
+  if (requiresNativeRigChain) {
+    compatible = compatible.filter(modelRunsNativeRigChain);
   }
 
   if (compatible.length === 0) return undefined;
@@ -1924,12 +1929,9 @@ export async function preflightOpenDesign3dRequest(input: {
     );
   }
   const isMeshy = resolvedConfig.provider === MESHY_PROVIDER;
-  // Meshy runs its own rig/animate chain (runMeshyOperation), so it skips the Tripo-oriented GLB selector.
   const selectedModel = requested.modelId
     ? resolvedConfig.models.find(m => m.modelId === requested.modelId)
-    : isMeshy
-      ? resolvedConfig.models.find(m => m.modelId === DEFAULT_MESHY_MODEL) ?? resolvedConfig.models[0]
-      : selectCompatible3dModel(resolvedConfig.models, {
+    : selectCompatible3dModel(resolvedConfig.models, {
         referencesCount: input.referencesCount,
         options: input.options,
         parameters: params,
@@ -2216,11 +2218,8 @@ export async function runOpenDesign3dScript(ctx: CapabilityScriptContext): Promi
       ? checkpoint.modelId
       : undefined);
   const isMeshy = resolvedConfig.provider === MESHY_PROVIDER;
-  // Meshy runs its own rig/animate chain (runMeshyOperation), so it skips the Tripo-oriented GLB selector.
   const autoSelectedModel = !requested.modelId && !resumedCheckpointModelId
-    ? isMeshy
-      ? resolvedConfig.models.find(m => m.modelId === DEFAULT_MESHY_MODEL) ?? resolvedConfig.models[0]
-      : selectCompatible3dModel(resolvedConfig.models, {
+    ? selectCompatible3dModel(resolvedConfig.models, {
         referencesCount: ctx.references.length,
         options: ctx.options,
         parameters: params,
@@ -2707,7 +2706,7 @@ export async function runOpenDesign3dScript(ctx: CapabilityScriptContext): Promi
   }
 }
 
-const MESHY_OPERATIONS = new Set(['text_to_model', 'image_to_model', 'multiview_to_model', 'rig', 'rig_retarget', 'retarget']);
+const MESHY_OPERATIONS = new Set(MESHY_MODEL_OPERATIONS);
 
 async function meshyReferenceDataUri(filePath: string): Promise<string> {
   // Meshy takes references inline as data URIs; keep large sources compact (alpha-preserving) as before.

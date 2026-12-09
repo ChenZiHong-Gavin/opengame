@@ -23,9 +23,16 @@ const MESHY_REQUEST_TIMEOUT_MS = 30_000;
 /** Meshy rejects rigging inputs above 380,000 triangles; keep generated meshes well below it. */
 const MESHY_MAX_TARGET_POLYCOUNT = 300_000;
 
+/** Operations the Meshy provider runs itself: generation, then Meshy rigging and animation tasks. */
+export const MESHY_MODEL_OPERATIONS = ['text_to_model', 'image_to_model', 'multiview_to_model', 'rig', 'retarget', 'rig_retarget'];
+/** `native_rig_chain` tells selectCompatible3dModel that this model runs base -> rig -> animation itself, like Tripo. */
+const MESHY_MODEL_CAPABILITIES = { glb: true, glb_rig: true, native_rig_chain: true };
+
 export const meshyModels: Cloud3dModelEntry[] = [
   {
     modelId: 'meshy-7.1',
+    operations: MESHY_MODEL_OPERATIONS,
+    capabilities: MESHY_MODEL_CAPABILITIES,
     label: 'Meshy 7.1 (GLB + PBR + optional rig/animation)',
     tier: 'flagship',
     bestFor: ['3d-mesh', 'text-to-3d', 'image-to-3d', 'multiview-to-3d', 'humanoid-rig'],
@@ -33,6 +40,8 @@ export const meshyModels: Cloud3dModelEntry[] = [
   },
   {
     modelId: 'meshy-6',
+    operations: MESHY_MODEL_OPERATIONS,
+    capabilities: MESHY_MODEL_CAPABILITIES,
     label: 'Meshy 6',
     tier: 'balanced',
     bestFor: ['3d-mesh', 'text-to-3d', 'image-to-3d', 'multiview-to-3d'],
@@ -40,6 +49,8 @@ export const meshyModels: Cloud3dModelEntry[] = [
   },
   {
     modelId: 'meshy-6-lite',
+    operations: MESHY_MODEL_OPERATIONS,
+    capabilities: MESHY_MODEL_CAPABILITIES,
     label: 'Meshy 6 Lite',
     tier: 'fast',
     bestFor: ['3d-mesh', 'text-to-3d', 'image-to-3d', 'multiview-to-3d', 'low-poly-prop'],

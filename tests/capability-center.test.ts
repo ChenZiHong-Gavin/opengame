@@ -43,13 +43,14 @@ import { imageFeatures, imageFeaturePrompt } from '../shared/image-features.ts';
 import { videoFeatures, videoFeaturePrompt } from '../shared/video-features.ts';
 import { generationOptions } from '../shared/generation-options.ts';
 
-const service = (store: any) =>
+const service = (store: any, extra?: { budget3dCapUnits?: number }) =>
   new Phase1Service(store, pluginRoot, {
     origin: () => 'http://localhost:4173',
     nativeUrl: () => undefined,
     openProject: async () => {},
     mutation: async task => task(),
     cancel: async () => {},
+    ...(extra?.budget3dCapUnits !== undefined ? { budget3dCapUnits: extra.budget3dCapUnits } : {}),
   });
 
 async function makePng(directory: string, filename: string, color: string) {
@@ -1120,7 +1121,7 @@ test('sound-effects capability gates honestly on AMR audio_sound_effects and sub
 test('3d-asset capability gates honestly on AMR 3d_generations and executes Tripo 3D v3 image_to_model + rig + retarget + GLB asset inspection', () =>
   fixture(async store => {
     clearOpenDesign3dDiscoveryCache();
-    const api = service(store);
+    const api = service(store, { budget3dCapUnits: 100 });
     const gateway = gatewayFor(store);
     const glbBytes = makeTinyGlb();
     let threeDEnabled = false;
@@ -1483,7 +1484,7 @@ test('3d-asset capability gates honestly on AMR 3d_generations and executes Trip
 test('3d-asset runs on the native Meshy API from MESHY_API_KEY: API v2 one-call text, image rig+animation, library lookup, resume and failure', () =>
   fixture(async store => {
     clearOpenDesign3dDiscoveryCache();
-    const api = service(store);
+    const api = service(store, { budget3dCapUnits: 100 });
     const gateway = gatewayFor(store);
     const glbBytes = makeTinyGlb();
     // Isolate from any ambient 3D provider setup: a Tripo key outranks Meshy and OPENMOTION_MESHY_ENABLED=0 disables it.
@@ -1849,7 +1850,7 @@ test('3d-asset runs on the native Meshy API from MESHY_API_KEY: API v2 one-call 
 test('3d-world capability gates honestly on AMR world_generations and follows World Labs Atlas v2 contract (atlasTextToImage PNG, validation guardrails, and GLB mesh selection)', () =>
   fixture(async store => {
     clearOpenDesign3dDiscoveryCache();
-    const api = service(store);
+    const api = service(store, { budget3dCapUnits: 100 });
     const gateway = gatewayFor(store);
     const glbBytes = makeTinyGlb();
     const pngBytes = await readFile(await makePng(store.directory, 'atlas-frame.png', '0x3b82f6'));
@@ -2459,7 +2460,7 @@ test('3d-asset aligns with OpenDesign Cloud API + Tripo v3 contract: preset norm
     assert.equal(normalizeTripoAnimation('quadruped:walk'), 'preset:quadruped:walk');
     assert.throws(() => normalizeTripoAnimation('custom_unrecognized_flip'), /preset:\*/);
 
-    const api = service(store);
+    const api = service(store, { budget3dCapUnits: 100 });
     const gateway = gatewayFor(store);
     const glbBytes = makeTinyGlb();
     const submitted: any[] = [];
@@ -3938,7 +3939,7 @@ test('concurrent inFlightScriptRuns waiter emits REQUEST_IN_PROGRESS when primar
 test('non-Tripo 3D models use minimal safe operations, honor capabilities.operations, and select explicit GLB artifacts', () =>
   fixture(async store => {
     clearOpenDesign3dDiscoveryCache();
-    const api = service(store);
+    const api = service(store, { budget3dCapUnits: 100 });
     const gateway = gatewayFor(store);
     gateway.options.detect = async () => [];
     gateway.options.pollMs = 1;
@@ -4103,7 +4104,7 @@ test('non-Tripo 3D models use minimal safe operations, honor capabilities.operat
 test('Native ADR 0005 spatial catalog (no expand=schema) unlocks 3D operations/parameters/8-view multiview with face_count cap, GLB preflight, S3 302 redirects, and origin-bound resume', () =>
   fixture(async store => {
     clearOpenDesign3dDiscoveryCache();
-    const api = service(store);
+    const api = service(store, { budget3dCapUnits: 100 });
     const gateway = gatewayFor(store);
     gateway.options.detect = async () => [];
     gateway.options.pollMs = 1;
@@ -4318,14 +4319,22 @@ test('Native ADR 0005 spatial catalog (no expand=schema) unlocks 3D operations/p
       assert.ok(hyCompat.parameterKeys.includes('face_count'));
       assert.ok(hyCompat.parameterKeys.includes('original_model_task_id'));
 
-      // 3) dryRun selects tripo-3.0 by default (even when hy-3d-3.6 is listed first) and enforces the same preflight guards
+      // 3) dryRun routes capability-first: static generation picks index-0 GLB model (hy-3d-3.6), while rig_retarget / rigPreset filters out non-GLB rig models and selects tripo-3.0
       const defaultDry = await api.call('openmotion_capability_run', {
         action: 'run',
         capabilityId: '3d-asset',
         prompt: 'Low-poly lantern',
         dryRun: true,
       });
-      assert.equal(defaultDry.selectedModel, 'opendesign:tripo-3.0');
+      assert.equal(defaultDry.selectedModel, 'opendesign:hy-3d-3.6');
+      const rigDry = await api.call('openmotion_capability_run', {
+        action: 'run',
+        capabilityId: '3d-asset',
+        prompt: 'Armored hero knight',
+        options: { operation: 'rig_retarget', rigPreset: 'mixamo-combat' },
+        dryRun: true,
+      });
+      assert.equal(rigDry.selectedModel, 'opendesign:tripo-3.0');
       await assert.rejects(
         api.call('openmotion_capability_run', {
           action: 'run',
@@ -4648,7 +4657,7 @@ test('Native ADR 0005 spatial catalog (no expand=schema) unlocks 3D operations/p
 test('paid spatial checkpoints recover across dual-provider empty account catalog and pre-upgrade legacy checkpoints under empty catalog', () =>
   fixture(async store => {
     clearOpenDesign3dDiscoveryCache();
-    const api = service(store);
+    const api = service(store, { budget3dCapUnits: 100 });
     const gateway = gatewayFor(store);
     gateway.options.detect = async () => [];
     gateway.options.pollMs = 1;

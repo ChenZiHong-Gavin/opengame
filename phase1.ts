@@ -46,6 +46,21 @@ export type Phase1Context = {
   mutation: <T>(task: () => Promise<T>) => Promise<T>;
   cancel: (projectId: string, jobId: string) => Promise<unknown>;
   tracking?: OmTracking;
+  budget3dCapUnits?: number;
+};
+
+export type Phase1CallOptions = {
+  attributeEntry?: boolean;
+  requireGameSelfTests?: boolean;
+  channel?: 'gui' | 'mcp';
+  mcpChannel?: McpChannel;
+  callerSurface?: McpCallerSurface;
+  emitUpgradeLinkResult?: boolean;
+  signal?: AbortSignal;
+  trackingContext?: string;
+  budgetScopeId?: string;
+  budget3dCapUnits?: number;
+  preReserved3dSlot?: boolean;
 };
 
 /** Thin legacy contract over shared domain services (Game, Design, Motion, Capability Center). */
@@ -209,7 +224,12 @@ export class Phase1Service {
   /** Parallel thin entry for OpenDesign Kernel v2 (15 O(1) tools) calling Domain Services directly. */
   async callKernel(name: string, args: any, host?: HostContext, options?: KernelDispatchOptions) {
     try {
-      const result = await dispatchKernelTool(this, name, args, { ...options, host });
+      const effectiveBudgetCap = options?.budget3dCapUnits ?? this.context.budget3dCapUnits;
+      const result = await dispatchKernelTool(this, name, args, {
+        ...options,
+        ...(effectiveBudgetCap !== undefined ? { budget3dCapUnits: effectiveBudgetCap } : {}),
+        host,
+      });
       await this.recordGameProvenance(name, args, result, host, options);
       const mapped = mapKernelPhase1Tracking(name, args, result);
       if (mapped) {
@@ -248,7 +268,7 @@ export class Phase1Service {
     }
   }
 
-  async call(name: string, args: any, host?: HostContext, options?: { attributeEntry?: boolean; requireGameSelfTests?: boolean; channel?: 'gui' | 'mcp'; mcpChannel?: McpChannel; callerSurface?: McpCallerSurface; emitUpgradeLinkResult?: boolean; signal?: AbortSignal }) {
+  async call(name: string, args: any, host?: HostContext, options?: Phase1CallOptions) {
     const requestedName = publicToolName(name);
     name = legacyToolName(name);
     try {
@@ -277,7 +297,7 @@ export class Phase1Service {
     }
   }
 
-  private async invoke(name: string, args: any, host?: HostContext, requestedName = publicToolName(name), options?: { attributeEntry?: boolean; requireGameSelfTests?: boolean; channel?: 'gui' | 'mcp'; mcpChannel?: McpChannel; emitUpgradeLinkResult?: boolean; signal?: AbortSignal }) {
+  private async invoke(name: string, args: any, host?: HostContext, requestedName = publicToolName(name), options?: Phase1CallOptions) {
     const definition = phase1Tools.find(tool => tool.name === requestedName);
     if (!definition) throw new Error('MCP_TOOL_NOT_EXPOSED: ' + name);
     args = normalizeToolInput(definition.inputSchema, args);
@@ -305,7 +325,23 @@ export class Phase1Service {
       return this.dispatch(name, args, host, options?.channel ?? 'mcp', options?.mcpChannel ?? 'mcp_stdio', options?.emitUpgradeLinkResult ?? true, options?.signal);
     }
     return this.runSerialized(async () => {
-      const result = await this.dispatch(name, args, host, options?.channel ?? 'mcp', options?.mcpChannel ?? 'mcp_stdio', options?.emitUpgradeLinkResult ?? true, options?.signal, options?.requireGameSelfTests);
+      const effectiveBudgetCap = options?.budget3dCapUnits ?? this.context.budget3dCapUnits;
+      const result = await this.dispatch(
+        name,
+        args,
+        host,
+        options?.channel ?? 'mcp',
+        options?.mcpChannel ?? 'mcp_stdio',
+        options?.emitUpgradeLinkResult ?? true,
+        options?.signal,
+        options?.requireGameSelfTests,
+        {
+          ...(options?.trackingContext ? { trackingContext: options.trackingContext } : {}),
+          ...(options?.budgetScopeId ? { budgetScopeId: options.budgetScopeId } : {}),
+          ...(effectiveBudgetCap !== undefined ? { budget3dCapUnits: effectiveBudgetCap } : {}),
+          ...(options?.preReserved3dSlot !== undefined ? { preReserved3dSlot: options.preReserved3dSlot } : {}),
+        },
+      );
       if (name === 'motion_edit_project' || name === 'motion_restore_version') {
         const owner = this.store.projectCatalog().sessions!.find(session => session.artifacts.some(artifact => artifact.projectId === args.projectId))!;
         result.previewHandoff = motionPreviewHandoff(this.context.origin(), {
@@ -441,7 +477,17 @@ export class Phase1Service {
   review(args: any, objectId?: string, host?: HostContext) { return this.motion.review(args, objectId, host); }
   importAssets(args: any, options?: { receiptName: string; reusePinnedContent: boolean }) { return this.motion.importAssets(args, options); }
 
-  async dispatch(name: string, args: any, host?: HostContext, channel: 'gui' | 'mcp' = 'mcp', mcpChannel: McpChannel = 'mcp_stdio', emitUpgradeLinkResult = true, signal?: AbortSignal, requireGameSelfTests = false): Promise<any> {
+  async dispatch(
+    name: string,
+    args: any,
+    host?: HostContext,
+    channel: 'gui' | 'mcp' = 'mcp',
+    mcpChannel: McpChannel = 'mcp_stdio',
+    emitUpgradeLinkResult = true,
+    signal?: AbortSignal,
+    requireGameSelfTests = false,
+    budgetOptions?: { trackingContext?: string; budgetScopeId?: string; budget3dCapUnits?: number; preReserved3dSlot?: boolean },
+  ): Promise<any> {
     if (name.startsWith('motion_game_')) return dispatchGameTool(name, args, this.store.directory, this.runtimeRoot, { requireSelfTests: requireGameSelfTests });
     if (name === 'motion_design_catalog' || name === 'motion_design_project' || name === 'motion_design_edit' || name === 'motion_design_comments' || name === 'motion_design_verify') {
       return dispatchDesignTool(name, args, this.store.directory, this.context.origin(), ref => new AssetLibrary(this.store).resolve(ref));
@@ -486,8 +532,19 @@ export class Phase1Service {
       }
       return assetOperation(this.store, args, (input, importOptions) => this.importAssets(input, importOptions), this.context.tracking, channel, host, mcpChannel, emitUpgradeLinkResult, undefined, signal);
     }
-    if (name === 'motion_capability_discover') return capabilityDiscover(this.store, args, this.context.tracking, channel, host, mcpChannel);
-    if (name === 'motion_capability_run') return capabilityRun(this.store, args, this.context.tracking, 'mcp', host);
+    if (name === 'motion_capability_discover') {
+      return capabilityDiscover(this.store, args, this.context.tracking, channel, host, mcpChannel, { catalogChannel: 'mcp' });
+    }
+    if (name === 'motion_capability_run') {
+      const effectiveBudgetCap = budgetOptions?.budget3dCapUnits ?? this.context.budget3dCapUnits;
+      return capabilityRun(this.store, args, this.context.tracking, 'mcp', host, {
+        ...(budgetOptions?.trackingContext ? { trackingContext: budgetOptions.trackingContext } : {}),
+        ...(budgetOptions?.budgetScopeId ? { budgetScopeId: budgetOptions.budgetScopeId } : {}),
+        ...(effectiveBudgetCap !== undefined ? { budget3dCapUnits: effectiveBudgetCap } : {}),
+        ...(budgetOptions?.preReserved3dSlot !== undefined ? { preReserved: budgetOptions.preReserved3dSlot } : {}),
+        enforce3dBudget: true,
+      });
+    }
     if (name === 'motion_job_manage') return jobManage(this.store, args, this.context.tracking, channel, host, mcpChannel, emitUpgradeLinkResult, signal);
     if (name === 'motion_asset_manage') {
       return assetManage(this.store, args, (input, options) => this.importAssets(input, options), this.context.origin(), this.context.tracking);

@@ -41,30 +41,30 @@
       "description": "스틱맨이 매달린 밧줄 그물을 가지고 노는 모바일 친화적 물리 캔버스 토이입니다. Move 모드에서는 그물 매듭을 드래그해 흔들 수 있고, Cut 모드에서는 스와이프로 밧줄을 끊을 수 있으며, 초기화 버튼으로 장면을 다시 만들 수 있습니다. 별빛이 감도는 짙은 파란 배경 위에 황갈색 그물과 금색 스틱맨이 어우러진 깔끔한 구성을 갖췄습니다.",
       "controls": "Move 모드에서 매듭을 드래그해 흔들고, Cut 모드에서 스와이프해 줄을 자릅니다."
     },
-    "de": {
-      "title": "Hängenetz",
-      "description": "Ein mobilfreundliches Physik-Canvas-Spielzeug rund um ein hängendes Seilnetz mit einem Strichmännchen. Im Move-Modus ziehst du Netzknoten zum Schwingen, im Cut-Modus durchtrennst du Seile per Wischbewegung und per Reset baust du die Szene neu auf. Vor einem dunkelblauen Sternenhimmel heben sich das braune Netz und das goldene Strichmännchen klar ab.",
-      "controls": "Im Move-Modus Netzknoten zum Schwingen ziehen, im Cut-Modus Seile per Wisch durchtrennen."
+    "es": {
+      "title": "Red Colgante",
+      "description": "Un juguete físico en canvas adaptado a móviles donde manipulas una red de cuerdas suspendida con un muñeco de palos. El modo Move permite arrastrar los nodos para balancearla, el modo Cut corta las cuerdas al deslizar y el botón de reinicio reconstruye la escena sobre un fondo azul oscuro estrellado.",
+      "controls": "Usa el modo Move para arrastrar nodos y el modo Cut para cortar cuerdas deslizando."
     },
     "fr": {
       "title": "Filet Suspendu",
       "description": "Un jouet physique sur canevas adapté au mobile où vous manipulez un filet de cordes suspendu portant un bonhomme bâton. Le mode Move permet de tirer les nœuds pour le faire balancer, le mode Cut tranche les cordes d'un glissement et le bouton de réinitialisation reconstruit la scène sur un fond étoilé bleu nuit.",
       "controls": "Mode Move pour tirer et balancer les nœuds, mode Cut pour trancher les cordes en glissant."
     },
-    "ru": {
-      "title": "Подвесная сеть",
-      "description": "Физическая интерактивная игрушка, где вы управляете подвесной верёвочной сетью со стикменом. В режиме Move можно тянуть и раскачивать узлы сети, в режиме Cut — перерезать верёвки взмахом, а кнопка сброса заново восстанавливает сцену. На тёмно-синем звёздном фоне выделяются светло-коричневая сетка и золотистый человечек.",
-      "controls": "В режиме Move тяните узлы сети, в режиме Cut проводите пальцем, чтобы перерезать верёвки."
-    },
-    "es": {
-      "title": "Red Colgante",
-      "description": "Un juguete físico en canvas adaptado a móviles donde manipulas una red de cuerdas suspendida con un muñeco de palos. El modo Move permite arrastrar los nodos para balancearla, el modo Cut corta las cuerdas al deslizar y el botón de reinicio reconstruye la escena sobre un fondo azul oscuro estrellado.",
-      "controls": "Usa el modo Move para arrastrar nodos y el modo Cut para cortar cuerdas deslizando."
+    "de": {
+      "title": "Hängenetz",
+      "description": "Ein mobilfreundliches Physik-Canvas-Spielzeug rund um ein hängendes Seilnetz mit einem Strichmännchen. Im Move-Modus ziehst du Netzknoten zum Schwingen, im Cut-Modus durchtrennst du Seile per Wischbewegung und per Reset baust du die Szene neu auf. Vor einem dunkelblauen Sternenhimmel heben sich das braune Netz und das goldene Strichmännchen klar ab.",
+      "controls": "Im Move-Modus Netzknoten zum Schwingen ziehen, im Cut-Modus Seile per Wisch durchtrennen."
     },
     "pt-br": {
       "title": "Rede Suspensa",
       "description": "Um brinquedo de física em canvas para celular e desktop em que você manipula uma rede de cordas suspensa com um boneco palito. No modo Move você arrasta os nós para balançar, no modo Cut corta as cordas deslizando e o botão de reset recria a cena diante de um fundo azul-escuro estrelado.",
       "controls": "Use o modo Move para arrastar nós e o modo Cut para cortar cordas deslizando."
+    },
+    "ru": {
+      "title": "Подвесная сеть",
+      "description": "Физическая интерактивная игрушка, где вы управляете подвесной верёвочной сетью со стикменом. В режиме Move можно тянуть и раскачивать узлы сети, в режиме Cut — перерезать верёвки взмахом, а кнопка сброса заново восстанавливает сцену. На тёмно-синем звёздном фоне выделяются светло-коричневая сетка и золотистый человечек.",
+      "controls": "В режиме Move тяните узлы сети, в режиме Cut проводите пальцем, чтобы перерезать верёвки."
     },
     "it": {
       "title": "Rete Sospesa",

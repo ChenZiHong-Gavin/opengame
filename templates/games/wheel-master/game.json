@@ -41,30 +41,30 @@
       "description": "바퀴를 업그레이드하고 장애물을 시원하게 부수며 나아가세요. 탭하거나 스와이프하여 플레이하세요.",
       "controls": "탭, 스와이프 또는 방향키로 조작하세요. 게임 내 안내에 따라 플레이하세요."
     },
-    "de": {
-      "title": "Wheel Master",
-      "description": "Verbessere dein Rad und zerschmettere Hindernisse. Zum Spielen tippen oder wischen.",
-      "controls": "Tippen, wischen oder Pfeiltasten nutzen. Den Hinweisen im Spiel folgen."
+    "es": {
+      "title": "Maestro de la Rueda",
+      "description": "Mejora tu rueda y destroza todos los obstáculos. Toca o desliza para jugar.",
+      "controls": "Toca, desliza o usa las flechas del teclado. Sigue las indicaciones del juego."
     },
     "fr": {
       "title": "Maître de la Roue",
       "description": "Améliorez votre roue et pulvérisez tous les obstacles. Touchez ou glissez pour jouer.",
       "controls": "Touchez, glissez ou utilisez les flèches du clavier. Suivez les indications à l'écran."
     },
-    "ru": {
-      "title": "Мастер колеса",
-      "description": "Улучшайте своё колесо и сокрушайте преграды. Нажимайте или смахивайте, чтобы играть.",
-      "controls": "Нажимайте, смахивайте или используйте клавиши со стрелками. Следуйте подсказкам в игре."
-    },
-    "es": {
-      "title": "Maestro de la Rueda",
-      "description": "Mejora tu rueda y destroza todos los obstáculos. Toca o desliza para jugar.",
-      "controls": "Toca, desliza o usa las flechas del teclado. Sigue las indicaciones del juego."
+    "de": {
+      "title": "Wheel Master",
+      "description": "Verbessere dein Rad und zerschmettere Hindernisse. Zum Spielen tippen oder wischen.",
+      "controls": "Tippen, wischen oder Pfeiltasten nutzen. Den Hinweisen im Spiel folgen."
     },
     "pt-br": {
       "title": "Wheel Master",
       "description": "Melhore sua roda e esmague os obstáculos pelo caminho. Toque ou deslize para jogar.",
       "controls": "Toque, deslize ou use as setas do teclado. Siga as instruções na tela."
+    },
+    "ru": {
+      "title": "Мастер колеса",
+      "description": "Улучшайте своё колесо и сокрушайте преграды. Нажимайте или смахивайте, чтобы играть.",
+      "controls": "Нажимайте, смахивайте или используйте клавиши со стрелками. Следуйте подсказкам в игре."
     },
     "it": {
       "title": "Wheel Master",

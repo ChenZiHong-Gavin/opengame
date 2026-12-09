@@ -160,7 +160,19 @@ import { acquireCatalogFile, catalogDimension, catalogQuery, getBuiltInKitMeta }
 import { withProcessLock } from '../shared/process-lock.ts';
 import { readBrandCatalog } from './brand-catalog.ts';
 import { brandKitsFor } from './brand-kits.ts';
-import { loadCapabilityCatalog, subscribeCapabilityProgress } from './capability-center.ts';
+import {
+  build3dBudgetCapResponse,
+  commit3dSpendSlot,
+  compute3dSpendWeight,
+  is3dSpendSlotCommitted,
+  loadCapabilityCatalog,
+  reserve3dSpendSlot,
+  reset3dSpendLedger,
+  resolve3dBudgetCapUnits,
+  resolve3dBudgetScopeId,
+  rollback3dSpendSlot,
+  subscribeCapabilityProgress,
+} from './capability-center.ts';
 import { resolveLocalAgent } from './local-agents.ts';
 import { buildMediaSettingsHandoff, compactModelForDiscovery, MCP_DEFAULT_MODEL_PAGE_LIMIT, resolveMediaSetupEntry } from './media-use.ts';
 import { gatewayFor } from './service.ts';
@@ -219,7 +231,7 @@ export type ClaudeTurnRunner = (options: {
 
 type ApprovalDecision =
   | { accepted: true }
-  | { accepted: false; reason: 'declined' | 'timed_out' | 'forbidden' | 'aborted' | 'stopped'; timeoutMs?: number };
+  | { accepted: false; reason: 'declined' | 'timed_out' | 'forbidden' | 'budget_cap_fail_fast' | 'aborted' | 'stopped'; timeoutMs?: number };
 
 interface ActiveSuperAgentChat {
   rpc?: AssetAgentRpc;
@@ -234,7 +246,7 @@ interface ActiveSuperAgentChat {
   inFlightTools: Set<Promise<unknown>>;
   approvals: Map<string, (decision: ApprovalDecision) => void>;
   approvalTimers?: Map<string, NodeJS.Timeout>;
-  approvalMeta?: Map<string, { kind: SuperAgentApproval['kind']; requestedAt: number }>;
+  approvalMeta?: Map<string, { kind: SuperAgentApproval['kind']; requestedAt: number; forcePrompt?: boolean }>;
   approvalTimeoutMs?: number;
   paidGenerationPolicy?: PaidGenerationPolicy;
   failFastOnApproval?: boolean;
@@ -2232,6 +2244,7 @@ export class SuperAgentConversations {
     approvalTimeoutMs?: number;
     paidGenerationPolicy?: PaidGenerationPolicy;
     failFastOnApproval?: boolean;
+    budget3dCapUnits?: number;
     tracking?: OmTracking;
   };
 
@@ -2415,13 +2428,15 @@ export class SuperAgentConversations {
     this.preferencesCache = next;
 
     const effectivePolicy = resolvePaidGenerationPolicy(next, process.env);
-    // Turning paid generation to forbid immediately rejects waiting generation approvals.
+    // Turning paid generation to forbid immediately rejects ALL waiting generation approvals (including forced 3D budget-cap cards).
     if (effectivePolicy === 'forbid') {
       for (const active of this.active.values()) {
         if (active.stopped || active.deleted) continue;
         const resolvers: ((decision: ApprovalDecision) => void)[] = [];
+        const resolvedIds = new Set<string>();
         for (const [approvalId, resolvePending] of active.approvals.entries()) {
-          if (active.approvalMeta?.get(approvalId)?.kind !== 'generation') continue;
+          const entryMeta = active.approvalMeta?.get(approvalId);
+          if (entryMeta?.kind !== 'generation') continue;
           active.approvals.delete(approvalId);
           active.approvalMeta?.delete(approvalId);
           const timer = active.approvalTimers?.get(approvalId);
@@ -2429,10 +2444,11 @@ export class SuperAgentConversations {
             clearTimeout(timer);
             active.approvalTimers?.delete(approvalId);
           }
+          resolvedIds.add(approvalId);
           resolvers.push(resolvePending);
         }
         if (!resolvers.length) continue;
-        active.chat.approvals = active.chat.approvals.filter(item => item.kind !== 'generation');
+        active.chat.approvals = active.chat.approvals.filter(item => !resolvedIds.has(item.id));
         active.chat.state = active.chat.approvals.length ? 'waiting' : 'running';
         if (!active.chat.approvals.length) {
           this.updateActivity(active, { phase: 'thinking' }, false);
@@ -2446,8 +2462,10 @@ export class SuperAgentConversations {
         if (active.stopped || active.deleted || active.chat.permissionMode !== 'auto') continue;
         if (active.paidGenerationPolicy === 'forbid' || this.options.paidGenerationPolicy === 'forbid') continue;
         const resolvers: ((decision: ApprovalDecision) => void)[] = [];
+        const resolvedIds = new Set<string>();
         for (const [approvalId, resolvePending] of active.approvals.entries()) {
-          if (active.approvalMeta?.get(approvalId)?.kind !== 'generation') continue;
+          const entryMeta = active.approvalMeta?.get(approvalId);
+          if (entryMeta?.kind !== 'generation' || entryMeta.forcePrompt) continue;
           active.approvals.delete(approvalId);
           active.approvalMeta?.delete(approvalId);
           const timer = active.approvalTimers?.get(approvalId);
@@ -2455,10 +2473,11 @@ export class SuperAgentConversations {
             clearTimeout(timer);
             active.approvalTimers?.delete(approvalId);
           }
+          resolvedIds.add(approvalId);
           resolvers.push(resolvePending);
         }
         if (!resolvers.length) continue;
-        active.chat.approvals = active.chat.approvals.filter(item => item.kind !== 'generation');
+        active.chat.approvals = active.chat.approvals.filter(item => !resolvedIds.has(item.id));
         active.chat.state = active.chat.approvals.length ? 'waiting' : 'running';
         if (!active.chat.approvals.length) {
           this.updateActivity(active, { phase: 'tool' }, false);
@@ -2913,6 +2932,7 @@ export class SuperAgentConversations {
       clearTimeout(timer);
       this.emitTimers.delete(id);
     }
+    reset3dSpendLedger(this.store.directory, `conv:${id}`);
     await rm(file, { force: true });
     if (existingBeforeDelete) {
       const handoffGameId = existingBeforeDelete.externalHandoff?.projectId;
@@ -4035,7 +4055,7 @@ export class SuperAgentConversations {
     kind: SuperAgentApproval['kind'],
     title: string,
     detail: string,
-    meta?: { summary?: string; target?: string; signal?: AbortSignal },
+    meta?: { summary?: string; target?: string; signal?: AbortSignal; forcePrompt?: boolean },
   ): Promise<ApprovalDecision> {
     const signal = meta?.signal;
     if (active.stopped) return { accepted: false, reason: 'stopped' };
@@ -4055,15 +4075,21 @@ export class SuperAgentConversations {
 
     // Multimodal generation runs automatically by default when workspace preference is enabled and the chat is in auto mode;
     // disabling it in Settings (or switching the chat to on-request) restores per-call confirmation until Always allow is clicked for this chat.
-    if (kind === 'generation') {
-      if (active.chat.generationAutoApproved) return { accepted: true };
-      if (active.chat.permissionMode === 'auto' && paidPolicy === 'auto') return { accepted: true };
-    } else if (active.chat.permissionMode === 'auto') {
-      return { accepted: true };
+    // Forced budget-cap approvals (`meta.forcePrompt`) never bypass via autoMultimodalGeneration or generationAutoApproved ("Always allow").
+    if (!meta?.forcePrompt) {
+      if (kind === 'generation') {
+        if (active.chat.generationAutoApproved) return { accepted: true };
+        if (active.chat.permissionMode === 'auto' && paidPolicy === 'auto') return { accepted: true };
+      } else if (active.chat.permissionMode === 'auto') {
+        return { accepted: true };
+      }
     }
 
     if (failFast) {
-      return { accepted: false, reason: kind === 'generation' ? 'forbidden' : 'declined' };
+      return {
+        accepted: false,
+        reason: meta?.forcePrompt ? 'budget_cap_fail_fast' : (kind === 'generation' ? 'forbidden' : 'declined'),
+      };
     }
 
     const id = randomUUID();
@@ -4087,7 +4113,7 @@ export class SuperAgentConversations {
     });
     const requestedAt = Date.now();
     active.turnApprovalCount = (active.turnApprovalCount ?? 0) + 1;
-    (active.approvalMeta ??= new Map()).set(id, { kind, requestedAt });
+    (active.approvalMeta ??= new Map()).set(id, { kind, requestedAt, ...(meta?.forcePrompt ? { forcePrompt: true } : {}) });
     const described = describeSuperAgentApproval({
       kind,
       title,
@@ -4179,9 +4205,13 @@ export class SuperAgentConversations {
     const extraResolvers: ((decision: ApprovalDecision) => void)[] = [];
     if (accepted && alwaysAllow) {
       if (meta?.kind === 'generation') {
-        active.chat.generationAutoApproved = true;
+        if (!meta.forcePrompt) {
+          active.chat.generationAutoApproved = true;
+        }
+        const resolvedOtherIds = new Set<string>();
         for (const [otherId, resolveOther] of active.approvals.entries()) {
-          if (active.approvalMeta?.get(otherId)?.kind !== 'generation') continue;
+          const otherMeta = active.approvalMeta?.get(otherId);
+          if (otherMeta?.kind !== 'generation' || otherMeta.forcePrompt) continue;
           active.approvals.delete(otherId);
           active.approvalMeta?.delete(otherId);
           const otherTimer = active.approvalTimers?.get(otherId);
@@ -4189,9 +4219,12 @@ export class SuperAgentConversations {
             clearTimeout(otherTimer);
             active.approvalTimers?.delete(otherId);
           }
+          resolvedOtherIds.add(otherId);
           extraResolvers.push(resolveOther);
         }
-        active.chat.approvals = active.chat.approvals.filter(item => item.kind !== 'generation');
+        if (resolvedOtherIds.size > 0) {
+          active.chat.approvals = active.chat.approvals.filter(item => !resolvedOtherIds.has(item.id));
+        }
       } else {
         active.chat.permissionMode = 'auto';
         for (const [otherId, resolveOther] of active.approvals.entries()) {
@@ -6876,18 +6909,105 @@ export class SuperAgentConversations {
       normalizedTool === 'opendesign_capability_run'
       || (normalizedTool === 'openmotion_capability_run' && (args.action === undefined || args.action === 'run'))
     ) && !isCapabilityDryRun;
+    let reserved3dBudget:
+      | { workspaceDir: string; scopeId: string; requestId: string; owned: boolean; capUnits: number }
+      | undefined;
     if (isLegacyGenerate || isCapabilityRun) {
-      const approvalTitle = isCapabilityRun && typeof args.capabilityId === 'string' && args.capabilityId.trim()
-        ? `Run capability (${args.capabilityId.trim()})`
-        : 'Generate media asset';
+      if (normalizedTool === 'openmotion_assets_use' || isCapabilityTool) {
+        args.conversationId = active.chat.id;
+        if (typeof args.requestId !== 'string' || !args.requestId.trim()) {
+          args.requestId = `sa-${assetHash({ conversation: active.chat.id, callId }).slice(0, 48)}`;
+        }
+      }
+
+      // Synchronous atomic weighted 3D spend slot reservation BEFORE any async suspension
+      // so concurrent 3D tool calls in the same turn cannot race past the soft budget cap.
+      const weight3d = isCapabilityRun ? compute3dSpendWeight(args) : { units: 0, operation: '', capabilityId: '' };
+      let budget3dCapExceeded:
+        | {
+            workspaceDir: string;
+            scopeId: string;
+            requestId: string;
+            units: number;
+            operation: string;
+            capabilityId: string;
+            usedUnits: number;
+            projectedUnits: number;
+            capUnits: number;
+            remainingUnits: number;
+          }
+        | undefined;
+      if (weight3d.units > 0) {
+        const workspaceDir = this.store.directory;
+        const scopeId = resolve3dBudgetScopeId(args) ?? `conv:${active.chat.id}`;
+        const requestId = String(args.requestId);
+        const capUnits = resolve3dBudgetCapUnits(this.options.budget3dCapUnits);
+        const slot = reserve3dSpendSlot({
+          workspaceDir,
+          scopeId,
+          requestId,
+          units: weight3d.units,
+          capUnits,
+          operation: weight3d.operation,
+          capabilityId: weight3d.capabilityId,
+        });
+        if (slot.allowed) {
+          reserved3dBudget = { workspaceDir, scopeId, requestId, owned: slot.owned, capUnits };
+        } else {
+          budget3dCapExceeded = {
+            workspaceDir,
+            scopeId,
+            requestId,
+            units: weight3d.units,
+            operation: weight3d.operation,
+            capabilityId: weight3d.capabilityId,
+            usedUnits: slot.usedUnits,
+            projectedUnits: slot.projectedUnits,
+            capUnits: slot.capUnits,
+            remainingUnits: slot.remainingUnits,
+          };
+        }
+      }
+
+      const approvalTitle = budget3dCapExceeded
+        ? `3D budget cap (${budget3dCapExceeded.usedUnits}/${budget3dCapExceeded.capUnits} units used) — approve extra ${budget3dCapExceeded.capabilityId}`
+        : isCapabilityRun && typeof args.capabilityId === 'string' && args.capabilityId.trim()
+          ? `Run capability (${args.capabilityId.trim()})`
+          : 'Generate media asset';
+      const approvalMeta = budget3dCapExceeded
+        ? {
+            ...(signal ? { signal } : {}),
+            forcePrompt: true,
+            summary:
+              `This ${budget3dCapExceeded.operation} request requires ${budget3dCapExceeded.units} weighted 3D unit(s) `
+              + `(${budget3dCapExceeded.projectedUnits}/${budget3dCapExceeded.capUnits} soft cap). `
+              + 'Approve extra 3D generation, or decline to fall back to built-in white-box kits or procedural PBR.',
+            target: `${budget3dCapExceeded.capabilityId} (${budget3dCapExceeded.operation})`,
+          }
+        : (signal ? { signal } : undefined);
       const decision = await this.requestApproval(
         active,
         'generation',
         approvalTitle,
         JSON.stringify(args, null, 2),
-        signal ? { signal } : undefined,
+        approvalMeta,
       );
       if (decision.accepted === false) {
+        if (reserved3dBudget?.owned) {
+          rollback3dSpendSlot(reserved3dBudget.workspaceDir, reserved3dBudget.scopeId, reserved3dBudget.requestId);
+        }
+        if (decision.reason === 'budget_cap_fail_fast' && budget3dCapExceeded) {
+          return build3dBudgetCapResponse({
+            capabilityId: budget3dCapExceeded.capabilityId,
+            operation: budget3dCapExceeded.operation,
+            usedUnits: budget3dCapExceeded.usedUnits,
+            requestedUnits: budget3dCapExceeded.units,
+            projectedUnits: budget3dCapExceeded.projectedUnits,
+            capUnits: budget3dCapExceeded.capUnits,
+            remainingUnits: budget3dCapExceeded.remainingUnits,
+            scopeId: budget3dCapExceeded.scopeId,
+          });
+        }
         if (decision.reason === 'forbidden') {
           throw paidGenerationForbiddenError(
             'Paid media generation is disabled by workspace/turn policy (paidGenerationPolicy="forbid" or failFastOnApproval). Do not retry paid generation; use procedural, local, or free catalog assets instead.',
@@ -6904,10 +7024,32 @@ export class SuperAgentConversations {
         if (decision.reason === 'stopped' || active.stopped) throw new Error('Conversation stopped');
         throw new Error('Generation declined by the user');
       }
-      if (active.stopped) throw new Error('Conversation stopped');
-      if (normalizedTool === 'openmotion_assets_use' || isCapabilityTool) {
-        args.conversationId = active.chat.id;
-        args.requestId ??= `sa-${assetHash({ conversation: active.chat.id, callId }).slice(0, 48)}`;
+      if (active.stopped) {
+        if (reserved3dBudget?.owned) {
+          rollback3dSpendSlot(reserved3dBudget.workspaceDir, reserved3dBudget.scopeId, reserved3dBudget.requestId);
+        }
+        throw new Error('Conversation stopped');
+      }
+      if (budget3dCapExceeded) {
+        const approvedSlot = reserve3dSpendSlot({
+          workspaceDir: budget3dCapExceeded.workspaceDir,
+          scopeId: budget3dCapExceeded.scopeId,
+          requestId: budget3dCapExceeded.requestId,
+          units: budget3dCapExceeded.units,
+          capUnits: budget3dCapExceeded.capUnits,
+          operation: budget3dCapExceeded.operation,
+          capabilityId: budget3dCapExceeded.capabilityId,
+          allowOverCap: true,
+        });
+        if (approvedSlot.allowed) {
+          reserved3dBudget = {
+            workspaceDir: budget3dCapExceeded.workspaceDir,
+            scopeId: budget3dCapExceeded.scopeId,
+            requestId: budget3dCapExceeded.requestId,
+            owned: approvedSlot.owned,
+            capUnits: budget3dCapExceeded.capUnits,
+          };
+        }
       }
     }
     const liveMediaCatalog = isCapabilityRun && typeof args.capabilityId === 'string' && args.capabilityId.trim()
@@ -7163,6 +7305,13 @@ export class SuperAgentConversations {
                 channel: 'gui',
                 requireGameSelfTests: true,
                 ...(combinedWaitSignal ? { signal: combinedWaitSignal } : {}),
+                ...(reserved3dBudget
+                  ? {
+                      budgetScopeId: reserved3dBudget.scopeId,
+                      budget3dCapUnits: reserved3dBudget.capUnits,
+                      preReserved3dSlot: reserved3dBudget.owned,
+                    }
+                  : {}),
               },
             );
           } else {
@@ -7170,11 +7319,27 @@ export class SuperAgentConversations {
               normalizedTool,
               args,
               host,
-              { requireGameSelfTests: true, ...(combinedWaitSignal ? { signal: combinedWaitSignal } : {}) },
+              {
+                requireGameSelfTests: true,
+                ...(combinedWaitSignal ? { signal: combinedWaitSignal } : {}),
+                ...(reserved3dBudget
+                  ? {
+                      budgetScopeId: reserved3dBudget.scopeId,
+                      budget3dCapUnits: reserved3dBudget.capUnits,
+                      preReserved3dSlot: reserved3dBudget.owned,
+                    }
+                  : {}),
+              },
             );
+          }
+          if (reserved3dBudget) {
+            commit3dSpendSlot(reserved3dBudget.workspaceDir, reserved3dBudget.scopeId, reserved3dBudget.requestId);
           }
         }
       } catch (error) {
+        if (reserved3dBudget?.owned && !is3dSpendSlotCommitted(reserved3dBudget.workspaceDir, reserved3dBudget.scopeId, reserved3dBudget.requestId)) {
+          rollback3dSpendSlot(reserved3dBudget.workspaceDir, reserved3dBudget.scopeId, reserved3dBudget.requestId);
+        }
         if (isKernelTool && error && typeof error === 'object' && 'settingsHandoff' in error) {
           const rewritten = rewriteKernelSettingsHandoff({ settingsHandoff: (error as { settingsHandoff?: unknown }).settingsHandoff }) as { settingsHandoff?: unknown };
           (error as { settingsHandoff?: unknown }).settingsHandoff = rewritten.settingsHandoff;

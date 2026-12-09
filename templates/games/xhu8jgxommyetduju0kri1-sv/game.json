@@ -41,30 +41,30 @@
       "description": "Slither.io에서 영감을 받은 네온 스타일 스네이크 아레나 게임입니다. 포인터나 터치로 빛나는 지렁이를 조종하고, 길게 눌러 길이를 소모하며 부스트 가속을 쓸 수 있습니다. 알록달록한 먹이를 먹어 몸집을 키우고, 다른 지렁이의 몸통에 부딪히지 않게 피하며 미니맵과 길이 카운터가 있는 넓은 아레나에서 AI 봇과 경쟁하세요.",
       "controls": "포인터나 손가락으로 방향을 조종하고 길게 눌러 부스트합니다."
     },
-    "de": {
+    "es": {
       "title": "Neon Snake Arena",
-      "description": "Ein Neon-Schlangen-Arena-Spiel im Stil von Slither.io. Du steuerst einen leuchtenden Wurm per Zeiger oder Touch; Gedrückthalten gibt auf Kosten deiner Länge einen Temposchub. Sammle bunte Kugeln zum Wachsen, weiche den Körpern anderer Würmer aus und tritt in einer großen Raster-Arena mit Minikarte gegen KI-Bots an.",
-      "controls": "Mit Zeiger oder Finger lenken; gedrückt halten, um zu beschleunigen."
+      "description": "Un juego arcade de serpientes neón inspirado en Slither.io. Dirige un gusano luminoso con el puntero o el dedo y mantén pulsado para acelerar consumiendo longitud. Recoge bolitas de colores para crecer, evita chocar contra el cuerpo de otros gusanos y compite contra bots de IA en una gran arena con minimapa.",
+      "controls": "Mueve el puntero o el dedo para dirigir; mantén pulsado para acelerar."
     },
     "fr": {
       "title": "Neon Snake Arena",
       "description": "Un jeu d'arène de serpents néon inspiré de Slither.io. Dirigez votre ver lumineux au pointeur ou au doigt et maintenez la pression pour accélérer en dépensant un peu de longueur. Ramassez les billes colorées pour grandir, évitez le corps des autres vers et affrontez des bots dans une grande arène avec minicarte.",
       "controls": "Dirigez au pointeur ou au doigt ; maintenez appuyé pour accélérer."
     },
-    "ru": {
-      "title": "Неоновая змейка-арена",
-      "description": "Неоновая арена со змейками в духе Slither.io. Управляйте светящимся червяком касанием или курсором, а удержание включает ускорение за счёт длины. Собирайте цветные гранулы для роста, избегайте столкновений с телами соперников и соревнуйтесь с ИИ-ботами на большой сетчатой арене с миникартой и счётчиком длины.",
-      "controls": "Направляйте змейку курсором или пальцем; удерживайте для ускорения."
-    },
-    "es": {
+    "de": {
       "title": "Neon Snake Arena",
-      "description": "Un juego arcade de serpientes neón inspirado en Slither.io. Dirige un gusano luminoso con el puntero o el dedo y mantén pulsado para acelerar consumiendo longitud. Recoge bolitas de colores para crecer, evita chocar contra el cuerpo de otros gusanos y compite contra bots de IA en una gran arena con minimapa.",
-      "controls": "Mueve el puntero o el dedo para dirigir; mantén pulsado para acelerar."
+      "description": "Ein Neon-Schlangen-Arena-Spiel im Stil von Slither.io. Du steuerst einen leuchtenden Wurm per Zeiger oder Touch; Gedrückthalten gibt auf Kosten deiner Länge einen Temposchub. Sammle bunte Kugeln zum Wachsen, weiche den Körpern anderer Würmer aus und tritt in einer großen Raster-Arena mit Minikarte gegen KI-Bots an.",
+      "controls": "Mit Zeiger oder Finger lenken; gedrückt halten, um zu beschleunigen."
     },
     "pt-br": {
       "title": "Neon Snake Arena",
       "description": "Um jogo de arena de cobrinha neon inspirado em Slither.io. Guie uma minhoca brilhante com o ponteiro ou toque na tela e segure para acelerar gastando comprimento. Colete bolinhas coloridas para crescer, evite bater no corpo de outros jogadores e enfrente bots de IA em uma arena ampla com minimapa.",
       "controls": "Mova o ponteiro ou o dedo para guiar; segure para ativar o turbo."
+    },
+    "ru": {
+      "title": "Неоновая змейка-арена",
+      "description": "Неоновая арена со змейками в духе Slither.io. Управляйте светящимся червяком касанием или курсором, а удержание включает ускорение за счёт длины. Собирайте цветные гранулы для роста, избегайте столкновений с телами соперников и соревнуйтесь с ИИ-ботами на большой сетчатой арене с миникартой и счётчиком длины.",
+      "controls": "Направляйте змейку курсором или пальцем; удерживайте для ускорения."
     },
     "it": {
       "title": "Neon Snake Arena",

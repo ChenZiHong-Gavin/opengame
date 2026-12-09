@@ -224,6 +224,7 @@ export type Cloud3dModelEntry = {
   recommendedCapabilities?: string[];
   tier?: 'flagship' | 'balanced' | 'fast';
   bestFor?: string[];
+  defaultRank?: number;
 };
 
 function filterSpatialEntries(
@@ -238,6 +239,14 @@ function filterSpatialEntries(
       const limits = parseMediaModelLimits(row.limits);
       const operations = extractSpatialOperations(row);
       const parameters = getAmrSpatialParameters(row.model);
+      const rawDefaultRank = typeof row.default_rank === 'number'
+        ? row.default_rank
+        : typeof row.defaultRank === 'number'
+          ? row.defaultRank
+          : undefined;
+      const defaultRank = typeof rawDefaultRank === 'number' && Number.isFinite(rawDefaultRank)
+        ? rawDefaultRank
+        : undefined;
       return {
         modelId: row.model,
         label: publishedDisplayName(row) ?? getAmrSpatialFallbackLabel(row.model) ?? row.model,
@@ -246,6 +255,7 @@ function filterSpatialEntries(
         ...(operations ? { operations } : {}),
         ...(limits ? { limits } : {}),
         ...(parameters?.length ? { parameters } : {}),
+        ...(defaultRank !== undefined ? { defaultRank } : {}),
       };
     });
 }

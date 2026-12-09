@@ -41,30 +41,30 @@
       "description": "아기자기한 수공예 세계를 탐험하며 털실을 최대한 알차게 활용해 푸는 퍼즐 게임입니다. 바구니를 업그레이드해 더 많은 털실을 담고, 도구를 개선하며 유용한 능력을 해금해 아름답게 수놓아진 일곱 개의 섬을 여행해 보세요.",
       "controls": "터치하거나 스와이프해 조작하며 화면 안내에 따라 플레이합니다."
     },
-    "de": {
+    "es": {
       "title": "Yarnglen",
-      "description": "Jedes Rätsel fordert dich heraus, das Beste aus deinem Garn herauszuholen, während du eine liebevoll handgefertigte Welt erkundest. Verbessere deinen Korb für mehr Garn, werte deine Werkzeuge auf und schalte hilfreiche Fähigkeiten frei, während du über sieben kunstvoll vernähte Inseln reist.",
-      "controls": "Zum Spielen tippen oder wischen und den Anweisungen auf dem Bildschirm folgen."
+      "description": "Cada rompecabezas te reta a aprovechar al máximo tu hilo mientras exploras un encantador mundo artesanal. Mejora tu cesta para llevar más lana, perfecciona tus herramientas y desbloquea habilidades útiles en tu viaje por siete islas bellamente bordadas.",
+      "controls": "Toca o desliza para jugar y sigue las indicaciones en pantalla."
     },
     "fr": {
       "title": "Yarnglen",
       "description": "Chaque énigme vous met au défi de tirer le meilleur parti de votre fil de laine tout en explorant un charmant monde fait main. Améliorez votre panier pour transporter plus de laine, perfectionnez vos outils et débloquez des capacités utiles au fil d'un voyage à travers sept îles joliment brodées.",
       "controls": "Touchez ou glissez pour jouer et suivez les indications à l'écran."
     },
-    "ru": {
+    "de": {
       "title": "Yarnglen",
-      "description": "Каждая головоломка предлагает выжать максимум из запаса пряжи, исследуя уютный мир ручной работы. Улучшайте корзину, чтобы носить больше ниток, совершенствуйте инструменты и открывайте полезные способности, путешествуя по семи красиво сшитым островам.",
-      "controls": "Нажимайте или проводите по экрану и следуйте игровым подсказкам."
-    },
-    "es": {
-      "title": "Yarnglen",
-      "description": "Cada rompecabezas te reta a aprovechar al máximo tu hilo mientras exploras un encantador mundo artesanal. Mejora tu cesta para llevar más lana, perfecciona tus herramientas y desbloquea habilidades útiles en tu viaje por siete islas bellamente bordadas.",
-      "controls": "Toca o desliza para jugar y sigue las indicaciones en pantalla."
+      "description": "Jedes Rätsel fordert dich heraus, das Beste aus deinem Garn herauszuholen, während du eine liebevoll handgefertigte Welt erkundest. Verbessere deinen Korb für mehr Garn, werte deine Werkzeuge auf und schalte hilfreiche Fähigkeiten frei, während du über sieben kunstvoll vernähte Inseln reist.",
+      "controls": "Zum Spielen tippen oder wischen und den Anweisungen auf dem Bildschirm folgen."
     },
     "pt-br": {
       "title": "Yarnglen",
       "description": "Cada quebra-cabeça desafia você a aproveitar sua lã ao máximo enquanto explora um encantador mundo artesanal. Melhore sua cesta para carregar mais fios, aprimore suas ferramentas e desbloqueie habilidades úteis na jornada por sete ilhas lindamente costuradas.",
       "controls": "Toque ou deslize para jogar e siga as instruções na tela."
+    },
+    "ru": {
+      "title": "Yarnglen",
+      "description": "Каждая головоломка предлагает выжать максимум из запаса пряжи, исследуя уютный мир ручной работы. Улучшайте корзину, чтобы носить больше ниток, совершенствуйте инструменты и открывайте полезные способности, путешествуя по семи красиво сшитым островам.",
+      "controls": "Нажимайте или проводите по экрану и следуйте игровым подсказкам."
     },
     "it": {
       "title": "Yarnglen",

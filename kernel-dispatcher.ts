@@ -12,7 +12,20 @@ import { dispatchGameTool, gameProjectsFor } from './game-projects.ts';
 import { GAME_CHANNEL_EXPORT_FORMATS } from './gateway/playable-exporter.ts';
 import { designProjectsFor, dispatchDesignTool } from './design-projects.ts';
 import { DesignDeployService } from './gateway/design-deploy.ts';
-import { assetManage, capabilityDiscover, capabilityRun, jobManage } from './gateway/capability-center.ts';
+import {
+  assetManage,
+  build3dBudgetCapResponse,
+  capabilityDiscover,
+  capabilityRun,
+  commit3dSpendSlot,
+  compute3dSpendWeight,
+  is3dSpendSlotCommitted,
+  jobManage,
+  reserve3dSpendSlot,
+  resolve3dBudgetCapUnits,
+  resolve3dBudgetScopeId,
+  rollback3dSpendSlot,
+} from './gateway/capability-center.ts';
 import { AssetLibrary } from './gateway/asset-library.ts';
 import { brandKitOperation } from './gateway/brand-kit-operation.ts';
 import { brandKitsFor } from './gateway/brand-kits.ts';
@@ -46,6 +59,16 @@ export type KernelDispatchOptions = {
   webPublishService?: WebPublishService;
   /** Optional AbortSignal for cancelling long-running wait_all job waits cleanly. */
   signal?: AbortSignal;
+  /** Optional MCP connection / session scope identifier for per-session weighted 3D spend guards. */
+  sessionId?: string;
+  /** Optional MCP trackingContext fallback scope identifier for external MCP clients. */
+  trackingContext?: string;
+  /** Optional explicit 3D budget scope identifier (e.g., conversation or task scope). */
+  budgetScopeId?: string;
+  /** Optional override for the per-session 3D soft spend cap in weighted units (default 3). */
+  budget3dCapUnits?: number;
+  /** Internal flag indicating the caller (e.g., Super Agent) already reserved the 3D spend slot for this requestId. */
+  preReserved3dSlot?: boolean;
 };
 
 type StudioId = 'game' | 'design' | 'motion';
@@ -356,6 +379,7 @@ export async function dispatchKernelTool(
           channel,
           host,
           mcpChannel,
+          { catalogChannel: 'mcp' },
         );
       }
       if (target === 'providers') {
@@ -1264,16 +1288,68 @@ export async function dispatchKernelTool(
         (err as unknown as Record<string, unknown>).retrySafe = true;
         throw err;
       }
+      const workspaceDir = (store.workspaceStore ?? store).directory;
+      const weightInfo = !isDryRun ? compute3dSpendWeight(args) : { units: 0, operation: '', capabilityId: '' };
+      let reserved3d: { scopeId: string; requestId: string; owned: boolean } | undefined;
+      let resolved3dScopeId: string | undefined;
+      let resolved3dCapUnits: number | undefined;
+      if (!isDryRun && weightInfo.units > 0) {
+        resolved3dScopeId = resolve3dBudgetScopeId(args, options) ?? 'session:default';
+        resolved3dCapUnits = resolve3dBudgetCapUnits(options.budget3dCapUnits);
+        const slot = reserve3dSpendSlot({
+          workspaceDir,
+          scopeId: resolved3dScopeId,
+          requestId: args.requestId,
+          units: weightInfo.units,
+          capUnits: resolved3dCapUnits,
+          operation: weightInfo.operation,
+          capabilityId: weightInfo.capabilityId,
+        });
+        if (!slot.allowed) {
+          return build3dBudgetCapResponse({
+            capabilityId: weightInfo.capabilityId,
+            operation: weightInfo.operation,
+            usedUnits: slot.usedUnits,
+            requestedUnits: slot.requestedUnits,
+            projectedUnits: slot.projectedUnits,
+            capUnits: slot.capUnits,
+            remainingUnits: slot.remainingUnits,
+            scopeId: slot.scopeId,
+          });
+        }
+        reserved3d = {
+          scopeId: resolved3dScopeId,
+          requestId: args.requestId,
+          owned: slot.owned || options.preReserved3dSlot === true,
+        };
+      }
       const executor = options.capabilityRunExecutor ?? capabilityRun;
       try {
-        return await executor(
+        const res = await executor(
           store,
           { ...args, action: 'run' },
           tracking,
           'mcp',
           host,
+          resolved3dScopeId
+            ? {
+                budgetScopeId: resolved3dScopeId,
+                budget3dCapUnits: resolved3dCapUnits,
+                enforce3dBudget: true,
+                preReserved: reserved3d?.owned === true,
+              }
+            : undefined,
         );
+        if (reserved3d && options.capabilityRunExecutor) {
+          commit3dSpendSlot(workspaceDir, reserved3d.scopeId, reserved3d.requestId);
+        }
+        return res;
       } catch (error) {
+        if (reserved3d?.owned && !is3dSpendSlotCommitted(workspaceDir, reserved3d.scopeId, reserved3d.requestId)) {
+          if (!options.capabilityRunExecutor || isRetrySafeCapabilityError(isDryRun, error)) {
+            rollback3dSpendSlot(workspaceDir, reserved3d.scopeId, reserved3d.requestId);
+          }
+        }
         if (error && typeof error === 'object') {
           (error as Record<string, unknown>).retrySafe = isRetrySafeCapabilityError(isDryRun, error);
         }

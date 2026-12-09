@@ -41,30 +41,30 @@
       "description": "어두운 그리드 배경 위에서 네온 그라데이션 블록을 쌓아 올리는 'STACK' 스타일 아케이드 게임입니다. 터치나 클릭으로 시작해 움직이는 블록을 떨어뜨리면 겹치는 부분만 남고, 빗나가면 게임이 끝납니다. 거의 완벽하게 맞추면 보너스와 콤보, 파티클 효과와 함께 'PERFECT!' 문구가 뜹니다.",
       "controls": "터치하거나 클릭해 시작하고, 타이밍에 맞춰 눌러 블록을 떨어뜨립니다."
     },
-    "de": {
+    "es": {
       "title": "Stacking",
-      "description": "Ein Arcade-Spiel im Stil von STACK mit Neon-Farbverläufen auf dunklem Rasterhintergrund. Tippe oder klicke zum Starten und lasse den beweglichen Block auf den Stapel fallen: Nur der Überlappungsbereich bleibt erhalten, ein Fehlschlag beendet die Runde. Nahezu perfekte Treffer geben Boni, Kombos und ein „PERFECT!“ samt Partikeln.",
-      "controls": "Zum Starten tippen oder klicken und im richtigen Moment tippen, um den Block fallen zu lassen."
+      "description": "Un juego arcade al estilo STACK con bloques de degradado neón sobre una cuadrícula oscura. Toca o haz clic para empezar y vuelve a tocar para soltar cada bloque en movimiento sobre la pila: solo se conserva la parte superpuesta y fallar termina la partida. Los drops casi perfectos otorgan bonificaciones, combos, partículas y un aviso de «PERFECT!».",
+      "controls": "Toca o haz clic para empezar y pulsa en el momento justo para soltar cada bloque."
     },
     "fr": {
       "title": "Stacking",
       "description": "Un jeu d'arcade inspiré de STACK avec des blocs néon dégradés sur une grille sombre. Touchez ou cliquez pour démarrer, puis relâchez chaque bloc en mouvement sur la pile : seule la partie superposée est conservée et un échec met fin à la partie. Les placements quasi parfaits rapportent bonus, combos, particules et un message « PERFECT! ».",
       "controls": "Touchez ou cliquez pour démarrer, puis appuyez au bon moment pour lâcher le bloc."
     },
-    "ru": {
-      "title": "Башня блоков",
-      "description": "Аркадная игра в стиле STACK с неоновыми градиентными блоками на тёмной сетке. Нажмите, чтобы начать, и сбрасывайте движущиеся блоки на башню: сохраняется только перекрывающаяся часть, а промах завершает попытку. Почти идеальное попадание даёт бонус, комбо, частицы и всплывающую надпись «PERFECT!».",
-      "controls": "Нажмите для старта и вовремя касайтесь экрана, чтобы сбрасывать блоки."
-    },
-    "es": {
+    "de": {
       "title": "Stacking",
-      "description": "Un juego arcade al estilo STACK con bloques de degradado neón sobre una cuadrícula oscura. Toca o haz clic para empezar y vuelve a tocar para soltar cada bloque en movimiento sobre la pila: solo se conserva la parte superpuesta y fallar termina la partida. Los drops casi perfectos otorgan bonificaciones, combos, partículas y un aviso de «PERFECT!».",
-      "controls": "Toca o haz clic para empezar y pulsa en el momento justo para soltar cada bloque."
+      "description": "Ein Arcade-Spiel im Stil von STACK mit Neon-Farbverläufen auf dunklem Rasterhintergrund. Tippe oder klicke zum Starten und lasse den beweglichen Block auf den Stapel fallen: Nur der Überlappungsbereich bleibt erhalten, ein Fehlschlag beendet die Runde. Nahezu perfekte Treffer geben Boni, Kombos und ein „PERFECT!“ samt Partikeln.",
+      "controls": "Zum Starten tippen oder klicken und im richtigen Moment tippen, um den Block fallen zu lassen."
     },
     "pt-br": {
       "title": "Stacking",
       "description": "Um jogo arcade no estilo STACK com blocos em degradê neon sobre uma grade escura. Toque ou clique para começar e toque novamente para soltar cada bloco em movimento na pilha: apenas a parte sobreposta permanece e errar encerra a partida. Encaixes quase perfeitos rendem bônus, combo, partículas e o aviso \"PERFECT!\".",
       "controls": "Toque ou clique para iniciar e toque no momento certo para soltar o bloco."
+    },
+    "ru": {
+      "title": "Башня блоков",
+      "description": "Аркадная игра в стиле STACK с неоновыми градиентными блоками на тёмной сетке. Нажмите, чтобы начать, и сбрасывайте движущиеся блоки на башню: сохраняется только перекрывающаяся часть, а промах завершает попытку. Почти идеальное попадание даёт бонус, комбо, частицы и всплывающую надпись «PERFECT!».",
+      "controls": "Нажмите для старта и вовремя касайтесь экрана, чтобы сбрасывать блоки."
     },
     "it": {
       "title": "Stacking",
